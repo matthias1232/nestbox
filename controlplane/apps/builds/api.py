@@ -18,8 +18,8 @@ from rest_framework.routers import DefaultRouter
 
 from apps.api.errors import NotFound
 from apps.api.permissions import AdminOnly
-from apps.builds.models import BuildJob, BuildRecipe
-from apps.builds.services import recipe_warnings, render_all, render_seed
+from apps.builds.models import BuildJob, BuildRecipe, BuildTemplate
+from apps.builds.services import catalogue_packages, recipe_warnings, render_all, render_seed
 from apps.identity.services import audit
 
 
@@ -60,6 +60,18 @@ class BuildJobSerializer(serializers.ModelSerializer):
         ]
 
 
+class BuildTemplateSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = BuildTemplate
+        fields = "__all__"
+        read_only_fields = ["created_at", "updated_at"]
+
+    def validate(self, attrs):  # noqa: ANN001
+        if attrs.get("is_default"):
+            BuildTemplate.objects.exclude(pk=self.instance.pk if self.instance else None).update(is_default=False)
+        return attrs
+
+
 class BuildRecipeViewSet(viewsets.ModelViewSet):
     queryset = BuildRecipe.objects.all()
     serializer_class = BuildRecipeSerializer
@@ -82,6 +94,34 @@ class BuildRecipeViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["get"], url_path="preview")
     def preview(self, request, pk=None):  # noqa: ANN001
         return Response(render_all(self.get_object()))
+
+    @extend_schema(tags=["builds"], summary="Search the selected distribution's live native package catalogue")
+    @action(detail=False, methods=["get"], url_path="catalogue")
+    def catalogue(self, request):  # noqa: ANN001
+        return Response(catalogue_packages(request.query_params.get("distribution", "ubuntu"), request.query_params.get("q", "")))
+
+    @extend_schema(tags=["builds"], summary="Apply a reusable image-builder template to a recipe")
+    @action(detail=True, methods=["post"], url_path="apply-template")
+    def apply_template(self, request, pk=None):  # noqa: ANN001
+        recipe = self.get_object()
+        template = BuildTemplate.objects.filter(pk=request.data.get("template")).first()
+        if template is None:
+            raise NotFound("Build template not found.", code="build.template_not_found")
+        recipe.template = template
+        recipe.distribution = template.distribution
+        recipe.repositories = template.repositories
+        recipe.post_install_packages = template.post_install_packages
+        recipe.mcp_servers = template.mcp_servers
+        recipe.agent_tools = template.agent_tools
+        recipe.save()
+        audit(request.user, "build.update", "build", recipe.pk, f"applied template {template.name}")
+        return Response(BuildRecipeSerializer(recipe).data)
+
+
+class BuildTemplateViewSet(viewsets.ModelViewSet):
+    queryset = BuildTemplate.objects.all()
+    serializer_class = BuildTemplateSerializer
+    permission_classes = [AdminOnly]
 
 
     @extend_schema(
@@ -154,5 +194,6 @@ class BuildJobViewSet(viewsets.ModelViewSet):
 router = DefaultRouter()
 router.register("builds/recipes", BuildRecipeViewSet, basename="build-recipe")
 router.register("builds/jobs", BuildJobViewSet, basename="build-job")
+router.register("builds/templates", BuildTemplateViewSet, basename="build-template")
 
 urlpatterns = router.urls

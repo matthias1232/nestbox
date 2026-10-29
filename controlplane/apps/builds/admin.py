@@ -12,7 +12,7 @@ from django.urls import path, reverse
 from django.utils.html import format_html
 from unfold.admin import ModelAdmin, TabularInline
 
-from apps.builds.models import BuildJob, BuildRecipe
+from apps.builds.models import BuildJob, BuildRecipe, BuildTemplate
 from apps.builds.services import recipe_warnings, render_all, render_manifest, render_seed
 from apps.core.admin_utils import audit_admin_action
 from apps.core.crypto import encrypt
@@ -89,10 +89,11 @@ class BuildRecipeAdmin(ModelAdmin):
     actions = ["download_seed_bundles", "download_bundles", "download_manifests", "queue_builds"]
     list_filter_submit = True
     fieldsets = [
-        ("Recipe", {"fields": ["name", "description", "target", "profile", "ubuntu_series"]}),
+        ("Recipe", {"fields": ["name", "description", "template", "target", "profile", "ubuntu_series", "distribution", "distribution_release"]}),
         ("Identity", {"fields": ["hostname", "username", "ssh_authorized_keys", "admin_email",
                                  "admin_password_encrypted", "force_password_change"]}),
-        ("Packages and services", {"fields": ["packages", "install_docker", "install_openshell"]}),
+        ("Packages and services", {"fields": ["packages", "repositories", "post_install_packages", "install_docker", "install_openshell"]}),
+        ("Agent bootstrap", {"fields": ["agent_tools", "mcp_servers", "preseed_sandbox"]}),
         ("Network", {"fields": ["network_mode", "address", "gateway", "dns", "dns_domain",
                                 "dns_search", "ntp_enabled", "ntp_servers"]}),
         ("Ports", {"fields": ["ui_port", "admin_port", "preseed_nests"]}),
@@ -259,3 +260,14 @@ class BuildJobAdmin(ModelAdmin):
     def has_add_permission(self, request) -> bool:  # noqa: ANN001, ARG002
         # Jobs are created from a recipe action so the audit trail names the recipe.
         return False
+
+
+@admin.register(BuildTemplate)
+class BuildTemplateAdmin(ModelAdmin):
+    list_display = ["name", "distribution", "is_default", "is_shared", "updated_at"]
+    list_filter = ["distribution", "is_default", "is_shared"]
+    search_fields = ["name", "description"]
+    fieldsets = [
+        ("Template", {"fields": ["name", "description", "distribution", "is_default", "is_shared"]}),
+        ("Capabilities", {"fields": ["repositories", "post_install_packages", "agent_tools", "mcp_servers"]}),
+    ]

@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import shutil
+import subprocess
 from typing import Any
 
 import yaml
@@ -22,6 +25,64 @@ BASE_PACKAGES = ["openssh-server"]
 DOCKER_PACKAGES: list[str] = []
 
 FIRSTBOOT_UNIT = "nestbox-firstboot.service"
+
+PACKAGE_MANAGERS = {
+    "ubuntu": ("apt-cache", "apt"),
+    "debian": ("apt-cache", "apt"),
+    "fedora": ("dnf", "dnf"),
+    "rhel": ("dnf", "dnf"),
+    "alpine": ("apk", "apk"),
+}
+_PACKAGE_QUERY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+:_@/-]{0,120}$")
+
+
+def catalogue_packages(distribution: str, query: str, *, limit: int = 50) -> dict[str, Any]:
+    """Query the installed distribution's native package index without invoking a shell.
+
+    The image builder never fabricates a catalogue: a caller receives an explicit unavailable
+    state when the selected package manager/index is not available on the controller host.
+    """
+    if distribution not in PACKAGE_MANAGERS:
+        return {"distribution": distribution, "packages": [], "available": False, "detail": "Unknown distribution."}
+    query = query.strip()
+    if not _PACKAGE_QUERY.fullmatch(query):
+        return {"distribution": distribution, "packages": [], "available": False, "detail": "Invalid package query."}
+    binary, manager = PACKAGE_MANAGERS[distribution]
+    if not shutil.which(binary):
+        return {"distribution": distribution, "packages": [], "available": False, "detail": f"{manager} catalogue is unavailable on this controller."}
+    commands = {
+        "apt": [binary, "search", "--names-only", query],
+        "dnf": [binary, "--quiet", "list", "--available", f"*{query}*"],
+        "apk": [binary, "search", "-v", query],
+    }
+    try:
+        result = subprocess.run(commands[manager], capture_output=True, text=True, timeout=12, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"distribution": distribution, "packages": [], "available": False, "detail": f"Catalogue query failed: {exc}"}
+    lines = [line.strip() for line in result.stdout.splitlines() if line.strip() and not line.startswith("Listing...")]
+    return {"distribution": distribution, "packages": lines[:max(1, min(limit, 100))], "available": result.returncode in {0, 1}, "detail": "live native package index"}
+
+
+def _repository_warnings(repositories: object) -> list[str]:
+    if not isinstance(repositories, list):
+        return ["Repositories must be a list."]
+    warnings: list[str] = []
+    for index, repo in enumerate(repositories):
+        if not isinstance(repo, dict):
+            warnings.append(f"Repository {index + 1} is not an object.")
+            continue
+        if not repo.get("name") or not repo.get("url"):
+            warnings.append(f"Repository {index + 1} needs a name and URL.")
+        if not str(repo.get("url", "")).startswith(("https://", "http://")):
+            warnings.append(f"Repository {repo.get('name', index + 1)} must use an HTTP(S) URL.")
+    return warnings
+
+
+def _package_warnings(packages: object, label: str) -> list[str]:
+    if not isinstance(packages, list):
+        return [f"{label} must be a list."]
+    invalid = [str(package) for package in packages if not isinstance(package, str) or not _PACKAGE_QUERY.fullmatch(package)]
+    return [f"Invalid {label.lower()}: {', '.join(invalid)}."] if invalid else []
 
 
 # ---------------------------------------------------------------------------------------------
@@ -129,6 +190,13 @@ def recipe_warnings(recipe: BuildRecipe) -> list[str]:
         warnings.append("Neither an SSH key nor an admin password is set; the box would be unreachable.")
     if recipe.network_mode == "static" and not recipe.gateway:
         warnings.append("Static addressing without a gateway: the box will not reach the internet.")
+    warnings.extend(_repository_warnings(recipe.repositories))
+    warnings.extend(_package_warnings(recipe.packages, "Installer packages"))
+    warnings.extend(_package_warnings(recipe.post_install_packages, "Post-image packages"))
+    if recipe.distribution != "ubuntu":
+        warnings.append(
+            f"The current ISO renderer ships Ubuntu autoinstall media; {recipe.distribution} package settings are retained for its native image backend."
+        )
     return warnings
 
 
@@ -211,6 +279,10 @@ def render_cloud_init(recipe: BuildRecipe) -> dict[str, Any]:
             "docker": recipe.install_docker,
             "openshell": recipe.install_openshell,
         },
+        "distribution": {"name": recipe.distribution, "release": recipe.distribution_release or recipe.ubuntu_series},
+        "repositories": recipe.repositories,
+        "post_install_packages": recipe.post_install_packages,
+        "agent": {"tools": recipe.agent_tools, "mcp_servers": recipe.mcp_servers},
     }
 
     files = [
@@ -298,6 +370,14 @@ def render_manifest(recipe: BuildRecipe) -> dict[str, Any]:
             "ntp": recipe.ntp_enabled,
         },
         "preseed_nests": preseed_nests(recipe),
+        "distribution": {"name": recipe.distribution, "release": recipe.distribution_release or recipe.ubuntu_series},
+        "repositories": [
+            {key: value for key, value in repo.items() if key not in {"key", "token", "password"}}
+            for repo in recipe.repositories if isinstance(repo, dict)
+        ],
+        "post_install_packages": recipe.post_install_packages,
+        "mcp_servers": recipe.mcp_servers,
+        "agent_tools": recipe.agent_tools,
         "warnings": recipe_warnings(recipe),
         "updated_at": recipe.updated_at.isoformat(),
     }

@@ -53,6 +53,14 @@ UBUNTU_SERIES = [
     ("26.04", "26.04"),
 ]
 
+IMAGE_DISTRIBUTIONS = [
+    ("ubuntu", "Ubuntu (APT)"),
+    ("debian", "Debian (APT)"),
+    ("fedora", "Fedora (DNF)"),
+    ("rhel", "RHEL-compatible (DNF)"),
+    ("alpine", "Alpine Linux (APK)"),
+]
+
 
 class BuildRecipe(models.Model):
     name = models.CharField(max_length=120, unique=True)
@@ -60,6 +68,8 @@ class BuildRecipe(models.Model):
 
     # base
     ubuntu_series = models.CharField(max_length=20, choices=UBUNTU_SERIES, default="24.04")
+    distribution = models.CharField(max_length=20, choices=IMAGE_DISTRIBUTIONS, default="ubuntu")
+    distribution_release = models.CharField(max_length=80, blank=True)
     profile = models.CharField(max_length=10, choices=BUILD_PROFILES, default="slim")
     target = models.CharField(max_length=20, choices=TARGETS, default="iso")
     locale = models.CharField(max_length=20, default="en_US.UTF-8")
@@ -75,6 +85,26 @@ class BuildRecipe(models.Model):
 
     # packages and services
     packages = models.JSONField(default=list, blank=True)
+    repositories = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Repository definitions: name, url, suite/components (APT), key, enabled.",
+    )
+    post_install_packages = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Packages installed after repositories and keys are registered at first boot.",
+    )
+    mcp_servers = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="MCP assignments supplied to preseeded agents, including name, transport and URL/command.",
+    )
+    agent_tools = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Additional agent tools and their configuration provisioned into the image.",
+    )
     install_docker = models.BooleanField(default=True)
     install_openshell = models.BooleanField(default=True)
 
@@ -112,6 +142,9 @@ class BuildRecipe(models.Model):
         "sandboxes.SandboxTemplate", null=True, blank=True, on_delete=models.SET_NULL,
         related_name="build_recipes",
     )
+    template = models.ForeignKey(
+        "BuildTemplate", null=True, blank=True, on_delete=models.SET_NULL, related_name="recipes"
+    )
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -131,6 +164,28 @@ class BuildRecipe(models.Model):
         scheme = "https" if self.tls_mode != "none" else "http"
         port = "" if self.ui_port in {80, 443} else f":{self.ui_port}"
         return f"{scheme}://{self.public_host}{port}/"
+
+
+class BuildTemplate(models.Model):
+    """A shareable default for tools, repositories and agent capabilities."""
+
+    name = models.CharField(max_length=120, unique=True)
+    description = models.TextField(blank=True)
+    distribution = models.CharField(max_length=20, choices=IMAGE_DISTRIBUTIONS, default="ubuntu")
+    repositories = models.JSONField(default=list, blank=True)
+    post_install_packages = models.JSONField(default=list, blank=True)
+    mcp_servers = models.JSONField(default=list, blank=True)
+    agent_tools = models.JSONField(default=list, blank=True)
+    is_default = models.BooleanField(default=False)
+    is_shared = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self) -> str:
+        return self.name
 
 
 class BuildJob(models.Model):

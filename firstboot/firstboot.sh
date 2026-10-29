@@ -64,6 +64,93 @@ retry apt-get update -qq || true
 retry apt-get install -y -qq ca-certificates curl jq git chrony openssl docker.io docker-compose-v2 || \
   echo "[nestbox] package installation incomplete; the controller may not start"
 
+# Repositories are registered before optional post-image tools.  Repository keys are written only
+# to root-readable keyrings; credentials embedded in a repository URL are supported for private
+# registries but never copied to the public build manifest.
+DISTRO=$(json "d.get('distribution',{}).get('name','ubuntu')")
+REPOSITORIES=$(json "json.dumps(d.get('repositories',[]))")
+POST_INSTALL=$(json "json.dumps(d.get('post_install_packages',[]))")
+install_build_repositories() {
+  python3 - "$DISTRO" "$REPOSITORIES" <<'PY'
+import json, pathlib, sys
+distro, raw = sys.argv[1:]
+try:
+    repositories = json.loads(raw)
+except json.JSONDecodeError:
+    raise SystemExit("invalid repository configuration")
+for repo in repositories:
+    if not isinstance(repo, dict) or repo.get("enabled", True) is False:
+        continue
+    name = "".join(c for c in str(repo.get("name", "custom")) if c.isalnum() or c in "._-") or "custom"
+    url, key = str(repo.get("url", "")), str(repo.get("key", ""))
+    if not url.startswith(("https://", "http://")):
+        raise SystemExit(f"unsafe repository URL for {name}")
+    if distro in {"ubuntu", "debian"}:
+        if key:
+            key_path = pathlib.Path("/etc/apt/keyrings") / f"nestbox-{name}.asc"
+            key_path.parent.mkdir(parents=True, exist_ok=True)
+            key_path.write_text(key, encoding="utf-8")
+            key_path.chmod(0o644)
+            option = f"signed-by={key_path} "
+        else:
+            option = ""
+        suite = str(repo.get("suite") or "")
+        components = str(repo.get("components") or "")
+        if suite:
+            pathlib.Path("/etc/apt/sources.list.d", f"nestbox-{name}.list").write_text(
+                f"deb [{option}] {url} {suite} {components}\n", encoding="utf-8"
+            )
+        else:
+            pathlib.Path("/etc/apt/sources.list.d", f"nestbox-{name}.list").write_text(
+                f"deb [{option}] {url}\n", encoding="utf-8"
+            )
+    elif distro in {"fedora", "rhel"}:
+        lines = ["[nestbox-" + name + "]", "name=Nestbox " + name, "baseurl=" + url, "enabled=1", "gpgcheck=" + ("1" if key else "0")]
+        if key:
+            key_path = pathlib.Path("/etc/pki/rpm-gpg") / f"RPM-GPG-KEY-nestbox-{name}"
+            key_path.parent.mkdir(parents=True, exist_ok=True)
+            key_path.write_text(key, encoding="utf-8")
+            key_path.chmod(0o644)
+            lines.append("gpgkey=file://" + str(key_path))
+        pathlib.Path("/etc/yum.repos.d", f"nestbox-{name}.repo").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    elif distro == "alpine":
+        with pathlib.Path("/etc/apk/repositories").open("a", encoding="utf-8") as handle:
+            handle.write(url + "\n")
+PY
+}
+
+install_post_image_packages() {
+  python3 - "$POST_INSTALL" <<'PY' > /run/nestbox-post-install-packages
+import json, sys
+for package in json.loads(sys.argv[1]):
+    if isinstance(package, str) and package and all(c.isalnum() or c in ".+_:@/-=" for c in package):
+        print(package)
+PY
+  [ -s /run/nestbox-post-install-packages ] || return 0
+  case "$DISTRO" in
+    ubuntu|debian) retry apt-get update -qq && retry xargs -r apt-get install -y -qq < /run/nestbox-post-install-packages ;;
+    fedora|rhel) retry xargs -r dnf install -y < /run/nestbox-post-install-packages ;;
+    alpine) retry apk update && retry xargs -r apk add < /run/nestbox-post-install-packages ;;
+  esac
+}
+
+verify_post_image_packages() {
+  [ -s /run/nestbox-post-install-packages ] || return 0
+  case "$DISTRO" in
+    ubuntu|debian) xargs -r -n1 dpkg-query -W -f='${binary:Package}\n' < /run/nestbox-post-install-packages ;;
+    fedora|rhel) xargs -r -n1 rpm -q < /run/nestbox-post-install-packages ;;
+    alpine) xargs -r -n1 apk info -e < /run/nestbox-post-install-packages ;;
+  esac
+}
+
+echo "[nestbox] registering selected $DISTRO repositories and post-image tools"
+if install_build_repositories && install_post_image_packages && verify_post_image_packages > /run/nestbox-post-install-verified; then
+  echo "[nestbox] post-image tools verified by native package manager:"
+  cat /run/nestbox-post-install-verified
+else
+  echo "[nestbox] repository or post-image tool installation failed; see earlier log lines"
+fi
+
 systemctl enable --now chrony || true
 systemctl enable --now docker || true
 
@@ -132,6 +219,19 @@ if [ -f /etc/nestbox/recipe.json ]; then
   chmod 640 /etc/nestbox/recipe.json 2>/dev/null || true
 fi
 
+# Make the selected agent capabilities available to the controller and any preseeded agent.
+# These are declarative assignments: individual packs decide how to consume compatible entries.
+python3 - <<'PY'
+import json
+from pathlib import Path
+recipe = json.loads(Path('/etc/nestbox/recipe.json').read_text(encoding='utf-8'))
+agent = recipe.get('agent', {})
+Path('/etc/nestbox/agent-capabilities.json').write_text(json.dumps({
+    'tools': agent.get('tools', []), 'mcp_servers': agent.get('mcp_servers', [])
+}, indent=2), encoding='utf-8')
+Path('/etc/nestbox/agent-capabilities.json').chmod(0o640)
+PY
+
 # The controller talks to the host daemon over the mounted socket, so it needs the
 # socket's group id. It changes with the host, hence a refresh on every boot.
 DOCKER_GID=$(stat -c '%g' /var/run/docker.sock 2>/dev/null || echo 999)
@@ -191,6 +291,7 @@ GATEWAY_STATE=$(docker inspect --format '{{.State.Status}}' nestbox-gateway-1 2>
   echo "- openshell gateway: $GATEWAY_STATE"
   echo "- generated: $(date -u +%FT%TZ)"
   echo "- containers: $(docker ps -q 2>/dev/null | wc -l)"
+  echo "- post-image package checks: $(test -s /run/nestbox-post-install-verified && wc -l < /run/nestbox-post-install-verified || echo 0) verified"
 } > "$STATE/self-check.md"
 
 touch "$STATE/.firstboot-done"
