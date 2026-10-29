@@ -28,6 +28,37 @@
       </div>
     {% endif %}
 
+    {% if nestbox_sandbox_fleet %}
+      {% component "unfold/components/card.html" with title="Sandbox connection control" %}
+        <div class="nb-fleet-summary">
+          <span class="nb-status nb-status--good">{{ nestbox_sandbox_fleet.running }} running</span>
+          <span class="nb-status nb-status--warn">{{ nestbox_sandbox_fleet.degraded }} degraded</span>
+          <span class="nb-status nb-status--muted">{{ nestbox_sandbox_fleet.simulated }} simulated</span>
+          <span class="nb-status nb-status--blocked">{{ nestbox_sandbox_fleet.blocked }} blocked / would block</span>
+        </div>
+        <div class="nb-fleet-grid" aria-label="Sandbox fleet health">
+          {% for sandbox in nestbox_sandbox_fleet.sandboxes %}
+            <a class="nb-sandbox-card" href="{% url 'admin:sandboxes_sandbox_change' sandbox.pk %}">
+              <div class="nb-sandbox-card__head">
+                <strong>{{ sandbox.name }}</strong>
+                <span class="nb-status {% if sandbox.runtime_truth == 'degraded' %}nb-status--blocked{% elif sandbox.runtime_truth == 'simulated' %}nb-status--muted{% else %}nb-status--good{% endif %}">{{ sandbox.runtime_truth }}</span>
+              </div>
+              <dl>
+                <div><dt>Agent</dt><dd>{{ sandbox.agent_pack_key|default:"—" }}</dd></div>
+                <div><dt>Mode</dt><dd>{{ sandbox.enforcement_mode }}</dd></div>
+                <div><dt>Node</dt><dd>{% if sandbox.node %}{{ sandbox.node.name }}{% else %}unplaced{% endif %}</dd></div>
+                <div><dt>Policy</dt><dd>{% if sandbox.policy %}{{ sandbox.policy.name }} v{{ sandbox.policy.version }}{% else %}not assigned{% endif %}</dd></div>
+              </dl>
+              {% if sandbox.last_error %}<p class="nb-sandbox-card__error">{{ sandbox.last_error }}</p>{% endif %}
+            </a>
+          {% empty %}
+            <p class="text-sm text-subtle">No sandboxes are registered yet.</p>
+          {% endfor %}
+        </div>
+        <p class="text-sm text-subtle">Open a sandbox to inspect its topology, DNS, policy/firewall decisions, feature controls and operation history.</p>
+      {% endcomponent %}
+    {% endif %}
+
     {% if nestbox_quickstart %}
       {% component "unfold/components/card.html" with title="Quick start" %}
         <div class="grid grid-cols-1 gap-3 lg:grid-cols-2">

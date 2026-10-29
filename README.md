@@ -104,6 +104,14 @@ The governed forward proxy is the intended default. The planned Admin Center sho
 
 Transparent proxy observation is planned as explicit opt-in for an authorized sandbox and can be disabled again with its sandbox-scoped trust CA revoked.
 
+Current implementation details for sandbox enforcement modes, attributed event trails, reversible
+policy changes, node enrollment and snapshot/restore migrations are maintained in
+[Sandbox observability and cluster operations](docs/operations/sandbox-observability.md).
+
+## Data privacy before cloud egress
+
+Every governed sandbox can apply a pre-egress DLP policy to chats and locally extracted document text. The policy detects secrets, PII, infrastructure identifiers and financial/identity data, then blocks, redacts or pseudonymises values before a cloud model request is made. Operators receive redacted evidence and aggregate reports, not a secondary store of passwords or chat content. See [Data Privacy and pre-egress DLP](docs/security/data-privacy.md).
+
 ## CUDA-X-ready sandbox environments
 
 Many teams already operate NVIDIA GPUs in a private datacenter, lab or cloud environment. Nestbox is planned to make that existing GPU investment easier to use for controlled agent workloads: select a GPU-capable sandbox template and prepare runtime configuration required by an approved CUDA-X software stack.

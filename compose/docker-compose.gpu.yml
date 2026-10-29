@@ -12,12 +12,54 @@ services:
       - 0.0.0.0
       - --port
       - "8000"
+      - --served-model-name
+      - ${VLLM_SERVED_MODEL_NAME:-nemotron-local}
+      - --gpu-memory-utilization
+      - ${VLLM_GPU_MEMORY_UTILIZATION:-0.90}
+      - --max-model-len
+      - ${VLLM_MAX_MODEL_LEN:-32768}
+      - --enable-prefix-caching
     environment:
       HF_TOKEN: ${HF_TOKEN:-}
     ports:
       - "${VLLM_PORT:-8001}:8000"
     volumes:
       - model-cache:/root/.cache/huggingface
+    shm_size: ${VLLM_SHM_SIZE:-8gb}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  # CUDA-X runtime profiles. Model Operations launches bounded per-model workloads through the
+  # Node Agent; these standalone profiles are provided for appliance operators and development.
+  sglang:
+    image: ${SGLANG_IMAGE:-lmsysorg/sglang:latest}
+    profiles: ["gpu-sglang"]
+    restart: unless-stopped
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  triton:
+    image: ${TRITON_IMAGE:-nvcr.io/nvidia/tritonserver:latest}
+    profiles: ["gpu-triton"]
+    restart: unless-stopped
+    command: ["tritonserver", "--model-repository=/models", "--allow-metrics=true", "--allow-gpu-metrics=true"]
+    ports:
+      - "${TRITON_HTTP_PORT:-8002}:8000"
+      - "${TRITON_METRICS_PORT:-8004}:8002"
+    volumes:
+      - triton-models:/models
     deploy:
       resources:
         reservations:
@@ -28,3 +70,4 @@ services:
 
 volumes:
   model-cache:
+  triton-models:

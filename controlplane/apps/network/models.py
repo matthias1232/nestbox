@@ -3,6 +3,40 @@ from __future__ import annotations
 
 from django.db import models
 
+TELEMETRY_CATEGORIES = [
+    ("dns", "dns"),
+    ("connection", "connection"),
+    ("policy", "policy"),
+    ("runtime", "runtime"),
+    ("node", "node"),
+]
+
+TELEMETRY_SEVERITIES = [
+    ("info", "info"),
+    ("warning", "warning"),
+    ("error", "error"),
+]
+
+PRIVACY_MODES = [
+    ("observe", "observe"),
+    ("review", "review"),
+    ("strict", "strict"),
+]
+
+PRIVACY_DIRECTIONS = [
+    ("user_to_agent", "user_to_agent"),
+    ("agent_to_cloud", "agent_to_cloud"),
+    ("tool_to_agent", "tool_to_agent"),
+    ("cloud_to_agent", "cloud_to_agent"),
+]
+
+PRIVACY_ACTIONS = [
+    ("block", "block"),
+    ("redact", "redact"),
+    ("replace", "replace"),
+    ("allow", "allow"),
+]
+
 DNS_TYPES = [
     ("A", "A"),
     ("AAAA", "AAAA"),
@@ -113,3 +147,168 @@ class NetworkProfile(models.Model):
 
     def __str__(self) -> str:
         return self.name
+
+
+class TelemetryEvent(models.Model):
+    """Redacted, immutable runtime evidence for a sandbox connection path."""
+
+    sandbox = models.ForeignKey("sandboxes.Sandbox", null=True, blank=True, on_delete=models.CASCADE,
+                                related_name="telemetry_events")
+    node = models.ForeignKey("core.Node", null=True, blank=True, on_delete=models.SET_NULL,
+                             related_name="telemetry_events")
+    category = models.CharField(max_length=20, choices=TELEMETRY_CATEGORIES)
+    severity = models.CharField(max_length=10, choices=TELEMETRY_SEVERITIES, default="info")
+    correlation_id = models.CharField(max_length=80, db_index=True)
+    component = models.CharField(max_length=80, blank=True)
+    feature = models.CharField(max_length=40, blank=True, default="")
+    feature_mode = models.CharField(max_length=20, blank=True, default="")
+    policy_name = models.CharField(max_length=100, blank=True)
+    policy_version = models.PositiveIntegerField(null=True, blank=True)
+    policy_rule_id = models.PositiveIntegerField(null=True, blank=True)
+    outcome = models.CharField(max_length=40, blank=True)
+    host = models.CharField(max_length=255, blank=True)
+    port = models.PositiveIntegerField(null=True, blank=True)
+    protocol = models.CharField(max_length=30, blank=True)
+    message = models.CharField(max_length=500)
+    detail = models.JSONField(default=dict, blank=True)
+    occurred_at = models.DateTimeField(db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-occurred_at", "-id"]
+        indexes = [
+            models.Index(fields=["sandbox", "-occurred_at"]),
+            models.Index(fields=["correlation_id", "occurred_at"]),
+            models.Index(fields=["category", "outcome"]),
+        ]
+
+
+class DataPrivacyPolicy(models.Model):
+    """Content controls evaluated before an agent request can leave a sandbox.
+
+    This is deliberately metadata-only: policy configuration and evidence never
+    contain the original chat text or a credential value.
+    """
+
+    sandbox = models.OneToOneField(
+        "sandboxes.Sandbox", null=True, blank=True, on_delete=models.CASCADE,
+        related_name="data_privacy_policy",
+        help_text="Leave empty for the organisation-wide default.",
+    )
+    name = models.CharField(max_length=100, default="Organisation privacy baseline")
+    mode = models.CharField(max_length=20, choices=PRIVACY_MODES, default="strict")
+    enabled_detectors = models.JSONField(default=list, blank=True)
+    detector_actions = models.JSONField(default=dict, blank=True)
+    block_cloud_egress = models.BooleanField(default=True)
+    local_review_enabled = models.BooleanField(default=False)
+    retention_days = models.PositiveSmallIntegerField(default=30)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["sandbox__name", "name"]
+
+    def __str__(self) -> str:
+        return self.name if self.sandbox_id is None else f"{self.sandbox}: {self.name}"
+
+
+class PrivacyAllowlist(models.Model):
+    """Time-bounded exception for a detector or a single non-secret fingerprint."""
+
+    sandbox = models.ForeignKey("sandboxes.Sandbox", on_delete=models.CASCADE, related_name="privacy_allowlists")
+    detector = models.CharField(max_length=40)
+    value_fingerprint = models.CharField(max_length=64, blank=True)
+    destination = models.CharField(max_length=255, blank=True)
+    expires_at = models.DateTimeField(null=True, blank=True)
+    reason = models.CharField(max_length=300)
+    created_by = models.ForeignKey("auth.User", null=True, blank=True, on_delete=models.SET_NULL)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+
+class PrivacyIncident(models.Model):
+    """Immutable, redacted evidence that the privacy boundary made a decision."""
+
+    sandbox = models.ForeignKey("sandboxes.Sandbox", on_delete=models.CASCADE, related_name="privacy_incidents")
+    gateway = models.ForeignKey("openshell.Gateway", null=True, blank=True, on_delete=models.SET_NULL,
+                                related_name="privacy_incidents")
+    correlation_id = models.CharField(max_length=80, db_index=True)
+    detector = models.CharField(max_length=40)
+    action = models.CharField(max_length=20, choices=[("detected", "detected"), ("blocked", "blocked"), ("redacted", "redacted")])
+    severity = models.CharField(max_length=10, choices=TELEMETRY_SEVERITIES, default="warning")
+    masked_value = models.CharField(max_length=300)
+    value_fingerprint = models.CharField(max_length=64, db_index=True)
+    destination = models.CharField(max_length=255, blank=True)
+    cloud_delivery = models.BooleanField(default=False)
+    evidence = models.JSONField(default=dict, blank=True)
+    occurred_at = models.DateTimeField(db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-occurred_at", "-id"]
+        indexes = [models.Index(fields=["sandbox", "-occurred_at"]), models.Index(fields=["detector", "-occurred_at"])]
+
+
+class ChatTrace(models.Model):
+    """Redacted request/response lineage for later local-only privacy review."""
+
+    sandbox = models.ForeignKey("sandboxes.Sandbox", on_delete=models.CASCADE, related_name="chat_traces")
+    gateway = models.ForeignKey("openshell.Gateway", null=True, blank=True, on_delete=models.SET_NULL,
+                                related_name="privacy_chat_traces")
+    correlation_id = models.CharField(max_length=80, db_index=True)
+    direction = models.CharField(max_length=20, choices=PRIVACY_DIRECTIONS)
+    destination = models.CharField(max_length=255, blank=True)
+    content_fingerprint = models.CharField(max_length=64)
+    redacted_preview = models.CharField(max_length=500, blank=True)
+    cloud_delivery = models.BooleanField(default=False)
+    filter_version = models.CharField(max_length=40, default="v1")
+    occurred_at = models.DateTimeField(db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-occurred_at", "-id"]
+        indexes = [models.Index(fields=["sandbox", "-occurred_at"]), models.Index(fields=["correlation_id", "occurred_at"])]
+
+
+class PrivacyReport(models.Model):
+    """Saved, shareable aggregate report; never an export of message content."""
+
+    sandbox = models.ForeignKey("sandboxes.Sandbox", null=True, blank=True, on_delete=models.SET_NULL,
+                                related_name="privacy_reports")
+    created_by = models.ForeignKey("auth.User", null=True, blank=True, on_delete=models.SET_NULL)
+    period_start = models.DateTimeField()
+    period_end = models.DateTimeField()
+    summary = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+
+class AccessChangeRequest(models.Model):
+    """Least-privilege policy draft generated from a blocked connection."""
+
+    sandbox = models.ForeignKey("sandboxes.Sandbox", on_delete=models.CASCADE, related_name="access_requests")
+    source_event = models.ForeignKey(TelemetryEvent, null=True, blank=True, on_delete=models.SET_NULL)
+    host = models.CharField(max_length=255)
+    port = models.PositiveIntegerField(default=443)
+    protocol = models.CharField(max_length=30, default="https")
+    scope = models.CharField(max_length=30, default="sandbox")
+    state = models.CharField(max_length=20, default="draft")
+    expires_at = models.DateTimeField(null=True, blank=True)
+    reason = models.CharField(max_length=300, blank=True)
+    created_by = models.ForeignKey("auth.User", null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name="access_change_requests")
+    approved_by = models.ForeignKey("auth.User", null=True, blank=True, on_delete=models.SET_NULL,
+                                    related_name="approved_access_change_requests")
+    applied_rule = models.ForeignKey(
+        "policies.NetworkRule", null=True, blank=True, on_delete=models.SET_NULL,
+        related_name="access_change_requests",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]

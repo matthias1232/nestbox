@@ -40,7 +40,7 @@ class AuditEventSerializer(serializers.ModelSerializer):
             "request_id",
             "created_at",
         ]
-        read_only_fields = fields
+        read_only_fields = ("id", "actor", "action", "target_type", "target_id", "summary", "diff", "request_id", "created_at")
 
 
 

@@ -149,6 +149,75 @@ class DockerRuntime:
         for chunk in container.logs(stream=True, follow=True, tail=tail, timestamps=True):
             yield chunk.decode("utf-8", errors="replace")
 
+    def processes(self, name: str) -> list[dict[str, str]]:
+        """Return a bounded process inventory from a running sandbox container."""
+        client = self.client()
+        try:
+            container = client.containers.get(name)
+            rows = container.top(ps_args="-eo pid,ppid,user,%cpu,%mem,etime,args").get("Processes") or []
+        except Exception as exc:  # noqa: BLE001
+            raise NotFound(f"Container {name!r} does not exist or is not running.", code="runtime.processes_unavailable") from exc
+        result: list[dict[str, str]] = []
+        for row in rows[:1000]:
+            values = list(row) if isinstance(row, (list, tuple)) else str(row).split(None, 6)
+            values += [""] * (7 - len(values))
+            result.append(dict(zip(("pid", "ppid", "user", "cpu", "memory", "elapsed", "command"), values, strict=True)))
+        return result
+
+    def snapshot(self, name: str, *, log_tail: int = 100) -> dict[str, Any]:
+        """Return one bounded, point-in-time container observation for topology drill-down.
+
+        Docker does not expose a durable request list. Network destinations therefore
+        come from attributed gateway telemetry; this method reports only facts Docker
+        can provide now: state, resource counters, listening/published ports and log tail.
+        """
+        client = self.client()
+        try:
+            container = client.containers.get(name)
+            container.reload()
+            attrs = container.attrs or {}
+            stats = container.stats(stream=False) or {}
+            state = attrs.get("State") or {}
+            network = attrs.get("NetworkSettings") or {}
+            raw_logs = container.logs(tail=max(1, min(log_tail, 500)), timestamps=True)
+        except Exception as exc:  # noqa: BLE001
+            raise NotFound(f"Container {name!r} cannot be observed.", code="runtime.snapshot_unavailable") from exc
+        cpu = stats.get("cpu_stats") or {}
+        cpu_prev = stats.get("precpu_stats") or {}
+        cpu_delta = (cpu.get("cpu_usage") or {}).get("total_usage", 0) - (cpu_prev.get("cpu_usage") or {}).get("total_usage", 0)
+        system_delta = cpu.get("system_cpu_usage", 0) - cpu_prev.get("system_cpu_usage", 0)
+        online = len((cpu.get("cpu_usage") or {}).get("percpu_usage") or []) or 1
+        cpu_percent = round((cpu_delta / system_delta) * online * 100, 2) if system_delta > 0 else None
+        memory = stats.get("memory_stats") or {}
+        return {
+            "name": name,
+            "state": state.get("Status", "unknown"),
+            "health": (state.get("Health") or {}).get("Status", "not configured"),
+            "cpu_percent": cpu_percent,
+            "memory_bytes": memory.get("usage"),
+            "memory_limit_bytes": memory.get("limit"),
+            "network_rx_bytes": sum((value or {}).get("rx_bytes", 0) for value in (stats.get("networks") or {}).values()),
+            "network_tx_bytes": sum((value or {}).get("tx_bytes", 0) for value in (stats.get("networks") or {}).values()),
+            "published_ports": network.get("Ports") or {},
+            "log_tail": raw_logs.decode("utf-8", errors="replace") if isinstance(raw_logs, bytes) else str(raw_logs),
+            "observation": "live docker snapshot",
+        }
+
+    def signal_process(self, name: str, pid: int, signal: str) -> dict[str, Any]:
+        """Signal a numeric PID without accepting a shell command from an API client."""
+        if signal not in {"TERM", "KILL"}:
+            raise NotFound(f"Unsupported process signal {signal!r}.", code="runtime.signal_unknown")
+        client = self.client()
+        try:
+            container = client.containers.get(name)
+            result = container.exec_run(["/bin/kill", f"-{signal}", str(pid)], demux=True)
+        except Exception as exc:  # noqa: BLE001
+            raise NotFound(f"Container {name!r} does not exist or is not running.", code="runtime.process_unavailable") from exc
+        exit_code = getattr(result, "exit_code", 1)
+        if exit_code != 0:
+            raise NotFound(f"Process {pid} could not be signalled.", code="runtime.process_not_found")
+        return {"container": name, "pid": pid, "signal": signal, "state": "requested"}
+
 
 def _parse_ts(value: str | None) -> datetime | None:
     if not value or value.startswith("0001-01-01"):

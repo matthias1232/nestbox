@@ -43,6 +43,31 @@ def _sandbox_cards(cards: list) -> None:
     )
 
 
+def _observability_context(context: dict) -> None:
+    """Supply factual fleet health to the dashboard without claiming unprobed state is healthy."""
+    if not is_active("sandboxes"):
+        return
+    from apps.network.models import TelemetryEvent
+    from apps.sandboxes.models import Sandbox
+
+    blocked = TelemetryEvent.objects.filter(outcome__in=["deny", "blocked", "default_deny", "would_block"]).count()
+    context["nestbox_sandbox_fleet"] = {
+        "running": Sandbox.objects.filter(state="running").count(),
+        "degraded": Sandbox.objects.filter(runtime_truth="degraded").count(),
+        "simulated": Sandbox.objects.filter(runtime_truth="simulated").count(),
+        "blocked": blocked,
+        "sandboxes": Sandbox.objects.select_related("node", "policy").order_by("name")[:25],
+    }
+    from apps.network.models import PrivacyIncident
+
+    privacy = PrivacyIncident.objects.all()
+    context["nestbox_privacy"] = {
+        "incidents": privacy.count(),
+        "blocked": privacy.filter(action="blocked").count(),
+        "sandboxes": privacy.values("sandbox__name").order_by("sandbox__name").distinct()[:25],
+    }
+
+
 def _build_cards(cards: list) -> None:
     if not is_active("builds"):
         return
@@ -108,6 +133,8 @@ def dashboard_callback(request, context):  # noqa: ANN001, ANN201
     _build_cards(cards)
     _backup_cards(cards)
     _certificate_cards(cards, expiring)
+
+    _observability_context(context)
 
     context.update(
         {

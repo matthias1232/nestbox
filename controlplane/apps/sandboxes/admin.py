@@ -9,14 +9,20 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db.models import QuerySet
 from django.forms.models import modelform_factory
 from django.http import HttpResponseRedirect
-from django.utils.html import format_html, format_html_join
+from django.utils.html import format_html_join
 from unfold.admin import ModelAdmin
 
 from apps.api.errors import Conflict, NotFound, RuntimeUnavailable
 from apps.core.admin_utils import audit_admin_action
 from apps.core.nest_sections import NestSection, sections, validate_spec
 from apps.sandboxes import services as lifecycle
-from apps.sandboxes.models import Sandbox, SandboxTemplate
+from apps.sandboxes.models import (
+    PersistentVolume,
+    Sandbox,
+    SandboxFeatureControl,
+    SandboxOperation,
+    SandboxTemplate,
+)
 
 
 def section_field_name(section: NestSection, field_name: str) -> str:
@@ -85,16 +91,21 @@ class SandboxAdminForm(forms.ModelForm):
 
 class SandboxAdmin(ModelAdmin):
     form = SandboxAdminForm
+    change_form_template = "admin/sandboxes/sandbox/change_form.html"
     list_display = [
         "name",
         "state",
+        "runtime_truth",
+        "runtime_health",
+        "enforcement_mode",
+        "node",
         "template",
         "agent_pack_key",
         "port",
         "module_keys",
         "updated_at",
     ]
-    list_filter = ["state", "template"]
+    list_filter = ["state", "runtime_truth", "runtime_health", "enforcement_mode", "node", "template"]
     search_fields = ["name", "agent_pack_key", "openshell_id"]
     readonly_fields = [
         "openshell_id",
@@ -135,7 +146,7 @@ class SandboxAdmin(ModelAdmin):
 
     def get_fieldsets(self, request, obj=None):  # noqa: ANN001, ARG002
         fieldsets = [
-            ("Nest", {"fields": ["name", "workspace", "template", "agent_pack_key", "port", "image", "policy", "configuration"]}),
+            ("Nest", {"fields": ["name", "workspace", "node", "template", "agent_pack_key", "port", "image", "policy", "configuration"]}),
         ]
         for section in sections():
             fieldsets.append(
@@ -158,6 +169,9 @@ class SandboxAdmin(ModelAdmin):
                 {
                     "fields": [
                         "state",
+                        "runtime_truth",
+                        "runtime_health",
+                        "enforcement_mode",
                         "openshell_id",
                         "overlay_ip",
                         "last_error",
@@ -174,6 +188,15 @@ class SandboxAdmin(ModelAdmin):
             )
         )
         return fieldsets
+
+    def changeform_view(self, request, object_id=None, form_url="", extra_context=None):  # noqa: ANN001
+        extra_context = extra_context or {}
+        sandbox = Sandbox.objects.filter(pk=object_id).only("name").first() if object_id else None
+        extra_context["nestbox_topology_api_url"] = (
+            f"/api/v1/sandboxes/{sandbox.name}/topology/" if sandbox else ""
+        )
+        extra_context["nestbox_events_api_url"] = "/api/v1/telemetry/events/"
+        return super().changeform_view(request, object_id, form_url, extra_context)
 
     @admin.display(description="Modules")
     def module_keys(self, obj: Sandbox) -> str:
@@ -359,3 +382,33 @@ class SandboxTemplateAdmin(ModelAdmin):
 
 
 admin.site.register(Sandbox, SandboxAdmin)
+
+
+@admin.register(SandboxFeatureControl)
+class SandboxFeatureControlAdmin(ModelAdmin):
+    list_display = ["sandbox", "feature", "mode", "enabled", "expires_at", "updated_by", "updated_at"]
+    list_filter = ["feature", "mode", "enabled"]
+    search_fields = ["sandbox__name", "reason"]
+    readonly_fields = ["created_at", "updated_at", "updated_by"]
+    list_filter_submit = True
+
+
+@admin.register(SandboxOperation)
+class SandboxOperationAdmin(ModelAdmin):
+    list_display = ["sandbox", "kind", "state", "requested_by", "created_at", "updated_at"]
+    list_filter = ["kind", "state"]
+    search_fields = ["sandbox__name", "reason"]
+    readonly_fields = [field.name for field in SandboxOperation._meta.fields]
+    list_filter_submit = True
+
+    def has_add_permission(self, request) -> bool:  # noqa: ANN001, ARG002
+        return False
+
+
+@admin.register(PersistentVolume)
+class PersistentVolumeAdmin(ModelAdmin):
+    list_display = ["sandbox", "name", "kind", "node", "size_bytes", "state", "updated_at"]
+    list_filter = ["kind", "state", "node"]
+    search_fields = ["sandbox__name", "name"]
+    readonly_fields = ["created_at", "updated_at"]
+    list_filter_submit = True

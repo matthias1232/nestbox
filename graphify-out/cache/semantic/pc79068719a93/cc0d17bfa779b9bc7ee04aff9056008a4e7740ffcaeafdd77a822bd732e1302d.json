@@ -1,0 +1,1 @@
+{"nodes": [{"id": "controlplane_templates_admin_index", "label": "Admin Dashboard Template", "file_type": "code", "source_file": "controlplane/templates/admin/index.html", "source_location": null, "source_url": null, "captured_at": null, "author": null, "contributor": null, "rationale": null, "_origin": "semantic"}], "edges": [], "hyperedges": []}

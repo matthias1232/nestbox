@@ -1,0 +1,1 @@
+{"nodes": [{"id": "docs_api_overview", "label": "API Overview", "file_type": "document", "source_file": "docs/api/overview.md", "source_location": null, "source_url": null, "captured_at": null, "author": null, "contributor": null, "rationale": "The API uses a frozen v1 prefix so breaking changes receive a new prefix.", "_origin": "semantic"}], "edges": [], "hyperedges": []}

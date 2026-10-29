@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import pytest
+from apps.openshell.adapter import CliAdapter
 from apps.openshell.models import Gateway
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
@@ -63,3 +64,48 @@ def test_active_mtls_gateway_requires_all_credentials(client):
     gateway = Gateway(name="missing-creds")
     with pytest.raises(ValidationError):
         gateway.full_clean()
+
+
+def test_cli_adapter_uses_verified_lifecycle_commands(monkeypatch):
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+
+        class Result:
+            returncode = 0
+            stdout = '{"id":"sb-1","name":"test","state":"running"}'
+            stderr = ""
+
+        return Result()
+
+    monkeypatch.setattr("apps.openshell.adapter.subprocess.run", fake_run)
+    adapter = CliAdapter()
+    created = adapter.create_sandbox(name="test", image="example/image:latest", workspace="default", pack_key="")
+    assert created["ok"] is True
+    assert created["id"] == "sb-1"
+    adapter.stop_sandbox("test")
+    adapter.restart_sandbox("test")
+    adapter.delete_sandbox("test")
+    assert ["openshell", "sandbox", "create", "--name", "test", "--from", "example/image:latest", "--detach", "--no-tty", "--workspace", "default", "--output", "json"] in calls
+    assert ["openshell", "sandbox", "stop", "test"] in calls
+    assert ["openshell", "sandbox", "start", "test"] in calls
+    assert ["openshell", "sandbox", "delete", "test"] in calls
+
+
+def test_cli_adapter_derives_state_from_openshell_ready_condition(monkeypatch):
+    def fake_run(command, **kwargs):
+        class Result:
+            returncode = 0
+            stdout = '{"sandboxes":[{"name":"ready","conditions":[{"type":"Ready","status":"True","reason":"DependenciesReady"}]}]}'
+            stderr = ""
+
+        return Result()
+
+    monkeypatch.setattr("apps.openshell.adapter.subprocess.run", fake_run)
+    adapter = CliAdapter()
+    assert adapter.list_sandboxes() == [{
+        "payload": {"name": "ready", "conditions": [{"type": "Ready", "status": "True", "reason": "DependenciesReady"}]},
+        "id": "ready", "name": "ready", "state": "running", "overlay_ip": None,
+        "ready_reason": "DependenciesReady", "ready_message": "",
+    }]

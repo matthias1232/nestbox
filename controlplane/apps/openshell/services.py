@@ -50,9 +50,12 @@ def readiness(gateway: Gateway) -> dict[str, Any]:
     elif capabilities.get("simulated"):
         status = "simulated"
         reason = "sdk_or_remote_probe_unavailable"
+    elif not capabilities.get("probed"):
+        status = "unavailable"
+        reason = "adapter_rpc_not_implemented"
     else:
         status = "configured"
-        reason = "remote_probe_not_implemented"
+        reason = "remote_probe_succeeded"
 
     return {
         "status": status,

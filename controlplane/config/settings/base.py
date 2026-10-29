@@ -78,7 +78,10 @@ UNFOLD = {
             "950": "8 51 68",
         },
     },
-    "STYLES": ["css/admin.css"],
+    # Unfold renders STYLES verbatim into <link href="...">. The callback resolves
+    # the path through Django's static helper so the manifest URL is absolute; a bare
+    # "css/admin.css" would resolve relative to /admin/ and return 404.
+    "STYLES": ["config.admin_styles.admin_styles"],
     "NAVIGATION": navigation(NESTBOX_ACTIVE_MODULES),
 }
 
@@ -208,6 +211,8 @@ NESTBOX_BOOTSTRAP_ADMIN_PASSWORD = os.environ.get("NESTBOX_BOOTSTRAP_ADMIN_PASSW
 NESTBOX_DOCKER_SOCKET = os.environ.get("NESTBOX_DOCKER_SOCKET", "unix:///var/run/docker.sock")
 NESTBOX_OPENSHELL_ENDPOINT = os.environ.get("NESTBOX_OPENSHELL_ENDPOINT", "127.0.0.1:50051")
 NESTBOX_OPENSHELL_ADAPTER = os.environ.get("NESTBOX_OPENSHELL_ADAPTER", "auto")
+NESTBOX_OPENSHELL_CLI = os.environ.get("NESTBOX_OPENSHELL_CLI", "openshell")
+NESTBOX_OPENSHELL_TIMEOUT_SECONDS = int(os.environ.get("NESTBOX_OPENSHELL_TIMEOUT_SECONDS", "30"))
 NESTBOX_DATA_DIR = Path(os.environ.get("NESTBOX_DATA_DIR", "/var/lib/nestbox"))
 NESTBOX_CONTROL_CONTAINER = os.environ.get("NESTBOX_CONTROL_CONTAINER", "nestbox-controller")
 NESTBOX_VERSION = "0.1.0"

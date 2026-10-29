@@ -1,0 +1,1 @@
+{"nodes": [{"id": "docs_iso_index", "label": "ISO Pipeline", "file_type": "document", "source_file": "docs/iso/index.md", "source_location": null, "source_url": null, "captured_at": null, "author": null, "contributor": null, "rationale": "Model weights are pulled at runtime because the Nemotron licence is not Apache-2.0.", "_origin": "semantic"}], "edges": [], "hyperedges": []}

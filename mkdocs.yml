@@ -41,6 +41,7 @@ nav:
   - API: api/overview.md
   - Policies: policies/network-rules.md
   - Models: models/nemotron.md
+  - Model operations: models/operations.md
   - Hardware: hardware/dgx-spark.md
   - ISO: iso/index.md
   - Claims: claims.md

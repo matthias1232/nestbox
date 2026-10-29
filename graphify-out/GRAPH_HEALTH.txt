@@ -1,0 +1,41 @@
+[graphify] MultiDiGraph edge-collapse diagnostic
+input: <in-memory>
+input_stage: provided JSON (normal graph.json is post-build)
+effective_directed: <direct-call>
+nodes: 1306
+unverified_code_nodes: 0
+raw_edges: 3113
+valid_candidate_edges: 2681
+missing_endpoint_edges: 0
+dangling_endpoint_edges: 432
+external_reference_edges: 0
+self_loop_edges: 4
+exact_duplicate_edges: 0
+directed_unique_endpoint_pairs: 2572
+directed_same_endpoint_collapsed_edges: 109
+undirected_unique_endpoint_pairs: 2572
+undirected_same_endpoint_collapsed_edges: 109
+same_endpoint_group_count: 107
+relation_variant_groups: 96
+source_file_variant_groups: 0
+source_location_variant_groups: 4
+context_variant_groups: 11
+post_build_graph_type: Graph
+post_build_edges: 2987
+producer_suppression_sites: 12
+producer_suppression_examples:
+  - L1789 seen_ids arity=unknown
+  - L2353 seen_ids arity=unknown
+  - L2355 seen_doc_refs arity=unknown
+  - L3022 seen_ids arity=unknown
+  - L3169 seen_ids arity=unknown
+  - L4179 seen_keys arity=unknown
+  - L4365 seen_keys arity=unknown
+  - L7608 seen_ids arity=unknown
+examples:
+  - controlplane_apps_policies_services_save_policy -> controlplane_apps_policies_models_policy edges=3 relations=['references', 'uses'] locations=['L383', 'L384'] contexts=['', 'parameter_type', 'return_type']
+  - controlplane_apps_tls_services_refresh_status -> controlplane_apps_network_models_certificate edges=3 relations=['references', 'uses'] locations=['L107'] contexts=['', 'parameter_type', 'return_type']
+  - controlplane_apps_builds_services_render_netplan -> controlplane_apps_builds_models_buildrecipe edges=2 relations=['references', 'uses'] locations=['L30'] contexts=['', 'parameter_type']
+  - controlplane_apps_builds_services_render_resolved -> controlplane_apps_builds_models_buildrecipe edges=2 relations=['references', 'uses'] locations=['L56'] contexts=['', 'parameter_type']
+  - controlplane_apps_builds_services_render_chrony -> controlplane_apps_builds_models_buildrecipe edges=2 relations=['references', 'uses'] locations=['L67'] contexts=['', 'parameter_type']
+note: normal graph.json is post-build; raw producer loss must be measured earlier.

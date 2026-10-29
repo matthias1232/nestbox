@@ -1,7 +1,10 @@
 # Nemotron models
 
-Only Nemotron is supported as a first-party local model. That is a deliberate product decision: one
-model family means one set of provider profiles, one set of policy profiles, and one thing to test.
+Nemotron is the first-party validated local model family. Nestbox can also catalog and install
+other local models through a selected CUDA-X runtime (vLLM, SGLang, TensorRT-LLM, NIM or Triton).
+An unsupported combination is shown with compatibility and resource warnings, rather than being
+silently hidden. Operators may force an installation for evaluation; a model that cannot fit is
+recorded as installed but unschedulable until resources become available.
 
 | Model | Parameters | Context | Notes |
 |---|---|---|---|
@@ -36,3 +39,16 @@ See [../hardware/](hardware/) for the sizing table and the caveats. The short ve
 Context length is the hidden cost: a 1M-token window needs hundreds of GB of KV cache, so cap the
 context on single-GPU deployments (32K–128K is the practical default) unless the hardware is sized
 for more.
+
+## CUDA-X runtime controls
+
+The Model Operations API keeps a versioned configuration for every deployment. Runtime profiles
+cover GPU and memory reservations, GPU selection, tensor/pipeline parallelism, context length,
+batching, KV-cache size and type, prefix caching, quantisation, attention backend, CUDA Graphs,
+NCCL and NUMA topology. The controller stores an audited configuration revision, asks the bounded
+Node Agent to apply it, then records the runtime health result. A failed apply leaves the prior
+revision available for rollback.
+
+For Nemotron MoE deployments, validate tensor/expert parallelism and interconnect topology before
+raising concurrency. For long-context deployments, use the model page's resource assessment as a
+warning system only: it does not block an explicit force-install or force-start request.

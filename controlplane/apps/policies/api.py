@@ -16,7 +16,10 @@ from rest_framework.routers import DefaultRouter
 
 from apps.api.errors import NotFound
 from apps.api.permissions import OperatorOnly
+from apps.core.models import ModelEndpoint
+from apps.identity.services import audit
 from apps.policies import presets, services
+from apps.policies.assistant import apply_recommendations, build_recommendations, rollback_recommendations
 from apps.policies.models import (
     FilesystemRule,
     LandlockRule,
@@ -249,6 +252,26 @@ class PolicyValidationResult(serializers.Serializer):
     warnings = serializers.ListField(child=serializers.CharField(), default=list)
 
 
+class PolicyAssistantAnalysisSerializer(serializers.Serializer):
+    sandbox = serializers.SlugField()
+    model_endpoint = serializers.PrimaryKeyRelatedField(
+        queryset=ModelEndpoint.objects.all(), required=False, allow_null=True
+    )
+    prompt = serializers.CharField(max_length=2000, required=False, allow_blank=True)
+
+
+class PolicyAssistantApplySerializer(serializers.Serializer):
+    sandbox = serializers.SlugField()
+    recommendations = serializers.ListField(child=serializers.DictField(), min_length=1)
+    reason = serializers.CharField(max_length=300)
+
+
+class PolicyAssistantRollbackSerializer(serializers.Serializer):
+    sandbox = serializers.SlugField()
+    rule_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), min_length=1)
+    reason = serializers.CharField(max_length=300)
+
+
 class _PolicyChildViewSet(viewsets.ModelViewSet):
     permission_classes = [OperatorOnly]
     policy_param = "policy"
@@ -416,6 +439,70 @@ class PolicyViewSet(viewsets.ModelViewSet):
                 }
             )
         return Response(items)
+
+    @extend_schema(tags=["policies"], request=PolicyAssistantAnalysisSerializer,
+                   summary="Prepare reversible, least-privilege policy suggestions from blocked telemetry")
+    @action(detail=False, methods=["post"], url_path="assistant/analyze")
+    def assistant_analyze(self, request):  # noqa: ANN001
+        serializer = PolicyAssistantAnalysisSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        from apps.sandboxes.models import Sandbox
+
+        sandbox = Sandbox.objects.filter(name=serializer.validated_data["sandbox"]).select_related("policy").first()
+        if sandbox is None:
+            raise NotFound("Sandbox does not exist.", code="sandbox.not_found")
+        model_endpoint = serializer.validated_data.get("model_endpoint")
+        result = build_recommendations(
+            sandbox=sandbox,
+            model_endpoint=model_endpoint,
+            prompt=serializer.validated_data.get("prompt", ""),
+            user=request.user,
+        )
+        audit(request.user, "other", "policy_assistant", sandbox.pk, "generated policy suggestions", {
+            "model_endpoint": model_endpoint.pk if model_endpoint else None,
+            "recommendations": len(result["recommendations"]),
+        })
+        return Response(result)
+
+    @extend_schema(tags=["policies"], request=PolicyAssistantApplySerializer,
+                   summary="Apply explicitly selected policy assistant recommendations")
+    @action(detail=False, methods=["post"], url_path="assistant/apply")
+    def assistant_apply(self, request):  # noqa: ANN001
+        serializer = PolicyAssistantApplySerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        from apps.sandboxes.models import Sandbox
+
+        sandbox = Sandbox.objects.filter(name=serializer.validated_data["sandbox"]).select_related("policy").first()
+        if sandbox is None:
+            raise NotFound("Sandbox does not exist.", code="sandbox.not_found")
+        result = apply_recommendations(
+            sandbox=sandbox,
+            recommendations=serializer.validated_data["recommendations"],
+            user=request.user,
+            reason=serializer.validated_data["reason"],
+        )
+        audit(request.user, "policy.update", "policy_assistant", sandbox.pk, "applied selected policy suggestions", result)
+        return Response(result, status=201)
+
+    @extend_schema(tags=["policies"], request=PolicyAssistantRollbackSerializer,
+                   summary="Roll back rules previously created by selected policy suggestions")
+    @action(detail=False, methods=["post"], url_path="assistant/rollback")
+    def assistant_rollback(self, request):  # noqa: ANN001
+        serializer = PolicyAssistantRollbackSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        from apps.sandboxes.models import Sandbox
+
+        sandbox = Sandbox.objects.filter(name=serializer.validated_data["sandbox"]).select_related("policy").first()
+        if sandbox is None:
+            raise NotFound("Sandbox does not exist.", code="sandbox.not_found")
+        result = rollback_recommendations(
+            sandbox=sandbox,
+            rule_ids=serializer.validated_data["rule_ids"],
+            user=request.user,
+            reason=serializer.validated_data["reason"],
+        )
+        audit(request.user, "policy.rollback", "policy_assistant", sandbox.pk, "rolled back policy suggestions", result)
+        return Response(result)
 
 
 class NetworkRuleViewSet(_PolicyChildViewSet):

@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import pytest
 from apps.agentpacks.models import AgentPack
+from apps.api.errors import RuntimeUnavailable
 from apps.policies.models import Policy
 from apps.sandboxes.models import Sandbox
-from apps.sandboxes.services import create_sandbox, pack_configuration, start_sandbox
+from apps.sandboxes.services import create_sandbox, pack_configuration, reconcile_runtime, start_sandbox
 from django.contrib.auth import get_user_model
 from rest_framework.test import APIClient
 
@@ -57,7 +58,7 @@ def test_start_requires_and_applies_policy(monkeypatch):
     class Adapter:
         def set_policy(self, name, text):
             applied.append((name, text))
-            return {"ok": True}
+            return {"ok": True, "probed": True}
 
     sandbox.policy = policy("start-policy")
     sandbox.save()
@@ -65,6 +66,7 @@ def test_start_requires_and_applies_policy(monkeypatch):
     started = start_sandbox(sandbox.name)
     assert started.state == "running"
     assert applied == [("stopped", "network_policies: {}\n")]
+    assert started.runtime_truth == "probed"
 
 
 def test_guided_endpoint_exposes_browser_metadata():
@@ -81,3 +83,28 @@ def test_guided_endpoint_exposes_browser_metadata():
     assert response.status_code == 200
     assert response.data["configuration"] == {"mounts_supported": False}
     assert response.data["packs"][0]["browser"] == {"available": True, "port": 3000}
+
+
+def test_reconcile_marks_missing_probed_runtime_as_degraded(monkeypatch):
+    sandbox = Sandbox.objects.create(name="lost-runtime", state="running", runtime_truth="probed")
+
+    class Adapter:
+        def list_sandboxes(self):
+            return []
+
+    monkeypatch.setattr("apps.sandboxes.services.get_adapter", lambda: Adapter())
+    result = reconcile_runtime()
+    sandbox.refresh_from_db()
+    assert result == {"updated": 0, "degraded": 1, "observed": 0}
+    assert sandbox.runtime_truth == "degraded"
+    assert sandbox.runtime_health == "runtime_not_reported"
+
+
+def test_reconcile_refuses_to_guess_when_adapter_has_no_runtime_inventory(monkeypatch):
+    class Adapter:
+        capabilities = {"runtime_inventory": False}
+
+    monkeypatch.setattr("apps.sandboxes.services.get_adapter", lambda: Adapter())
+    with pytest.raises(RuntimeUnavailable) as excinfo:
+        reconcile_runtime()
+    assert excinfo.value.code == "runtime.inventory_unavailable"

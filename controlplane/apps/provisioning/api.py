@@ -19,6 +19,9 @@ from rest_framework.routers import DefaultRouter
 
 from apps.api.permissions import AdminOnly
 from apps.builds.models import BuildRecipe
+from apps.core.models import Cluster
+from apps.core.nodes import create_enrollment
+from apps.provisioning.node_setup import WORKLOADS, render_setup, requirements_for
 from apps.provisioning.services import render_provisioning
 
 
@@ -30,7 +33,18 @@ class ProvisioningRecipeSerializer(serializers.ModelSerializer):
     class Meta:
         model = BuildRecipe
         fields = ["id", "name", "description", "hostname", "target", "ui_url", "updated_at"]
-        read_only_fields = fields
+        read_only_fields = ("id", "name", "description", "hostname", "target", "ui_url", "updated_at")
+
+
+class NodeSetupSerializer(serializers.Serializer):
+    node_name = serializers.SlugField(max_length=100)
+    role = serializers.ChoiceField(choices=sorted(WORKLOADS))
+    cluster = serializers.PrimaryKeyRelatedField(queryset=Cluster.objects.all(), required=False, allow_null=True)
+    provider = serializers.ChoiceField(choices=["brev", "manual"], default="brev")
+    model_vram_mb = serializers.IntegerField(min_value=0, default=0)
+    requires_gpu = serializers.BooleanField(default=False)
+    repo_url = serializers.URLField(default="https://github.com/matthias1232/nestbox.git")
+    ref = serializers.CharField(max_length=100, default="main")
 
 
 class ProvisioningRecipeViewSet(viewsets.ReadOnlyModelViewSet):
@@ -118,7 +132,36 @@ class ProvisioningRecipeViewSet(viewsets.ReadOnlyModelViewSet):
         return response
 
 
+class NodeSetupViewSet(viewsets.ViewSet):
+    """Generate, but never execute, cloud-node bootstrap material."""
+
+    permission_classes = [AdminOnly]
+
+    @extend_schema(tags=["provisioning"], request=NodeSetupSerializer,
+                   summary="Generate a Brev/manual Node Agent setup without creating a VM", responses={201: dict})
+    def create(self, request):  # noqa: ANN001
+        serializer = NodeSetupSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        kind = "model_worker" if data["role"] in {"model_worker", "cuda_x"} else "sandbox_worker"
+        enrollment, token = create_enrollment(
+            node_name=data["node_name"], cluster=data.get("cluster"), kind=kind, user=request.user
+        )
+        requirements = requirements_for(
+            role=data["role"], model_vram_mb=data["model_vram_mb"], requires_gpu=data["requires_gpu"]
+        )
+        result = render_setup(
+            role=data["role"], enrollment_token=token, repo_url=data["repo_url"], ref=data["ref"],
+            master_url=request.build_absolute_uri("/").rstrip("/"), requirements=requirements,
+            provider=data["provider"],
+        )
+        result["enrollment_id"] = enrollment.pk
+        result["enrollment_expires_at"] = enrollment.expires_at
+        return Response(result, status=201)
+
+
 router = DefaultRouter()
 router.register("provisioning/recipes", ProvisioningRecipeViewSet, basename="provisioning-recipe")
+router.register("provisioning/node-setups", NodeSetupViewSet, basename="node-setup")
 
 urlpatterns = router.urls

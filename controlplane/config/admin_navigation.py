@@ -12,12 +12,20 @@ _MODULE_ITEMS = {
     "containers": ("Operate", "Containers", "deployed_code", "/admin/containers/container/"),
     "sandboxes": ("Operate", "Nests", "inventory_2", "/admin/sandboxes/sandbox/"),
     "policies": ("Govern", "Policies", "policy", "/admin/policies/policy/"),
-    "network": ("Govern", "Network & certificates", "lan", "/admin/network/certificate/"),
+    "network": ("Govern", "Network, privacy & certificates", "lan", "/admin/network/dataprivacypolicy/"),
     "builds": ("Build", "Build jobs", "pending_actions", "/admin/builds/buildjob/"),
     "agentpacks": ("Build", "Agent packs", "extension", "/admin/agentpacks/agentpack/"),
     "openshell": ("Platform", "OpenShell & gateway", "hub", "/admin/openshell/gateway/"),
+    "core": ("Operate", "Model operations", "memory", "/admin/core/modeldeployment/"),
     "backups": ("Platform", "Backups", "backup", "/admin/backups/backuptarget/"),
 }
+
+_CORE_ITEMS = [
+    {"title": "CUDA-X libraries", "icon": "developer_board", "link": "/admin/core/nodelibraryinstallation/"},
+    {"title": "CUDA-X catalog", "icon": "apps", "link": "/admin/core/cudaxpackage/"},
+    {"title": "Model configuration history", "icon": "history", "link": "/admin/core/modelconfigurationrevision/"},
+    {"title": "Model logs", "icon": "receipt_long", "link": "/admin/core/modellogentry/"},
+]
 
 
 def navigation(active_modules: Iterable[str]) -> list[dict]:
@@ -46,6 +54,8 @@ def navigation(active_modules: Iterable[str]) -> list[dict]:
         if item:
             group, title, icon, link = item
             groups[group].append({"title": title, "icon": icon, "link": link})
+    if "core" in set(active_modules):
+        groups["Operate"].extend(dict(entry) for entry in _CORE_ITEMS)
 
     return [
         {"title": title, "separator": True, "items": items}

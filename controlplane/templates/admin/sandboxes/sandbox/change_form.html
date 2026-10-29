@@ -1,0 +1,84 @@
+{% extends "admin/change_form.html" %}
+
+{% block after_field_sets %}
+  {% if change and original %}
+    <section class="nb-terminal" data-terminal-url="/api/v1/sandboxes/{{ original.name }}/terminal-sessions/">
+      <header class="nb-terminal__header"><div><p class="nb-topology__eyebrow">Persistent terminal</p><h2>Terminal sessions</h2></div><button type="button" class="button" data-terminal-new>New terminal</button></header>
+      <p class="nb-topology__help">Sessions are stored server-side. Reloading this page reconnects to the same shell; close a session only when you are finished.</p>
+      <div class="nb-terminal__tabs" data-terminal-tabs></div>
+      <div class="nb-terminal__pane"><pre data-terminal-output>Loading sessions…</pre><form data-terminal-form><input data-terminal-input autocomplete="off" placeholder="Type a command and press Enter" disabled><button type="submit" class="button" disabled>Send</button><button type="button" class="button" data-terminal-close disabled>Close session</button></form></div>
+    </section>
+    <section class="nb-topology" data-topology-url="{{ nestbox_topology_api_url }}" data-events-url="{{ nestbox_events_api_url }}">
+      <header class="nb-topology__header">
+        <div>
+          <p class="nb-topology__eyebrow">Live connection path</p>
+          <h2>Agent → Sandbox → DNS → Policy / Firewall → Node → Target</h2>
+        </div>
+        <span class="nb-topology__mode">{{ original.enforcement_mode }}</span>
+      </header>
+      <p class="nb-topology__help">Select any component for a plain-language explanation, its current observed status, ports, services, processes and relevant redacted live evidence. Green passed, red stopped or would stop in strict mode, amber observed.</p>
+      <div class="nb-topology__flow" data-flow aria-live="polite"><span class="nb-topology__loading">Loading connection evidence…</span></div>
+      <aside class="nb-topology__detail" data-detail aria-live="polite"><p>Select a topology component to inspect it.</p></aside>
+      <div class="nb-topology__columns">
+        <div><h3>Feature controls</h3><div data-features></div></div>
+        <div><h3>Recent targets</h3><div data-targets></div></div>
+      </div>
+      <details class="nb-topology__events" open><summary>Recent correlated events</summary><div data-events></div></details>
+    </section>
+    <script>
+      (() => {
+        const terminal = document.currentScript.previousElementSibling.previousElementSibling;
+        const csrf = () => document.cookie.split("; ").find(row => row.startsWith("csrftoken="))?.split("=")[1] || "";
+        let sessions = [], selected = null;
+        const request = (url, options = {}) => fetch(url, {credentials: "same-origin", ...options, headers: {"X-CSRFToken": csrf(), "Content-Type": "application/json", ...(options.headers || {})}}).then(async response => { const body = response.status === 204 ? null : await response.json(); if (!response.ok) throw new Error(body?.error?.message || `HTTP ${response.status}`); return body; });
+        const renderTerminal = () => {
+          const tabs = terminal.querySelector("[data-terminal-tabs]"); const output = terminal.querySelector("[data-terminal-output]"); const input = terminal.querySelector("[data-terminal-input]"); const close = terminal.querySelector("[data-terminal-close]");
+          tabs.innerHTML = sessions.map(item => `<button type="button" class="${item.session_key === selected ? "is-active" : ""}" data-session="${item.session_key}">${item.title} · ${item.state}</button>`).join("") || "<span>No terminal session yet.</span>";
+          tabs.querySelectorAll("[data-session]").forEach(button => button.addEventListener("click", () => { selected = button.dataset.session; refreshTerminal(); }));
+          const current = sessions.find(item => item.session_key === selected); output.textContent = current?.transcript || current?.last_error || "Create a terminal session to begin."; input.disabled = !current || current.state !== "active"; close.disabled = !current || current.state !== "active"; terminal.querySelector("[data-terminal-form] button[type=submit]").disabled = input.disabled;
+        };
+        const loadTerminals = () => request(terminal.dataset.terminalUrl).then(data => { sessions = data; if (!selected || !sessions.some(item => item.session_key === selected)) selected = sessions.find(item => item.state === "active")?.session_key || null; renderTerminal(); });
+        const refreshTerminal = () => { if (!selected) return; request(`${terminal.dataset.terminalUrl}${selected}/`).then(data => { sessions = sessions.map(item => item.session_key === data.session_key ? data : item); renderTerminal(); }).catch(error => { terminal.querySelector("[data-terminal-output]").textContent = `Terminal unavailable: ${error.message}`; }); };
+        terminal.querySelector("[data-terminal-new]").addEventListener("click", () => request(terminal.dataset.terminalUrl, {method: "POST", body: JSON.stringify({})}).then(data => { sessions.unshift(data); selected = data.session_key; renderTerminal(); }).catch(error => { terminal.querySelector("[data-terminal-output]").textContent = `Could not open terminal: ${error.message}`; }));
+        terminal.querySelector("[data-terminal-form]").addEventListener("submit", event => { event.preventDefault(); const input = terminal.querySelector("[data-terminal-input]"); const command = input.value; if (!selected || !command) return; input.value = ""; request(`${terminal.dataset.terminalUrl}${selected}/input/`, {method: "POST", body: JSON.stringify({command})}).then(data => { sessions = sessions.map(item => item.session_key === data.session_key ? data : item); renderTerminal(); }).catch(error => { terminal.querySelector("[data-terminal-output]").textContent += `\nTerminal input failed: ${error.message}`; }); });
+        terminal.querySelector("[data-terminal-close]").addEventListener("click", () => { if (!selected) return; request(`${terminal.dataset.terminalUrl}${selected}/`, {method: "DELETE"}).then(data => { sessions = sessions.map(item => item.session_key === data.session_key ? data : item); selected = sessions.find(item => item.state === "active")?.session_key || null; renderTerminal(); }); });
+        loadTerminals(); window.setInterval(refreshTerminal, 3000);
+        const root = document.currentScript.previousElementSibling;
+        const esc = value => String(value ?? "").replace(/[&<>'"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","'":"&#39;","\"":"&quot;"}[c]));
+        const state = value => ["healthy", "running", "online", "ready", "probed"].includes(value) ? "good" : ["blocked", "failed", "degraded", "offline", "dead"].includes(value) ? "blocked" : "unknown";
+        const eventState = value => ["deny", "blocked", "default_deny", "would_block"].includes(value) ? "blocked" : value === "observed" ? "observe" : "good";
+        const renderValue = value => typeof value === "object" ? `<pre>${esc(JSON.stringify(value, null, 2))}</pre>` : esc(value);
+        let selectedNode = null;
+        const inspect = (id, node) => {
+          selectedNode = {id, node};
+          root.querySelectorAll("[data-node]").forEach(item => item.classList.toggle("nb-hop--selected", item.dataset.node === id));
+          const detail = root.querySelector("[data-detail]");
+          detail.innerHTML = `<p class="nb-topology__loading">Loading ${esc(node.title)} details…</p>`;
+          fetch(`${root.dataset.topologyUrl}${id}/`, {credentials: "same-origin"}).then(r => r.ok ? r.json() : Promise.reject(r.status)).then(data => {
+            const runtime = Object.entries(data.runtime || {}).map(([key, value]) => `<dt>${esc(key.replaceAll("_", " "))}</dt><dd>${renderValue(value)}</dd>`).join("");
+            const events = data.events.length ? data.events.map(event => `<article class="nb-event nb-event--${eventState(event.outcome)}"><time>${esc(event.occurred_at)}</time><strong>${esc(event.kind)} / ${esc(event.outcome)}</strong><span>${esc(event.destination || "local")}${event.port ? ":" + esc(event.port) : ""}</span><p>${esc(event.message || "No message")}</p></article>`).join("") : "<p>No related events have reached the controller yet.</p>";
+            detail.innerHTML = `<header><p class="nb-topology__eyebrow">${esc(data.component.kind)}</p><h3>${esc(data.component.title)}</h3><p>${esc(data.component.description)}</p></header><h4>Current observed data</h4><dl class="nb-topology__facts">${runtime || "<dd>Not observed</dd>"}</dl><details open><summary>Relevant live evidence (${data.events.length})</summary><div>${events}</div></details>`;
+          }).catch(error => { detail.innerHTML = `<p class="nb-topology__error">Component details unavailable (${esc(error)}). No unobserved metric is inferred.</p>`; });
+        };
+        fetch(root.dataset.topologyUrl, {credentials: "same-origin"}).then(r => r.ok ? r.json() : Promise.reject(r.status)).then(data => {
+          const labels = Object.fromEntries(data.nodes.map(node => [node.id, node.label]));
+          root.querySelector("[data-flow]").innerHTML = data.nodes.map((node, index) => `<button type="button" class="nb-hop nb-hop--${state(node.state)}" data-node="${esc(node.id)}" title="Inspect ${esc(node.title)}"><span>${index + 1}</span><strong>${esc(node.label)}</strong><i>${esc(node.title)}</i><b>${state(node.state) === "blocked" ? "×" : state(node.state) === "good" ? "✓" : "?"}</b></button>`).join("");
+          root.querySelectorAll("[data-node]").forEach(button => button.addEventListener("click", () => inspect(button.dataset.node, data.nodes.find(node => node.id === button.dataset.node))));
+          if (data.nodes.length) inspect(data.nodes[0].id, data.nodes[0]);
+          root.querySelector("[data-features]").innerHTML = data.feature_matrix.length ? data.feature_matrix.map(row => `<article class="nb-evidence nb-evidence--${eventState(row.last_outcome)}"><strong>${esc(row.feature)}</strong><span>${esc(row.mode)}</span><p>✓ ${row.allowed} · × ${row.blocked} · ◉ ${row.observed}</p><small>${esc(row.policies.join(", ") || "no matching policy")}</small></article>`).join("") : "<p>No attributed events yet.</p>";
+          root.querySelector("[data-targets]").innerHTML = data.targets.length ? data.targets.map(row => `<article class="nb-evidence nb-evidence--${row.blocked ? "blocked" : "good"}"><strong>${esc(row.host)}:${esc(row.port || "?")}</strong><span>${esc(row.protocol)}</span><p>✓ ${row.allowed} · × ${row.blocked}</p><small>${esc(row.last_outcome)}</small></article>`).join("") : "<p>No targets observed yet.</p>";
+          const ids = data.events.join(",");
+          if (!ids) return;
+          fetch(`${root.dataset.eventsUrl}?page_size=200`, {credentials: "same-origin"}).then(r => r.json()).then(list => {
+            const rows = (list.results || []).filter(event => ids.includes(event.id));
+            root.querySelector("[data-events]").innerHTML = rows.map(event => `<article class="nb-event nb-event--${eventState(event.outcome)}"><time>${esc(event.occurred_at)}</time><strong>${esc(event.feature || event.component || "unattributed")}</strong><span>${esc(event.feature_mode || "strict")}</span><span>${esc(event.category)} / ${esc(event.outcome)}</span><span>${esc(event.host || "—")}${event.port ? ":" + esc(event.port) : ""}</span><p>${esc(event.message)}</p><small>${esc(event.policy_name || "no policy")} ${event.policy_version ? "v" + esc(event.policy_version) : ""} ${event.policy_rule_id ? "rule #" + esc(event.policy_rule_id) : "default decision"}</small></article>`).join("");
+          });
+        }).catch(error => { root.querySelector("[data-flow]").innerHTML = `<p class="nb-topology__error">Topology unavailable (${esc(error)}). Runtime evidence may not have reached the controller yet.</p>`; });
+        // Refresh the selected component's bounded runtime snapshot and relevant logs.
+        // This is polling rather than an invented streaming claim; each refresh is a fresh observation.
+        window.setInterval(() => { if (selectedNode) inspect(selectedNode.id, selectedNode.node); }, 10000);
+      })();
+    </script>
+  {% endif %}
+  {{ block.super }}
+{% endblock %}

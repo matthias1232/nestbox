@@ -1,17 +1,32 @@
 """Core admin: nodes, overlay peers and the module switches."""
 from __future__ import annotations
 
+from config.modules import CATALOG
 from django.contrib import admin, messages
 from django.db.models import QuerySet
-from django.utils.html import format_html
 from unfold.admin import ModelAdmin
 
 from apps.core import modules as runtime
 from apps.core import restart
 from apps.core.admin_site import NestboxAdminSite
 from apps.core.admin_utils import audit_admin_action
-from apps.core.models import ModuleState, Node, OverlayPeer
-from config.modules import CATALOG
+from apps.core.models import (
+    Cluster,
+    CudaXPackage,
+    ModelCatalogEntry,
+    ModelConfigurationRevision,
+    ModelDeployment,
+    ModelEndpoint,
+    ModelLogEntry,
+    ModelMetricSample,
+    ModuleState,
+    Node,
+    NodeCommand,
+    NodeEnrollment,
+    NodeLibraryInstallation,
+    OverlayPeer,
+    ProviderCatalogSource,
+)
 
 # The catalog is code and its human labels used to be mixed-language. The admin speaks one
 # language: the technical key stays stable, the operator sees a concise English name.
@@ -68,11 +83,142 @@ def module_category(key: str) -> str:
 
 @admin.register(Node)
 class NodeAdmin(ModelAdmin):
-    list_display = ["name", "hostname", "is_local", "gpu_model", "last_seen"]
+    list_display = ["name", "cluster", "kind", "status", "connection_mode", "is_local", "gpu_model", "last_seen"]
     search_fields = ["name", "hostname", "gpu_model"]
-    list_filter = ["is_local"]
+    list_filter = ["cluster", "kind", "status", "connection_mode", "is_local", "accepts_sandboxes", "accepts_models"]
     readonly_fields = ["created_at", "last_seen"]
     list_filter_submit = True
+
+
+@admin.register(Cluster)
+class ClusterAdmin(ModelAdmin):
+    list_display = ["name", "default_connection_mode", "updated_at"]
+    search_fields = ["name", "description"]
+    list_filter = ["default_connection_mode"]
+
+
+@admin.register(ModelEndpoint)
+class ModelEndpointAdmin(ModelAdmin):
+    list_display = ["name", "node", "model_key", "health", "reserved_vram_mb", "updated_at"]
+    list_filter = ["node", "health"]
+    search_fields = ["name", "model_key", "endpoint"]
+    readonly_fields = ["created_at", "updated_at"]
+
+
+@admin.register(ModelCatalogEntry)
+class ModelCatalogEntryAdmin(ModelAdmin):
+    list_display = ["provider", "model_id", "version", "state", "updated_at"]
+    list_filter = ["provider", "state"]
+    search_fields = ["provider", "model_id", "version", "endpoint"]
+    readonly_fields = ["discovered_at", "updated_at"]
+
+
+@admin.register(ModelDeployment)
+class ModelDeploymentAdmin(ModelAdmin):
+    list_display = ["name", "runtime", "node", "state", "force_install", "reserved_vram_mb", "updated_at"]
+    list_filter = ["runtime", "state", "force_install", "node"]
+    search_fields = ["name", "model_ref", "image", "node__name"]
+    readonly_fields = ["endpoint", "resource_assessment", "last_error", "created_at", "updated_at"]
+    filter_horizontal = ["libraries"]
+    fieldsets = [
+        ("Deployment", {"fields": ["name", "catalog_entry", "node", "endpoint", "runtime", "state", "force_install"]}),
+        ("Model", {"fields": ["model_ref", "revision", "image"]}),
+        ("CUDA-X libraries", {"fields": ["libraries"],
+                              "description": "Only libraries installed on the same node can be assigned."}),
+        ("Resources", {"fields": ["reserved_vram_mb", "reserved_memory_mb", "reserved_cpu", "resource_assessment"]}),
+        ("Runtime configuration", {"fields": ["configuration"]}),
+        ("Status", {"fields": ["last_error", "created_by", "created_at", "updated_at"]}),
+    ]
+
+
+@admin.register(CudaXPackage)
+class CudaXPackageAdmin(ModelAdmin):
+    list_display = ["name", "key", "category", "version", "requires_gpu", "min_driver", "is_active"]
+    list_filter = ["category", "requires_gpu", "is_active"]
+    search_fields = ["key", "name", "description"]
+    readonly_fields = ["created_at", "updated_at"]
+
+
+@admin.register(NodeLibraryInstallation)
+class NodeLibraryInstallationAdmin(ModelAdmin):
+    list_display = ["package", "node", "version", "state", "force_install", "updated_at"]
+    list_filter = ["state", "force_install", "node", "package__category"]
+    search_fields = ["node__name", "package__key", "package__name"]
+    readonly_fields = ["assessment", "last_error", "installed_at", "created_at", "updated_at", "created_by"]
+    autocomplete_fields = ["package", "node"]
+    fieldsets = [
+        ("Assignment", {"fields": ["node", "package", "version", "state", "force_install"]}),
+        ("Compatibility warning", {"fields": ["assessment"],
+                                   "description": "Warnings do not block installation. They record what will not work on this node."}),
+        ("Status", {"fields": ["last_error", "installed_at", "created_by", "created_at", "updated_at"]}),
+    ]
+
+
+@admin.register(ModelConfigurationRevision)
+class ModelConfigurationRevisionAdmin(ModelAdmin):
+    list_display = ["deployment", "revision", "created_by", "created_at"]
+    list_filter = ["deployment"]
+    search_fields = ["deployment__name", "note"]
+    readonly_fields = [field.name for field in ModelConfigurationRevision._meta.fields]
+
+    def has_add_permission(self, request) -> bool:  # noqa: ANN001, ARG002
+        return False
+
+
+@admin.register(ModelMetricSample)
+class ModelMetricSampleAdmin(ModelAdmin):
+    list_display = ["deployment", "sandbox_name", "client_id", "occurred_at"]
+    list_filter = ["deployment", "sandbox_name"]
+    search_fields = ["deployment__name", "sandbox_name", "client_id"]
+    readonly_fields = [field.name for field in ModelMetricSample._meta.fields]
+    date_hierarchy = "occurred_at"
+
+    def has_add_permission(self, request) -> bool:  # noqa: ANN001, ARG002
+        return False
+
+
+@admin.register(ModelLogEntry)
+class ModelLogEntryAdmin(ModelAdmin):
+    list_display = ["occurred_at", "deployment", "level", "source"]
+    list_filter = ["deployment", "level", "source"]
+    search_fields = ["deployment__name", "message"]
+    readonly_fields = [field.name for field in ModelLogEntry._meta.fields]
+    date_hierarchy = "occurred_at"
+
+    def has_add_permission(self, request) -> bool:  # noqa: ANN001, ARG002
+        return False
+
+
+@admin.register(ProviderCatalogSource)
+class ProviderCatalogSourceAdmin(ModelAdmin):
+    list_display = ["name", "endpoint", "is_active", "last_synced_at", "last_error"]
+    list_filter = ["is_active"]
+    search_fields = ["name", "endpoint"]
+    readonly_fields = ["last_synced_at", "last_error", "created_at", "updated_at"]
+    exclude = ["token_encrypted"]
+
+
+@admin.register(NodeCommand)
+class NodeCommandAdmin(ModelAdmin):
+    list_display = ["node", "kind", "state", "requested_by", "claimed_at", "completed_at", "created_at"]
+    list_filter = ["kind", "state", "node"]
+    search_fields = ["node__name", "error"]
+    readonly_fields = [field.name for field in NodeCommand._meta.fields]
+    list_filter_submit = True
+
+    def has_add_permission(self, request) -> bool:  # noqa: ANN001, ARG002
+        return False
+
+    def has_change_permission(self, request, obj=None) -> bool:  # noqa: ANN001, ARG002
+        return request.method in {"GET", "HEAD"}
+
+
+@admin.register(NodeEnrollment)
+class NodeEnrollmentAdmin(ModelAdmin):
+    list_display = ["node_name", "cluster", "kind", "expires_at", "redeemed_at", "revoked_at", "created_by"]
+    list_filter = ["kind", "cluster"]
+    search_fields = ["node_name"]
+    readonly_fields = ["token_hash", "created_at", "redeemed_at"]
 
 
 @admin.register(OverlayPeer)

@@ -5,7 +5,7 @@ includes the modules that are active.
 """
 from __future__ import annotations
 
-from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_view
+from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_serializer, extend_schema_view
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -19,6 +19,7 @@ from apps.core.runtime import runtime
 from apps.identity.services import audit
 
 
+@extend_schema_serializer(component_name="ContainerNode")
 class NodeSerializer(serializers.ModelSerializer):
     class Meta:
         model = Node

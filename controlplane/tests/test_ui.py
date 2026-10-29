@@ -63,6 +63,36 @@ def test_api_docs_render():  # noqa: ANN001
     assert http.get("/api/schema/").status_code == 200
 
 
+@pytest.mark.django_db
+def test_sandbox_admin_topology_uses_sandbox_name_not_primary_key(admin_client):
+    from apps.sandboxes.models import Sandbox
+
+    sandbox = Sandbox.objects.create(name="admin-topology")
+    response = admin_client.get(f"/admin/sandboxes/sandbox/{sandbox.pk}/change/")
+    assert response.status_code == 200
+    assert f"/api/v1/sandboxes/{sandbox.name}/topology/" in response.content.decode()
+
+
+@pytest.mark.django_db
+def test_sandbox_admin_renders_persistent_terminal_controls(admin_client):
+    from apps.sandboxes.models import Sandbox
+
+    sandbox = Sandbox.objects.create(name="admin-terminal", state="running")
+    response = admin_client.get(f"/admin/sandboxes/sandbox/{sandbox.pk}/change/")
+    body = response.content.decode()
+    assert response.status_code == 200
+    assert "Persistent terminal" in body
+    assert f"/api/v1/sandboxes/{sandbox.name}/terminal-sessions/" in body
+    assert "New terminal" in body
+
+
+def test_admin_login_page_loads_custom_stylesheet():  # noqa: ANN001
+    response = Client().get("/admin/login/")
+    assert response.status_code == 200
+    assert b'href="/static/css/admin' in response.content
+    assert b'href="css/admin.css"' not in response.content
+
+
 def test_recipe_bundle_is_an_iso_api_action(admin_user):  # noqa: ANN001
     recipe = BuildRecipe.objects.create(
         name="ui-recipe", hostname="nestbox-ui", admin_email="ops@example.test",
