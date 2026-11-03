@@ -812,6 +812,17 @@ pub async fn create(
     // A GPU is handed out by the engine's container runtime, and a node whose
     // runtime has none would accept the request and start a sandbox without the
     // GPU it was promised. Refused here, before a row exists.
+    // A graphical desktop runs a compositor, a browser with several processes and their
+    // helpers; 256 processes starve it ("pthread_create: Resource temporarily
+    // unavailable") and a page never renders. The pack's floor is raised here rather than
+    // left to every caller, so a new desktop always comes up usable (U07-03).
+    let desktop_pack = request.pack_key == "desktop" || request.image.contains("desktop");
+    let pids_limit = if desktop_pack {
+        request.pids_limit.max(4096)
+    } else {
+        request.pids_limit
+    };
+
     let gpu_count = request.gpu_count.unwrap_or(0);
     if gpu_count > 0 && !node.container_gpu {
         return Err(ApiError::conflict(
@@ -863,7 +874,7 @@ pub async fn create(
         "pack_key": request.pack_key,
         "memory_limit": memory_limit,
         "cpu_limit": request.cpu_limit,
-        "pids_limit": request.pids_limit,
+        "pids_limit": pids_limit,
         "gpu_count": gpu_count,
         "node": node.name,
         "egress_proxy": &egress_proxy,
@@ -1109,7 +1120,7 @@ pub async fn create(
         tool_profile: String::new(),
         memory_limit: memory_limit.clone(),
         cpu_limit: request.cpu_limit,
-        pids_limit: request.pids_limit,
+        pids_limit,
         mounts,
         gpu_count,
         // The sandbox starts in `forward_proxy`; the *runtime* follows the mode the
