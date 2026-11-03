@@ -1,10 +1,11 @@
 // The open alerts, shared by the bell, the pop-up stack and the Alerts tab.
 // One module-level state; `useAlerts({ run: true })` (AlertStack only) starts the polling
 // and the live subscription, everything else just reads.
-import { createSignal, onCleanup } from 'solid-js';
+import { createEffect, createSignal, on, onCleanup } from 'solid-js';
 import { usePolling } from '../../components/Poll.js';
 import { useLive } from '../../state/live.jsx';
 import { useUi } from '../../state/ui.jsx';
+import { useSession } from '../../state/session.jsx';
 import * as alertsApi from '../../api/alerts.js';
 import * as policies from '../../api/policies.js';
 import { navigate, paths } from '../../routing.js';
@@ -26,17 +27,28 @@ export function mergeLive(list, alert) {
 // Use the shared alerts. Pass `{ run: true }` once, in the component that is always mounted.
 export function useAlerts({ run = false } = {}) {
   const ui = useUi();
+  const session = useSession();
   const live = useLive();
 
   const open = () => all().filter((alert) => !ui.alerts.isIgnored(alert.id));
   const sync = () => ui.alerts.setCount(open().length);
 
   if (run) {
-    usePolling(() => alertsApi.list({ window: '15m' }), {
+    const poll = usePolling(() => alertsApi.list({ window: '15m' }), {
       everyMs: 15000,
       onData: (result) => { setAll(result.items || []); sync(); },
       onError: () => {},
     });
+    // Another data center has other alerts: an old list under a new header would show
+    // the previous data center's refusals (seen as "no alerts" beside a tree that counted
+    // twelve). Reload at once, then keep polling (U07-02).
+    createEffect(on(() => session.activeEnvironment(), (current, previous) => {
+      if (previous !== undefined && current !== previous) {
+        setAll([]);
+        sync();
+        poll.refresh();
+      }
+    }));
     const stop = live.on('alert', (alert) => { setAll((list) => mergeLive(list, alert)); sync(); });
     onCleanup(stop);
   }
