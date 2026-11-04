@@ -57,14 +57,20 @@ export default function ConsoleFrame(props) {
   function popOut() {
     if (props.onPopOut) return props.onPopOut(mode(), term()?.activeTab?.());
     const id = props.sandbox.id;
+    // A desktop that opens at 1440×900 in the corner still has to be dragged and
+    // maximised before it is usable; the operator asked for the whole screen, so the
+    // window starts at the screen's usable size. A browser may ignore it, which is why
+    // the window also fills whatever it gets (P7).
+    const wide = window.screen?.availWidth || 1440;
+    const high = window.screen?.availHeight || 900;
     if (mode() === 'desktop') {
       // The window shows the monitor this console is showing; `All` is the whole
       // framebuffer. `DesktopTab` renders the same strip inside that window (U10b).
       const monitor = ui.console.monitor(id);
-      window.open(environmentUrl(desktopPath(id, monitor)), `nb-desk-${id}-${monitor}`, 'popup,width=1440,height=900');
+      window.open(environmentUrl(desktopPath(id, monitor)), `nb-desk-${id}-${monitor}`, `popup,width=${wide},height=${high},left=0,top=0`);
     } else {
       const tab = term()?.activeTab?.();
-      if (tab) window.open(terminalPath(id, tab), `nb-term-${tab}`, 'popup,width=1200,height=800');
+      if (tab) window.open(terminalPath(id, tab), `nb-term-${tab}`, `popup,width=${Math.min(wide, 1600)},height=${high},left=0,top=0`);
     }
   }
 

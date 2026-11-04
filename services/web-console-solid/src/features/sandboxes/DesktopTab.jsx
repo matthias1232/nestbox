@@ -47,6 +47,7 @@ export default function DesktopTab(props) {
   let retryTimer = null;
   let sizeObserver = null;
   let cropObserver = null;
+  let fillObserver = null;
   let cropFrame = 0;
   const [state, setState] = createSignal('idle');
   const [reason, setReason] = createSignal(null);
@@ -56,6 +57,10 @@ export default function DesktopTab(props) {
   const [retryIn, setRetryIn] = createSignal(0);
   const [busy, setBusy] = createSignal(false);
   const [browser, setBrowser] = createSignal(null);
+  // The picture fills what the window has left in a panel. A fixed share of the
+  // viewport (`70vh`) ignores the toolbar above it and the dock below, so the page
+  // scrolls and the screen the operator came to look at is half out of sight.
+  const [fillHeight, setFillHeight] = createSignal(null);
   // The live connection is a signal too, because the crop has to re-run when the
   // stream is replaced: a plain variable would leave the new client unconfigured.
   const [client, setClient] = createSignal(null);
@@ -342,9 +347,28 @@ export default function DesktopTab(props) {
     watchCrop(Boolean(monitor));
   });
 
+  // Everything from the picture's own top edge to the bottom of the window, less a
+  // margin for the status line. Measured, because the tab strip, the toolbar and the
+  // dock all move that edge; a fixed `70vh` cannot know about any of them.
+  function measureFill() {
+    if (props.fullWindow || !screen) {
+      setFillHeight(null);
+      return;
+    }
+    const top = screen.getBoundingClientRect().top;
+    const room = Math.round(window.innerHeight - top - 56);
+    setFillHeight(room > 320 ? room : 320);
+  }
+
   onMount(() => {
     connect();
     loadBrowser();
+    measureFill();
+    window.addEventListener('resize', measureFill);
+    if (typeof ResizeObserver !== 'undefined' && screen?.parentElement) {
+      fillObserver = new ResizeObserver(measureFill);
+      fillObserver.observe(screen.parentElement);
+    }
     props.onReady?.({
       sendCombo: (keys) => (rfb ? sendCombo(rfb, keys) : false),
       sendKey,
@@ -361,6 +385,9 @@ export default function DesktopTab(props) {
   onCleanup(() => {
     disconnect();
     cancelReconnect();
+    window.removeEventListener('resize', measureFill);
+    fillObserver?.disconnect();
+    fillObserver = null;
     if (cropFrame) cancelAnimationFrame(cropFrame);
     cropObserver?.disconnect();
     cropObserver = null;
@@ -438,7 +465,11 @@ export default function DesktopTab(props) {
           onDisconnect={disconnect}
         />
         <div class="vnc-main">
-          <div class={`desktop-screen ${props.fullWindow ? 'full' : ''}`} ref={screen} />
+          <div
+            class={`desktop-screen ${props.fullWindow ? 'full' : ''}`}
+            ref={screen}
+            style={fillHeight() ? { height: `${fillHeight()}px` } : undefined}
+          />
           <VncStatus
             state={state()}
             size={shownSize()}
