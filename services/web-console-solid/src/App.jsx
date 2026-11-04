@@ -50,6 +50,7 @@ import Topbar from './features/shell/Topbar.jsx';
 import ShortcutsPage from './features/shell/ShortcutsPage.jsx';
 import CommandPalette from './features/shell/CommandPalette.jsx';
 import AlertStack from './features/alerts/AlertStack.jsx';
+import ShortcutsSheet from './features/shell/ShortcutsSheet.jsx';
 import { applyDensity, readDensity, toggleDensity } from './features/shell/density.js';
 import { findDoc } from './features/docs/docsSearch.js';
 import { docForScreen } from './features/docs/routeDoc.js';
@@ -70,6 +71,7 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = createSignal(false);
   const [density, setDensityChoice] = createSignal(readDensity());
   const [sidebarOpen, setSidebarOpen] = createSignal(false);
+  const [shortcutsOpen, setShortcutsOpen] = createSignal(false);
 
   // The Admin Center is addressed by its path; a menu click leaves the path behind.
   const adminId = () => (place().kind === 'admin' ? place().id : null);
@@ -185,10 +187,10 @@ export default function App() {
       setPaletteOpen((open) => !open);
       return;
     }
-    // "?" is a help key, not a literal in a search field.
+    // "?" is a shortcut key, not a literal in a search field.
     if (event.key === '?' && !typingInAField(event.target)) {
       event.preventDefault();
-      openHelp();
+      setShortcutsOpen(true);
     }
   }
   window.addEventListener('keydown', onGlobalKey);
@@ -353,6 +355,8 @@ export default function App() {
             onOpenTraffic={() => openRoute('traffic')}
             onOpenSandbox={openAdmin}
           />
+
+          <ShortcutsSheet open={shortcutsOpen()} onClose={() => setShortcutsOpen(false)} />
         </Show>
       </Show>
     </Show>

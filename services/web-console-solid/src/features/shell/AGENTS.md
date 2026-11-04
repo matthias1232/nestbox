@@ -19,7 +19,9 @@ redraw the frame.
 | `useRecordSearch.js` | One debounced `GET /search` per typed word; a kind filter of "screens" never calls the server |
 | `paletteEntries.js` | Turns a search hit into an entry with the action for its kind; pure and tested |
 | `density.js` | Comfort/compact preference, remembered in `localStorage` |
-| `ShortcutsPage.jsx` | The keys the console actually implements |
+| `ShortcutsPage.jsx` | The keys the console actually implements, as a Help page |
+| `ShortcutsSheet.jsx` | The same list as a sheet, opened with `?` |
+| `shortcuts.js` | The one list both the page and the sheet render |
 
 ## Rules
 

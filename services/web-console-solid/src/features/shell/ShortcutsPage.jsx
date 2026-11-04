@@ -1,17 +1,10 @@
 // The keyboard shortcuts the console actually implements.
 //
-// A help page that lists a key nobody wired is worse than no help page, so every
-// row here names a handler that exists in this tree.
+// A help page that lists a key nobody wired is worse than no help page, so the
+// list is shared with the sheet and every row names a handler in this tree.
 
 import PageHeader from './PageHeader.jsx';
-
-const SHORTCUTS = [
-  { keys: ['Ctrl', 'K'], what: 'Open the command palette to jump to a screen or a guide' },
-  { keys: ['↑', '↓'], what: 'Move through the palette results' },
-  { keys: ['Enter'], what: 'Open the selected result' },
-  { keys: ['Esc'], what: 'Close the palette, a drawer, or a dialog' },
-  { keys: ['?'], what: 'Open the guide for the screen you are on' },
-];
+import { SHORTCUTS } from './shortcuts.js';
 
 export default function ShortcutsPage() {
   return (
