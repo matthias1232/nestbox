@@ -49,6 +49,7 @@ import Sidebar from './features/shell/Sidebar.jsx';
 import Topbar from './features/shell/Topbar.jsx';
 import ShortcutsPage from './features/shell/ShortcutsPage.jsx';
 import CommandPalette from './features/shell/CommandPalette.jsx';
+import AlertStack from './features/alerts/AlertStack.jsx';
 import { applyDensity, readDensity, toggleDensity } from './features/shell/density.js';
 import { findDoc } from './features/docs/docsSearch.js';
 import { GROUPS, menuFor } from './navigation.js';
@@ -327,6 +328,11 @@ export default function App() {
             onOpenSandbox={openAdmin}
             onOpenNode={(id) => openDeepPath(nodePath(id))}
             onOpenModel={(key) => openDeepPath(modelPath(key))}
+          />
+
+          <AlertStack
+            onOpenTraffic={() => openRoute('traffic')}
+            onOpenSandbox={openAdmin}
           />
         </Show>
       </Show>

@@ -46,6 +46,7 @@ features/sandboxes/
 | `media/` | Media rendering models: the environment default, the allow-list and a sandbox's own choice |
 | `builder/` | Composing a recipe from the catalogs, then building and running it |
 | `home/` | The landing screen: KPIs, alerts, quick actions, topology |
+| `alerts/` | The denial pop-ups: the newest blocked requests and their two safe actions |
 | `docs/` | The shipped documentation, its search, and one guide |
 | `shell/` | The frame: sidebar, topbar, breadcrumb, page header, palette, shortcuts |
 | `chats/` | The chat browser over stored turns and the live stream |

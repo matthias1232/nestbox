@@ -1,0 +1,68 @@
+/* The denial stack: bottom-right on a wide screen, a bottom sheet when narrow.
+ *
+ * It sits below a dialog or the palette on purpose: an operator who opened a
+ * modal is answering a question, and a pop-up must not steal the focus. */
+
+.alert-stack {
+  position: fixed;
+  right: var(--s-4);
+  bottom: var(--s-4);
+  z-index: 25;
+  width: min(380px, calc(100vw - 2 * var(--s-4)));
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  padding: var(--s-3);
+  background: var(--bg-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-3);
+  box-shadow: var(--shadow-2);
+}
+
+.alert-stack-head {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: var(--fs-sm);
+  color: var(--fg-muted);
+}
+.alert-mute {
+  background: transparent; border: 1px solid var(--border); color: var(--fg-muted);
+  border-radius: var(--r-1); font-size: var(--fs-xs); padding: 0 var(--s-2); cursor: pointer;
+}
+.alert-mute:hover { border-color: var(--accent-line); color: var(--fg); }
+
+.alert-notice {
+  margin: 0; padding: var(--s-1) var(--s-2);
+  border: 1px solid var(--border-strong); border-radius: var(--r-2);
+  background: var(--bg-inset); color: var(--fg);
+}
+
+.alert-card {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--bad);
+  border-radius: var(--r-2);
+  background: var(--bg-inset);
+  padding: var(--s-2) var(--s-3);
+}
+.alert-card[data-kind="dns"] { border-left-color: var(--kind-dns); }
+.alert-card[data-kind="mcp"] { border-left-color: var(--kind-mcp); }
+
+.alert-card-head { display: flex; align-items: baseline; gap: var(--s-2); min-width: 0; }
+.alert-kind {
+  font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: 0.06em;
+  color: var(--fg-faint); flex: none;
+}
+.alert-host {
+  font-size: var(--fs-sm); color: var(--fg);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.alert-reason { margin: 2px 0 0; }
+
+.alert-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2);
+  margin-top: var(--s-2);
+}
+.alert-actions .link { margin-left: auto; }
+
+@media (max-width: 760px) {
+  .alert-stack { left: var(--s-3); right: var(--s-3); bottom: var(--s-3); width: auto; }
+}
