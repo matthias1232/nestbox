@@ -76,7 +76,10 @@ on (or `null` for the black corner of an L shape).
    `~/.nestbox/ca-state` (`trusted` / `failed` / `missing`). Without that file the
    failure is invisible: the proxy logs the request as allowed, Chrome shows a
    certificate error, and nothing explains it (ADR 0069).
-8. **The proxy is a flag, not only an inherited variable.** Chrome gets
+8. **A stale X lock is cleared only when the display is dead.** A container restart can
+   leave `/tmp/.X1-lock` behind while `Xtigervnc` is gone; without the check the desktop
+   refuses to start, exits, and crash-loops under the supervisor with no Chrome at all.
+9. **The proxy is a flag, not only an inherited variable.** Chrome gets
    `--proxy-server` from the environment the control API wrote for this runtime,
    plus a loopback bypass list. A Chrome that ignored the variables would
    otherwise go direct and bypass every decision.

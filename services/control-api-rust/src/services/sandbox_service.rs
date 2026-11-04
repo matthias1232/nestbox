@@ -1250,6 +1250,15 @@ pub async fn act(
     )
     .await?;
 
+    // A restart must find the new files: the desktop and every agent read
+    // `$HOME/.nestbox/env.sh` when their shell starts, and a rewrite after the restart
+    // arrives too late for the processes that came up. A start is the other way round —
+    // the container has to exist before its files can be written.
+    if action == LifecycleAction::Restart {
+        if let Err(error) = write_agent_files(ctx, principal.environment_id, id).await {
+            tracing::warn!(sandbox = %sandbox.name, code = error.code.0, "agent files not rewritten before restart");
+        }
+    }
     let outcome = match action {
         LifecycleAction::Start => ctx.runtime.start(&sandbox.name).await,
         LifecycleAction::Stop => ctx.runtime.stop(&sandbox.name).await,

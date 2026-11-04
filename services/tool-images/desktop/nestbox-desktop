@@ -22,6 +22,14 @@ if [ -r /usr/local/lib/nestbox-idfix.so ]; then
   export LD_PRELOAD=/usr/local/lib/nestbox-idfix.so
 fi
 
+# A restart can leave the X lock behind while the server itself is gone: Xtigervnc
+# then refuses to start ("Server is already active for display 1"), this script exits,
+# the supervisor starts it again, and the desktop crash-loops with no Chrome at all.
+# The lock is only removed when nothing answers on the display.
+if ! xdpyinfo -display :1 >/dev/null 2>&1; then
+  rm -f /tmp/.X1-lock /tmp/.X11-unix/X1
+fi
+
 # No VNC password: the port is loopback only inside the container.
 Xtigervnc :1 -geometry "$GEOMETRY" -depth 24 -rfbport 5900 -localhost yes \
   -SecurityTypes None -AlwaysShared -ac &
