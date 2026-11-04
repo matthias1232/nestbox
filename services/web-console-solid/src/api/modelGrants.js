@@ -25,3 +25,8 @@ export function sandboxModels(sandboxId) {
 export function warm(key) {
   return request(`models/${encodeURIComponent(key)}/warm`, { method: 'POST', body: {} });
 }
+
+// What the providers behind the sandbox's gateway serve: `[{profile_name, models, detail}]`.
+export function sandboxOffered(sandboxId) {
+  return request(`sandboxes/${sandboxId}/models/offered`);
+}

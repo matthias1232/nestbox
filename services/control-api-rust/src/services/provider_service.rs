@@ -465,6 +465,50 @@ pub async fn client_for(
     builder.build().map_err(|error| format!("client: {error}"))
 }
 
+/// The model ids a profile's provider says it serves (`GET <endpoint>/models`).
+///
+/// This is what an agent in gateway mode can actually ask for, so the console
+/// can show a list when nothing has been granted explicitly. A failure is a
+/// message, not an empty list: "none" and "could not ask" must not look alike.
+pub(crate) async fn upstream_models(
+    ctx: &ServiceContext,
+    profile: &ProviderProfile,
+) -> Result<Vec<String>, String> {
+    let credential = match profile.secret_ref.as_deref() {
+        Some(locator) => Some(
+            crate::services::secret_service::credential(ctx, profile.environment_id, locator).await?,
+        ),
+        None => None,
+    };
+    let url = format!("{}/models", profile.endpoint.trim_end_matches('/'));
+    let client = client_for(ctx, profile, Duration::from_secs(10)).await?;
+    let mut request = client.get(&url);
+    if let Some(value) = credential.as_deref() {
+        request = request.bearer_auth(value);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|error| format!("The provider could not be reached: {error}"))?;
+    if !response.status().is_success() {
+        return Err(format!("The provider answered {}.", response.status()));
+    }
+    let body: serde_json::Value = response.json().await.unwrap_or(serde_json::Value::Null);
+    let mut ids: Vec<String> = body
+        .get("data")
+        .and_then(|value| value.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.get("id").and_then(|id| id.as_str()).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    ids.sort();
+    ids.dedup();
+    Ok(ids)
+}
+
 pub(crate) async fn measure(ctx: &ServiceContext, profile: &ProviderProfile) -> ProbeResult {
     let credential = match profile.secret_ref.as_deref() {
         Some(locator) => match crate::services::secret_service::credential(ctx, profile.environment_id, locator).await {

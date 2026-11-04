@@ -55,12 +55,27 @@ export default function ModelsCard(props) {
   const [notice, setNotice] = createSignal(null);
   const [busy, setBusy] = createSignal(false);
   const [warmKey, setWarmKey] = createSignal(null);
+  // What the providers serve, shown while nothing is granted. `null` = not asked yet.
+  const [offered, setOffered] = createSignal(null);
+  const [offeredError, setOfferedError] = createSignal(null);
+
+  const gatewayAgents = () => (props.control?.agents || []).filter((agent) => agent.mode === 'gateway');
+  const subscriptionAgents = () => (props.control?.agents || []).filter((agent) => agent.mode === 'subscription');
 
   const sandboxId = () => props.sandboxId;
   const rows = () => effective() ?? (props.control?.models || []);
   const readiness = createMemo(() => readinessFromEvents(events()));
   const mayManage = createMemo(() =>
     canManageModels(session.identity()?.role, owner(), session.identity()?.user_id));
+
+  async function loadOffered() {
+    setOfferedError(null);
+    try {
+      setOffered(asRows(await modelGrants.sandboxOffered(sandboxId())));
+    } catch (failure) {
+      setOfferedError(failure.message);
+    }
+  }
 
   async function loadEffective() {
     setEffective(asRows(await modelGrants.sandboxModels(sandboxId())));
@@ -363,9 +378,39 @@ export default function ModelsCard(props) {
         </form>
       </Show>
 
+      <Show when={subscriptionAgents().length > 0}>
+        <p class="muted small">
+          {subscriptionAgents().map((agent) => agent.agent).join(', ')} run in subscription mode:
+          they use the models of their own account, not this list.
+        </p>
+      </Show>
+
       <Show when={rows().length > 0} fallback={
-        <Empty title="No models granted."
-               hint="The agents use the gateway's default model." />
+        <div>
+          <Empty title="No models granted."
+                 hint={gatewayAgents().length
+                   ? 'Gateway agents use the provider default and may ask for any model it serves, listed below.'
+                   : 'No agent here uses the gateway, so this list is not used.'} />
+          <Show when={gatewayAgents().length > 0}>
+            <button class="secondary tiny" onClick={loadOffered}>
+              {offered() ? 'Refresh provider models' : 'Show provider models'}
+            </button>
+            <Show when={offeredError()}><p class="error small">{offeredError()}</p></Show>
+            <For each={offered() || []}>
+              {(entry) => (
+                <details class="offered" open={(offered() || []).length === 1}>
+                  <summary>
+                    {entry.profile_name} · {entry.detail ? 'could not be read' : `${entry.models.length} models`}
+                  </summary>
+                  <Show when={entry.detail}><p class="error small">{entry.detail}</p></Show>
+                  <ul class="mono small">
+                    <For each={entry.models}>{(id) => <li>{id}</li>}</For>
+                  </ul>
+                </details>
+              )}
+            </For>
+          </Show>
+        </div>
       }>
         <div class="table-scroll">
           <table class="dense">

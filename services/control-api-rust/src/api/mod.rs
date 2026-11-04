@@ -172,6 +172,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/sandboxes/{id}/agents/{agent}/restart", post(agent_auth::restart))
         .route("/api/v1/sandboxes/{id}/presence", get(presence::list))
         .route("/api/v1/sandboxes/{id}/models", get(model_grants::sandbox_models))
+        .route("/api/v1/sandboxes/{id}/models/offered", get(model_grants::sandbox_offered))
         .route("/api/v1/sandboxes/{id}/move-preflight", get(move_preflight::preflight))
         .route("/api/v1/sandboxes/{id}/recreate", post(sandboxes::recreate))
         // Admin Center: resource history, processes, inventory
