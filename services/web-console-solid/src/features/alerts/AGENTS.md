@@ -26,5 +26,7 @@ the traffic screen and look.
    policy; a permanent rule is the Traffic screen's reviewed draft.
 4. Every action says what happened. A quick-allow that failed must not disappear
    as if it worked.
+5. A dismissal is undoable for ten seconds. Hiding a card is a view decision;
+   the denial is still recorded and still on the Alerts screen.
 5. Muting is a display preference in `localStorage`; it is not an authorization.
    The server still decides every request.

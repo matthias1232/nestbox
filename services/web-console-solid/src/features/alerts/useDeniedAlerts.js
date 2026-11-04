@@ -32,6 +32,10 @@ export function useDeniedAlerts(options = {}) {
   const [muted, setMuted] = createSignal(readMuted());
   const [busyId, setBusyId] = createSignal(null);
   const [notice, setNotice] = createSignal(null);
+  // The last card a person dismissed, kept for ten seconds so the click is not
+  // a one-way door. It is a view decision, not a policy change.
+  const [lastDismissed, setLastDismissed] = createSignal(null);
+  let undoTimer = null;
 
   let close = null;
 
@@ -47,10 +51,27 @@ export function useDeniedAlerts(options = {}) {
       onError: () => options.onStatus?.({ connected: false, last: null }),
     });
   });
-  onCleanup(() => close?.());
+  onCleanup(() => {
+    close?.();
+    clearTimeout(undoTimer);
+  });
 
   function dismiss(id) {
+    const alert = alerts().find((entry) => entry.id === id);
     setAlerts((current) => removeAlert(current, id));
+    if (!alert) return;
+    setLastDismissed(alert);
+    setNotice(`Dismissed ${alert.host}.`);
+    clearTimeout(undoTimer);
+    undoTimer = setTimeout(() => setLastDismissed(null), 10000);
+  }
+
+  function undoDismiss() {
+    const alert = lastDismissed();
+    if (!alert) return;
+    setAlerts((current) => addAlert(current, alert));
+    setLastDismissed(null);
+    setNotice(`${alert.host} is back.`);
   }
 
   function toggleMute() {
@@ -75,5 +96,15 @@ export function useDeniedAlerts(options = {}) {
     }
   }
 
-  return { alerts, muted, busyId, notice, allow, dismiss, toggleMute };
+  return {
+    alerts,
+    muted,
+    busyId,
+    notice,
+    lastDismissed,
+    allow,
+    dismiss,
+    undoDismiss,
+    toggleMute,
+  };
 }

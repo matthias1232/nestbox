@@ -23,7 +23,13 @@ export default function AlertStack(props) {
         </header>
 
         <Show when={state.notice()}>
-          <p class="alert-notice small">{state.notice()}</p>
+          <p class="alert-notice small">
+            {state.notice()}
+            <Show when={state.lastDismissed()}>
+              {' '}
+              <button class="link tiny" onClick={state.undoDismiss}>Undo</button>
+            </Show>
+          </p>
         </Show>
 
         <For each={state.alerts()}>
