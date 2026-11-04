@@ -159,7 +159,11 @@ pub async fn search(
 
     if wanted(&request, "model") && principal.can(Permission::ModelRead) {
         let installs = model_service::installs(ctx, principal, None).await?;
-        let mut found = 0;
+        // One hit per model, not one per node: the console opens the model's
+        // page, and the same page listed three times is three identical rows.
+        // The subtitle keeps the node count, which is what the duplicate rows
+        // were actually saying.
+        let mut by_model: BTreeMap<String, (String, usize, String)> = BTreeMap::new();
         for install in installs {
             let state = install.state.as_str();
             if !status_matches(Some(state), status) {
@@ -168,14 +172,21 @@ pub async fn search(
             if !matches(&install.model_name, &needle) && !matches(&install.model_key, &needle) {
                 continue;
             }
+            let entry = by_model
+                .entry(install.model_key)
+                .or_insert_with(|| (install.model_name, 0, state.to_string()));
+            entry.1 += 1;
+        }
+        let mut found = 0;
+        for (key, (name, nodes, state)) in by_model {
             found += 1;
             items.push(SearchHit {
                 kind: "model".into(),
-                id: install.model_key.clone(),
-                title: install.model_name,
-                subtitle: Some(format!("{} on {}", install.model_key, install.node_name)),
-                status: Some(state.into()),
-                route: format!("/models/{}", urlencoding(&install.model_key)),
+                subtitle: Some(format!("{key} · {nodes} node(s)")),
+                id: key.clone(),
+                title: name,
+                status: Some(state),
+                route: format!("/models/{}", urlencoding(&key)),
             });
         }
         counts.insert("model".into(), found);

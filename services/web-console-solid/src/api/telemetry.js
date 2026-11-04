@@ -34,6 +34,7 @@ export function stream(kind, handlers) {
   for (const name of ['network', 'dns', 'inference']) {
     source.addEventListener(name, onMessage);
   }
+  source.onopen = () => handlers.onOpen?.();
   source.onerror = () => handlers.onError?.();
 
   return () => source.close();

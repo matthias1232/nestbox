@@ -5,6 +5,7 @@
 // pulse; a permanent "live" lamp in the chrome would keep claiming a connection
 // the shell cannot verify.
 
+import { Show } from 'solid-js';
 import Breadcrumb from './Breadcrumb.jsx';
 
 export default function Topbar(props) {
@@ -22,6 +23,18 @@ export default function Topbar(props) {
       </div>
 
       <div class="topbar-actions">
+        <Show when={props.live}>
+          <span
+            class="live-indicator"
+            classList={{ on: props.live.connected }}
+            title={props.live.connected
+              ? `Live events connected${props.live.last ? ` · last at ${new Date(props.live.last).toLocaleTimeString()}` : ''}`
+              : 'Live events disconnected'}
+          >
+            <i aria-hidden="true" />
+            {props.live.connected ? 'Live' : 'Offline'}
+          </span>
+        </Show>
         <button
           class="topbar-density"
           aria-label="Open the guide for this screen"

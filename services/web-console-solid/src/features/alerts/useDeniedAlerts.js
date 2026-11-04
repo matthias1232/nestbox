@@ -27,7 +27,7 @@ function writeMuted(value) {
   }
 }
 
-export function useDeniedAlerts() {
+export function useDeniedAlerts(options = {}) {
   const [alerts, setAlerts] = createSignal([]);
   const [muted, setMuted] = createSignal(readMuted());
   const [busyId, setBusyId] = createSignal(null);
@@ -37,11 +37,14 @@ export function useDeniedAlerts() {
 
   onMount(() => {
     close = telemetry.stream(null, {
+      onOpen: () => options.onStatus?.({ connected: true, last: null }),
       onEvent: (event) => {
+        options.onStatus?.({ connected: true, last: event.ts || null });
         if (muted()) return;
         const alert = deniedToAlert(event);
         if (alert) setAlerts((current) => addAlert(current, alert));
       },
+      onError: () => options.onStatus?.({ connected: false, last: null }),
     });
   });
   onCleanup(() => close?.());

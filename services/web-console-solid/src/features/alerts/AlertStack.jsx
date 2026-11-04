@@ -10,7 +10,7 @@ import { useDeniedAlerts } from './useDeniedAlerts.js';
 import './alerts.css';
 
 export default function AlertStack(props) {
-  const state = useDeniedAlerts();
+  const state = useDeniedAlerts({ onStatus: props.onStatus });
 
   return (
     <Show when={state.alerts().length > 0 || state.notice()}>

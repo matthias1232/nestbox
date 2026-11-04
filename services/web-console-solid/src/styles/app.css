@@ -111,6 +111,18 @@ kbd {
   font-size: var(--fs-xs);
   padding: 0 4px;
 }
+.live-indicator {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: 0.06em;
+  color: var(--fg-faint);
+}
+.live-indicator i { width: 7px; height: 7px; border-radius: 50%; background: var(--fg-faint); }
+.live-indicator.on { color: var(--accent); }
+.live-indicator.on i { background: var(--accent); box-shadow: var(--glow-accent); animation: live-pulse 2.4s var(--ease) infinite; }
+@keyframes live-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+@media (prefers-reduced-motion: reduce) {
+  .live-indicator.on i { animation: none; }
+}
 .topbar-density { background: transparent; border: 1px solid var(--border); color: var(--fg-muted);
   border-radius: var(--r-2); padding: var(--s-1) var(--s-3); font-size: var(--fs-sm); cursor: pointer; }
 .topbar-density:hover { border-color: var(--accent-line); color: var(--fg); }

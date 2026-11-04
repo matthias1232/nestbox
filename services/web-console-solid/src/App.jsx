@@ -72,6 +72,7 @@ export default function App() {
   const [density, setDensityChoice] = createSignal(readDensity());
   const [sidebarOpen, setSidebarOpen] = createSignal(false);
   const [shortcutsOpen, setShortcutsOpen] = createSignal(false);
+  const [live, setLive] = createSignal({ connected: false, last: null });
 
   // The Admin Center is addressed by its path; a menu click leaves the path behind.
   const adminId = () => (place().kind === 'admin' ? place().id : null);
@@ -259,6 +260,7 @@ export default function App() {
                 onToggleDensity={() => setDensityChoice(toggleDensity(density()))}
                 onToggleSidebar={() => setSidebarOpen((open) => !open)}
                 onOpenHelp={openHelp}
+                live={live()}
               />
             }
           >
@@ -354,6 +356,7 @@ export default function App() {
           <AlertStack
             onOpenTraffic={() => openRoute('traffic')}
             onOpenSandbox={openAdmin}
+            onStatus={setLive}
           />
 
           <ShortcutsSheet open={shortcutsOpen()} onClose={() => setShortcutsOpen(false)} />
