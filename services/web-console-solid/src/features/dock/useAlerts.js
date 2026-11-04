@@ -9,7 +9,7 @@ import { useSession } from '../../state/session.jsx';
 import * as alertsApi from '../../api/alerts.js';
 import * as policies from '../../api/policies.js';
 import { navigate, paths } from '../../routing.js';
-import { allowBody, windowBody, draftEvent } from '../../components/alertAnswers.js';
+import { allowBody, denyBody, windowBody, draftEvent } from '../../components/alertAnswers.js';
 
 const [all, setAll] = createSignal([]);
 const [busy, setBusy] = createSignal({});
@@ -68,7 +68,11 @@ export function useAlerts({ run = false } = {}) {
     if (choice === 'open') { navigate(paths.sandbox(alert.sandbox_id)); return; }
     setBusy((map) => ({ ...map, [alert.id]: true }));
     try {
-      if (choice === 'now') {
+      if (choice === 'deny') {
+        await policies.denyDestination(alert.sandbox_id, denyBody(alert));
+        setDone((map) => ({ ...map, [alert.id]: `Denied ${alert.host}` }));
+        ui.toast.show({ tone: 'bad', text: `Denied ${alert.host}:${alert.port}`, undo: null });
+      } else if (choice === 'now') {
         await policies.allowDestination(alert.sandbox_id, allowBody(alert));
         setDone((map) => ({ ...map, [alert.id]: `Allowed ${alert.host}` }));
         ui.toast.show({ tone: 'ok', text: `Allowed ${alert.host}:${alert.port}`, undo: null });

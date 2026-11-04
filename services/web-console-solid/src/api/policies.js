@@ -53,6 +53,16 @@ export function allowDestination(sandboxId, body) {
   });
 }
 
+/**
+ * Keep one destination out for one sandbox, in one step.
+ *
+ * The rule is exact and takes priority over a release, so a destination an operator
+ * said no to stays out even after the next "allow all".
+ */
+export function denyDestination(sandboxId, body) {
+  return request(`sandboxes/${sandboxId}/deny`, { method: 'POST', body });
+}
+
 export function draftFromEvent(event, sandboxId) {
   return request('rule-drafts', {
     method: 'POST',

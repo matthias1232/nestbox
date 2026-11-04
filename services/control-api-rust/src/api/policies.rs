@@ -203,6 +203,24 @@ pub async fn allow_destination(
     Ok(Json(rule))
 }
 
+/// Keep one destination out for one sandbox, in one step.
+pub async fn deny_destination(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<Uuid>,
+    Json(body): Json<AllowRequest>,
+) -> Result<Json<crate::domain::policy::NetworkRule>, ApiError> {
+    let rule = policy_service::deny_destination(
+        &state.services,
+        &auth.principal,
+        id,
+        &body.host,
+        body.port,
+    )
+    .await?;
+    Ok(Json(rule))
+}
+
 /// Create a network rule.
 pub async fn create_rule(
     State(state): State<AppState>,

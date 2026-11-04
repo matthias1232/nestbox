@@ -20,21 +20,24 @@ export default function AlertsTab() {
   const alerts = useAlerts();
   const muted = () => ui.alerts.popups() === 'off';
   const state = () => {
-    if (!muted()) return 'on';
     const until = ui.alerts.popupEnds();
-    return until ? `muted until ${clockTime(until)}` : 'muted';
+    if (until) return `on until ${clockTime(until)}`;
+    return ui.alerts.popups() === 'on' ? 'on' : 'off';
   };
   return (
     <>
       <div class="dock-tools alert-popup-state">
         <span class="muted small">Pop-ups: <span class="mono">{state()}</span></span>
-        <button class="ghost tiny" onClick={() => ui.alerts.setPopups(muted() ? 'on' : 'off')}>
-          {muted() ? 'Turn pop-ups on' : 'Mute pop-ups'}
+        <button
+          class="ghost tiny"
+          onClick={() => ui.alerts.setPopups(muted() ? { until: Date.now() + 60 * 60 * 1000 } : 'off')}
+        >
+          {muted() ? 'Pop-ups on for an hour' : 'Pop-ups off'}
         </button>
       </div>
       <Show
         when={alerts.open().length}
-        fallback={<p class="muted">No refused connections are waiting. Blocked destinations appear here and pop up top-right.</p>}
+        fallback={<p class="muted">No refused connections are waiting. Blocked destinations appear here; the bell counts them, and pop-ups are opt-in.</p>}
       >
         <div class="dock-tools">
           <span class="muted small">{alerts.open().length} open</span>

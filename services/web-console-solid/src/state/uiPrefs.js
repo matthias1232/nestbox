@@ -28,7 +28,7 @@ export const DEFAULTS = Object.freeze({
   paletteRecent: [],
   toursDismissed: [],
   // Alert pop-ups: 'on', 'off' (until the operator turns them on), or { until: <ms epoch> }.
-  alertPopups: 'on',
+  alertPopups: 'off',
 });
 
 const TREE_VIEWS = ['infrastructure', 'workloads', 'models'];
@@ -43,9 +43,9 @@ const clamp = (value, low, high, fallback) =>
  * silences an alert the operator never muted.
  */
 function popupChoice(value) {
-  if (value === 'off') return 'off';
+  if (value === 'on') return 'on';
   if (value && typeof value === 'object' && Number.isFinite(value.until)) return { until: value.until };
-  return 'on';
+  return 'off';
 }
 
 /** Turn anything parsed from storage into a complete, well-typed preference object. */

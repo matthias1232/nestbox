@@ -100,9 +100,9 @@ export default function Topbar(props) {
         </button>
         <Show when={bellMenuOpen()}>
           <div class="cc-menu-pop cc-bell-menu" role="menu" aria-label="Alert pop-ups">
-            <button role="menuitem" onClick={() => choosePopups('on')}>Pop-ups on</button>
-            <button role="menuitem" onClick={() => choosePopups({ until: Date.now() + HOUR_MS })}>Mute pop-ups for 1 hour</button>
-            <button role="menuitem" onClick={() => choosePopups('off')}>Mute pop-ups until I turn them on</button>
+            <button role="menuitem" onClick={() => choosePopups('off')}>Pop-ups off, just the count</button>
+            <button role="menuitem" onClick={() => choosePopups({ until: Date.now() + HOUR_MS })}>Pop-ups on for 1 hour</button>
+            <button role="menuitem" onClick={() => choosePopups('on')}>Pop-ups on until I turn them off</button>
           </div>
         </Show>
       </div>

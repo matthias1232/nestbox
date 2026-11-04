@@ -1,14 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { answers, allowBody, windowBody, draftEvent, ageOf } from './alertAnswers.js';
+import { answers, allowBody, denyBody, windowBody, draftEvent, ageOf } from './alertAnswers.js';
 
 const alert = {
   id: 'a1', sandbox_id: 's1', sandbox_name: 'research-01', host: 'api.example.net', port: 443,
   protocol: 'https', channel: 'proxy', count: 7, decision: 'blocked', reason: 'no_rule',
 };
 
-test('an alert offers the six answers in order', () => {
-  assert.deepEqual(answers(alert).map((a) => a.id), ['now', '15', '60', 'draft', 'ignore', 'open']);
+test('an alert offers the answers in order, deny beside allow', () => {
+  assert.deepEqual(answers(alert).map((a) => a.id), ['now', 'deny', '15', '60', 'draft', 'ignore', 'open']);
+});
+
+test('a deny body names the exact destination and nothing wider', () => {
+  assert.deepEqual(denyBody(alert), { host: 'api.example.net', port: 443 });
 });
 
 test('the allow body carries host, port and protocol', () => {

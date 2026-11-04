@@ -509,6 +509,88 @@ fn site_patterns(host: &str) -> Vec<String> {
     vec![format!("*.{base}"), base]
 }
 
+/// Keep one destination out for one sandbox, right now.
+///
+/// The other half of an alert's answer. An operator who sees a refused request and
+/// does not want it can say so once, and the destination stays out after the release
+/// or the window that happened to be open has ended. The rule is exact — a deny is
+/// never widened to a site, because widening a block is how someone loses a workday
+/// to a rule they did not read.
+///
+/// Priority 50 sits above the one-click release (100), so an explicit deny wins over a
+/// release created later. Idempotent like the release.
+pub async fn deny_destination(
+    ctx: &ServiceContext,
+    principal: &Principal,
+    sandbox_id: Uuid,
+    host: &str,
+    port: Option<i32>,
+) -> Result<NetworkRule, ApiError> {
+    let host = host.trim().to_ascii_lowercase();
+    if host.is_empty() || host.contains(' ') || host.contains('/') {
+        return Err(ApiError::validation("A destination needs a plain host name."));
+    }
+    if let Some(port) = port {
+        if !(1..=65535).contains(&port) {
+            return Err(ApiError::validation("A port is between 1 and 65535."));
+        }
+    }
+
+    let mut scope = TenantScope::begin_for(&ctx.pool, principal)
+        .await
+        .map_err(ApiError::from)?;
+    require_sandbox_scope(&mut scope, principal, Some(sandbox_id)).await?;
+    sandbox_store::get(&mut scope, sandbox_id).await.map_err(ApiError::from)?;
+
+    let existing = store::list_rules(&mut scope).await.map_err(ApiError::from)?;
+    if let Some(rule) = existing.into_iter().find(|rule| {
+        rule.sandbox_id == Some(sandbox_id)
+            && rule.enabled
+            && rule.action == crate::domain::policy::RuleAction::Deny
+            && rule.host.eq_ignore_ascii_case(&host)
+            && rule.port == port
+    }) {
+        scope.commit().await.map_err(ApiError::from)?;
+        return Ok(rule);
+    }
+
+    let mut matchers = vec![crate::domain::policy::Matcher {
+        kind: crate::domain::policy::MatcherKind::Host,
+        value: Some(host.clone()),
+    }];
+    if let Some(port) = port {
+        matchers.push(crate::domain::policy::Matcher {
+            kind: crate::domain::policy::MatcherKind::Port,
+            value: Some(port.to_string()),
+        });
+    }
+    let rule = NetworkRule {
+        id: Uuid::nil(),
+        environment_id: principal.environment_id,
+        policy_id: None,
+        sandbox_id: Some(sandbox_id),
+        name: match port {
+            Some(port) => format!("deny {host}:{port}"),
+            None => format!("deny {host}"),
+        },
+        action: crate::domain::policy::RuleAction::Deny,
+        host,
+        port,
+        protocol: crate::domain::policy::RuleProtocol::Tcp,
+        methods: Vec::new(),
+        matchers,
+        binaries: Vec::new(),
+        enforcement: crate::domain::policy::Enforcement::Enforced,
+        priority: 50,
+        enabled: true,
+        version: 1,
+    };
+    validate_rule(&rule)?;
+    let created = store::insert_rule(&mut scope, &rule).await.map_err(ApiError::from)?;
+    scope.commit().await.map_err(ApiError::from)?;
+    Ok(created)
+}
+
 /// Let one destination through for one sandbox, right now.
 ///
 /// This is the one-click release: the operator saw a blocked request and wants

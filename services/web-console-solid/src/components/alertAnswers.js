@@ -4,6 +4,7 @@
 export function answers(alert) {
   return [
     { id: 'now', label: 'Allow site' },
+    { id: 'deny', label: 'Deny' },
     { id: '15', label: '15 min' },
     { id: '60', label: '1 h' },
     { id: 'draft', label: 'Draft rule' },
@@ -15,6 +16,11 @@ export function answers(alert) {
 // Body of the permanent one-step allow: POST /sandboxes/{id}/allow.
 export function allowBody(alert) {
   return { host: alert.host, port: alert.port, protocol: alert.protocol };
+}
+
+// Body of the one-step deny: POST /sandboxes/{id}/deny. Exact, never a site pattern.
+export function denyBody(alert) {
+  return { host: alert.host, port: alert.port };
 }
 
 // Arguments of a bounded allow: a bypass window on the alert's channel.

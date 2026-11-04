@@ -81,7 +81,9 @@ pub async fn refused_grouped(
                    -- A rule without a sandbox belongs to the whole environment and
                    -- answers this sandbox's alert just the same.
                    AND (r.sandbox_id = g.sandbox_id OR r.sandbox_id IS NULL)
-                   AND r.action = 'allow'
+                   -- Both answers count: allow this, and keep this out. A deny in
+                   -- audit mode is not an answer, because it lets the traffic through.
+                   AND (r.action = 'allow' OR r.enforcement = 'enforced')
                    AND r.enabled
                    -- Allow site stores *.example.com, which covers the apex and
                    -- every subdomain; an exact rule still matches itself only.

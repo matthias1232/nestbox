@@ -4,22 +4,34 @@
 // Pop-ups are presentation only (U05): muting them renders nothing, and hiding one card removes
 // it from this stack alone. Neither touches `alerts.open()`, so the bell keeps counting the
 // refusals that are still waiting. Each card also leaves by itself after 12 s.
-import { For, createSignal, createEffect, on, onCleanup } from 'solid-js';
+import { For, createSignal, createEffect, on, onCleanup, onMount } from 'solid-js';
 import '../../styles/dock.css';
 import AlertPopup from '../../components/AlertPopup.jsx';
-import { navigate, paths } from '../../routing.js';
+import { navigate, parsePath, paths } from '../../routing.js';
 import { useUi } from '../../state/ui.jsx';
 import { useAlerts } from './useAlerts.js';
 
 /** How long one pop-up card stays before it hides itself, in milliseconds. */
 export const HIDE_AFTER_MS = 12000;
 
+/** Routes that show a picture or a prompt: a card in their corner is in the way. */
+const WORK_SURFACES = new Set(['admin', 'box', 'desktop', 'terminal']);
+
 export default function AlertStack() {
   const ui = useUi();
   const alerts = useAlerts({ run: true });
   const [fresh, setFresh] = createSignal(new Set());
+  // A pop-up over the desktop is what made the console unusable: the operator was
+  // reading a screen, not a table. On those routes the bell still counts and flashes,
+  // and the list is one click away.
+  const [kind, setKind] = createSignal(parsePath(window.location.pathname).kind);
+  onMount(() => {
+    const read = () => setKind(parsePath(window.location.pathname).kind);
+    window.addEventListener('popstate', read);
+    onCleanup(() => window.removeEventListener('popstate', read));
+  });
   const shown = () =>
-    ui.alerts.popups() === 'off'
+    ui.alerts.popups() === 'off' || WORK_SURFACES.has(kind())
       ? []
       : alerts.open().filter((alert) => !ui.alerts.isHidden(alert.id)).slice(0, 3);
 

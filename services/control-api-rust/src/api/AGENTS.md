@@ -120,7 +120,9 @@ drops all input. Each connection is a `desktop` presence row, opened after the
 upgrade and closed when the stream ends; a failure there is logged and never
 ends the stream. `GET /sandboxes/{id}/live/{kind}` (in `metrics.rs`) is the read-only
 live view (`connections`); the kind is a closed list. `POST
-/sandboxes/{id}/allow` creates an enabled allow rule in one step (idempotent) —
+/sandboxes/{id}/deny` creates an exact deny rule at priority 50, above the release, so a
+refusal an operator said no to stays out (ADR 0069). `/sandboxes/{id}/allow` creates an
+enabled allow rule in one step (idempotent) —
 the one-click release from the Traffic tab. `cover` decides the width: `site` (the
 default) stores `*.host` and `host`, each with every port and protocol, because a page
 is never one host and one glob cannot cover both the subdomains and the apex; `host`

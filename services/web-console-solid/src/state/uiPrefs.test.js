@@ -20,14 +20,14 @@ test('the alert pop-up choice round-trips in all three shapes', () => {
     const prefs = { ...DEFAULTS, alertPopups };
     assert.deepEqual(parse(serialize(prefs)), prefs);
   }
-  assert.equal(DEFAULTS.alertPopups, 'on');
+  assert.equal(DEFAULTS.alertPopups, 'off');
 });
 
 test('an unknown alert pop-up value falls back to on', () => {
-  assert.equal(sanitize({ alertPopups: 'maybe' }).alertPopups, 'on');
-  assert.equal(sanitize({ alertPopups: { until: 'later' } }).alertPopups, 'on');
-  assert.equal(sanitize({ alertPopups: true }).alertPopups, 'on');
-  assert.equal(sanitize({ alertPopups: null }).alertPopups, 'on');
+  assert.equal(sanitize({ alertPopups: 'maybe' }).alertPopups, 'off');
+  assert.equal(sanitize({ alertPopups: { until: 'later' } }).alertPopups, 'off');
+  assert.equal(sanitize({ alertPopups: true }).alertPopups, 'off');
+  assert.equal(sanitize({ alertPopups: null }).alertPopups, 'off');
 });
 
 test('out-of-range and unknown values fall back', () => {

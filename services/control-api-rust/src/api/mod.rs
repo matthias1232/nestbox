@@ -157,6 +157,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/sandboxes/{id}/inference", get(telemetry::sandbox_inference))
         .route("/api/v1/sandboxes/{id}/rules", get(policies::sandbox_rules))
         .route("/api/v1/sandboxes/{id}/allow", post(policies::allow_destination))
+        .route("/api/v1/sandboxes/{id}/deny", post(policies::deny_destination))
         // Which sandboxes belong together.
         .route("/api/v1/sandboxes/{id}/stack", put(sandboxes::put_stack))
         .route("/api/v1/sandboxes/{id}/resources", put(sandboxes::put_resources))
