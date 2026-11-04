@@ -1,11 +1,11 @@
 // The shell: navigation, environment switcher, and the route switch.
 //
-// Routing is a signal rather than a router library. The console is one page with
-// seven views and no deep links that need to survive a reload; a router would add
-// a dependency and a concept without buying anything yet. If deep links become a
-// requirement, this is the single file that changes.
+// Routing is a signal for menu views and a parsed path for the few screens that
+// have an address of their own. `routing.js` says what a URL means; this file
+// only decides what to render, so a deep link and a menu click end in the same
+// component.
 
-import { Show, For, createSignal, onMount, onCleanup } from 'solid-js';
+import { Show, For, createSignal, createMemo, onMount, onCleanup } from 'solid-js';
 import { useSession } from './state/session.jsx';
 import * as auth from './api/auth.js';
 import LoginPage from './features/auth/LoginPage.jsx';
@@ -37,37 +37,119 @@ import HostingPage from './features/hosting/HostingPage.jsx';
 import MovesPage from './features/moves/MovesPage.jsx';
 import ImagesPage from './features/images/ImagesPage.jsx';
 import TenantsPage from './features/tenants/TenantsPage.jsx';
-import ContextBar from './features/tenants/ContextBar.jsx';
 import WorkboxPage from './features/workbox/WorkboxPage.jsx';
 import MyBoxesPage from './features/workbox/MyBoxesPage.jsx';
 import TerminalPopout from './features/workbox/TerminalPopout.jsx';
 import DesktopPopout from './features/workbox/DesktopPopout.jsx';
-import { menuFor } from './navigation.js';
-import { navigate, parsePath } from './routing.js';
+import HomePage from './features/home/HomePage.jsx';
+import AlertsPage from './features/home/AlertsPage.jsx';
+import DocsPage from './features/docs/DocsPage.jsx';
+import Shell from './features/shell/Shell.jsx';
+import Sidebar from './features/shell/Sidebar.jsx';
+import Topbar from './features/shell/Topbar.jsx';
+import ShortcutsPage from './features/shell/ShortcutsPage.jsx';
+import CommandPalette from './features/shell/CommandPalette.jsx';
+import { applyDensity, readDensity, toggleDensity } from './features/shell/density.js';
+import { findDoc } from './features/docs/docsSearch.js';
+import { GROUPS, menuFor } from './navigation.js';
+import { docsPath, navigate, parsePath } from './routing.js';
 import { adoptOpenerCsrf } from './api/client.js';
 
-// Three views have an address of their own: the Admin Center
-// (`/sandboxes/<id>`), the Workbox (`/box/<id>`, `/my`) and the pop-out windows
-// (`/box/<id>/terminal/<tab>`, `/box/<id>/desktop`). `routing.js` says what a
-// path means; this file only renders it.
-
+// Some views have an address of their own: the Admin Center
+// (`/sandboxes/<id>`), the Workbox (`/box/<id>`, `/my`), the pop-out windows
+// (`/box/<id>/terminal/<tab>`, `/box/<id>/desktop`), a node, a model, a cluster,
+// a data center, a site, and the documentation (`/docs/<slug>`).
 
 export default function App() {
   const session = useSession();
-  const [route, setRoute] = createSignal('sandboxes');
+  const [route, setRoute] = createSignal('home');
   const [checked, setChecked] = createSignal(false);
   const [place, setPlace] = createSignal(parsePath(window.location.pathname));
+  const [paletteOpen, setPaletteOpen] = createSignal(false);
+  const [density, setDensityChoice] = createSignal(readDensity());
+
   // The Admin Center is addressed by its path; a menu click leaves the path behind.
   const adminId = () => (place().kind === 'admin' ? place().id : null);
+  const menu = createMemo(() => menuFor(session.identity()?.role));
 
   function openAdmin(id) {
     navigate(`/sandboxes/${id}`);
+    setPlace(parsePath(`/sandboxes/${id}`));
     setRoute('sandboxes');
   }
 
   function closeAdmin() {
     navigate('/');
+    setPlace(parsePath('/'));
   }
+
+  /** Open a menu route, leaving any addressed screen behind first. */
+  function openRoute(id) {
+    if (id === 'my') {
+      navigate('/my');
+      setPlace(parsePath('/my'));
+      return;
+    }
+    if (id === 'docs') {
+      navigate('/docs');
+      setPlace(parsePath('/docs'));
+      return;
+    }
+    if (place().kind) {
+      navigate('/');
+      setPlace(parsePath('/'));
+    }
+    setRoute(id);
+  }
+
+  function openDocs(slug) {
+    const path = docsPath(slug);
+    navigate(path);
+    setPlace(parsePath(path));
+  }
+
+  function isActive(item) {
+    if (item.id === 'my') return place().kind === 'my';
+    if (item.id === 'docs') return place().kind === 'docs';
+    return route() === item.id && !place().kind;
+  }
+
+  /** The path shown in the topbar. It names the screen, not the implementation. */
+  const breadcrumb = createMemo(() => {
+    const items = [{ label: 'Nestbox', onClick: () => openRoute('home') }];
+    const current = place();
+    if (current.kind === 'docs') {
+      items.push({ label: 'Documentation', onClick: () => openDocs() });
+      const doc = findDoc(current.slug);
+      if (doc) items.push({ label: doc.title });
+      return items;
+    }
+    if (current.kind === 'my') return [...items, { label: 'My sandboxes' }];
+    if (current.kind === 'box') {
+      return [...items, { label: 'My sandboxes', onClick: () => openRoute('my') }, { label: 'Workbox' }];
+    }
+    if (current.kind === 'admin') {
+      return [...items, { label: 'Sandboxes', onClick: () => openRoute('sandboxes') }, { label: 'Sandbox' }];
+    }
+    if (current.kind === 'node') {
+      return [...items, { label: 'Nodes', onClick: () => openRoute('nodes') }, { label: 'Node' }];
+    }
+    if (current.kind === 'model') {
+      return [...items, { label: 'Models', onClick: () => openRoute('models') }, { label: 'Model' }];
+    }
+    if (current.kind === 'cluster') {
+      return [...items, { label: 'Cluster health', onClick: () => openRoute('cluster') }, { label: 'Cluster' }];
+    }
+    if (current.kind === 'dc' || current.kind === 'site') {
+      return [...items, { label: 'Data centers & sites', onClick: () => openRoute('tenants') }, { label: 'Placement' }];
+    }
+    const active = menu().flatMap((group) => group.routes).find((entry) => entry.id === route());
+    if (!active) return items;
+    const group = GROUPS.find((entry) => entry.id === active.group);
+    if (group) items.push({ label: group.label });
+    items.push({ label: active.label });
+    return items;
+  });
 
   // The back button must move the screen, otherwise the address bar and the
   // screen disagree.
@@ -77,6 +159,19 @@ export default function App() {
   window.addEventListener('popstate', onPop);
   onCleanup(() => window.removeEventListener('popstate', onPop));
 
+  function onGlobalKey(event) {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+      event.preventDefault();
+      setPaletteOpen((open) => !open);
+    }
+  }
+  window.addEventListener('keydown', onGlobalKey);
+  onCleanup(() => window.removeEventListener('keydown', onGlobalKey));
+
+  onMount(() => {
+    applyDensity(density());
+  });
+
   // A reload must not show the login form to someone who is still signed in.
   // The session cookie is HttpOnly, so the only way to know is to ask the
   // server; a 401 here is the normal "not signed in" answer, not a failure.
@@ -84,8 +179,7 @@ export default function App() {
     try {
       const data = await auth.me();
       // A page reload loses the CSRF token, which is intentional: it lives in
-      // memory only. The next login restores it. Without it a mutating action
-      // fails with a clear 403 rather than silently succeeding.
+      // memory only. The next login restores it.
       session.restore(data);
       // The token is memory-only and a reload loses it: ask for a new one, so changes keep
       // working without a second sign-in. A pop-out window shares its opener's token
@@ -116,117 +210,108 @@ export default function App() {
           </Show>
         </Show>
         <Show when={place().kind !== 'terminal' && place().kind !== 'desktop'}>
-        <div class="shell">
-          <aside class="sidebar">
-            <div class="brand">
-              <strong>Nestbox</strong>
-              <span>control</span>
-            </div>
-
-            <ContextBar />
-
-            <nav class="nav">
-              <For each={menuFor(session.identity()?.role)}>
-                {(group) => (
-                  <section class="nav-group">
-                    <h2 class="nav-heading">{group.label}</h2>
-                    <For each={group.routes}>
-                      {(item) => (
-                        <button
-                          aria-current={
-                            item.id === 'my' ? (place().kind === 'my' ? 'page' : undefined)
-                              : route() === item.id && !place().kind ? 'page' : undefined
-                          }
-                          onClick={() => {
-                            if (item.id === 'my') {
-                              navigate('/my');
-                              setPlace(parsePath('/my'));
-                              return;
-                            }
-                            if (place().kind) {
-                              navigate('/');
-                              setPlace(parsePath('/'));
-                            }
-                            setRoute(item.id);
-                          }}
-                        >
-                          {item.label}
-                        </button>
-                      )}
-                    </For>
-                  </section>
-                )}
-              </For>
-            </nav>
-
-            <footer>
-
-              <p class="muted small">
-                {session.identity()?.display_name} · {session.identity()?.role}
-              </p>
-              <button class="secondary" onClick={session.signOut}>Sign out</button>
-            </footer>
-          </aside>
-
-          <main>
+          <Shell
+            sidebar={
+              <Sidebar
+                menu={menu()}
+                isActive={isActive}
+                onSelect={(item) => openRoute(item.id)}
+              />
+            }
+            topbar={
+              <Topbar
+                items={breadcrumb()}
+                density={density()}
+                onOpenPalette={() => setPaletteOpen(true)}
+                onToggleDensity={() => setDensityChoice(toggleDensity(density()))}
+              />
+            }
+          >
             {/* Keyed: choosing another data center remounts the page, so every screen reloads its data. */}
             <Show when={session.activeEnvironment()} keyed>
               {() => (
-            <Show
-              when={adminId()}
-              fallback={
-                <>
-                  <Show when={place().kind === 'box'}>
-                    <WorkboxPage sandboxId={place().id} />
-                  </Show>
-                  <Show when={place().kind === 'my'}>
-                    <MyBoxesPage />
-                  </Show>
-                  <Show when={!place().kind}>
-                  <Show when={route() === 'sandboxes'}>
-                    <SandboxListPage
-                      onOpenAdmin={openAdmin}
-                      onOpenNode={() => setRoute('nodes')}
-                    />
-                  </Show>
-                  <Show when={route() === 'traffic'}><TrafficPage /></Show>
-                  <Show when={route() === 'policies'}><PoliciesPage /></Show>
-                  <Show when={route() === 'cluster'}><ClusterPage /></Show>
-                  <Show when={route() === 'system'}><SystemPage role={session.identity()?.role} /></Show>
-                  <Show when={route() === 'nodes'}>
-                    <NodesPage onOpenSandbox={openAdmin} role={session.identity()?.role} />
-                  </Show>
-                  <Show when={route() === 'providers'}><ProvidersPage /></Show>
-                  <Show when={route() === 'proxies'}><ProxiesPage role={session.identity()?.role} /></Show>
-                  <Show when={route() === 'models'}><ModelsPage /></Show>
-                  <Show when={route() === 'skills'}><SkillsPage /></Show>
-                  <Show when={route() === 'cudax'}><CudaXPage /></Show>
-                  <Show when={route() === 'builder'}><BuilderPage /></Show>
-                  <Show when={route() === 'recipes'}><RecipesPage /></Show>
-                  <Show when={route() === 'persistent'}><PersistentPage /></Show>
-                  <Show when={route() === 'operations'}><JobsPage /></Show>
-                  <Show when={route() === 'users'}><UsersPage /></Show>
-                  <Show when={route() === 'hosting'}><HostingPage role={session.identity()?.role} /></Show>
-                  <Show when={route() === 'moves'}><MovesPage /></Show>
-                  <Show when={route() === 'images'}><ImagesPage role={session.identity()?.role} /></Show>
-                  <Show when={route() === 'tenants'}><TenantsPage role={session.identity()?.role} /></Show>
-                  <Show when={route() === 'mcp'}><McpPage role={session.identity()?.role} /></Show>
-                  <Show when={route() === 'media'}><MediaPage role={session.identity()?.role} /></Show>
-                  <Show when={route() === 'privacy'}><PrivacyPage role={session.identity()?.role} /></Show>
-                  <Show when={route() === 'master'}><MasterControlPage role={session.identity()?.role} /></Show>
-                  <Show when={route() === 'live'}><LivePage /></Show>
-                  <Show when={route() === 'usage'}><UsagePage /></Show>
-                  <Show when={route() === 'logs'}><LogsPage role={session.identity()?.role} /></Show>
-                  </Show>
-                </>
-              }
-            >
-              <AdminCenter sandboxId={adminId()} onClose={closeAdmin} onFollow={openAdmin} />
-            </Show>
+                <Show
+                  when={adminId()}
+                  fallback={
+                    <>
+                      <Show when={place().kind === 'box'}>
+                        <WorkboxPage sandboxId={place().id} />
+                      </Show>
+                      <Show when={place().kind === 'my'}>
+                        <MyBoxesPage onOpenSandbox={openAdmin} />
+                      </Show>
+                      <Show when={place().kind === 'docs'}>
+                        <DocsPage slug={place().slug} />
+                      </Show>
+                      {/* A deep link opens the screen that owns the record. The
+                          screen highlights nothing yet; it is the list the
+                          record lives in, and the id survives the reload. */}
+                      <Show when={place().kind === 'node'}>
+                        <NodesPage onOpenSandbox={openAdmin} role={session.identity()?.role} />
+                      </Show>
+                      <Show when={place().kind === 'model'}><ModelsPage /></Show>
+                      <Show when={place().kind === 'cluster'}><ClusterPage /></Show>
+                      <Show when={place().kind === 'dc' || place().kind === 'site'}>
+                        <TenantsPage role={session.identity()?.role} />
+                      </Show>
+                      <Show when={!place().kind}>
+                        <Show when={route() === 'home'}>
+                          <HomePage onOpen={openRoute} />
+                        </Show>
+                        <Show when={route() === 'sandboxes'}>
+                          <SandboxListPage
+                            onOpenAdmin={openAdmin}
+                            onOpenNode={() => setRoute('nodes')}
+                          />
+                        </Show>
+                        <Show when={route() === 'traffic'}><TrafficPage /></Show>
+                        <Show when={route() === 'policies'}><PoliciesPage /></Show>
+                        <Show when={route() === 'cluster'}><ClusterPage /></Show>
+                        <Show when={route() === 'system'}><SystemPage role={session.identity()?.role} /></Show>
+                        <Show when={route() === 'nodes'}>
+                          <NodesPage onOpenSandbox={openAdmin} role={session.identity()?.role} />
+                        </Show>
+                        <Show when={route() === 'providers'}><ProvidersPage /></Show>
+                        <Show when={route() === 'proxies'}><ProxiesPage role={session.identity()?.role} /></Show>
+                        <Show when={route() === 'models'}><ModelsPage /></Show>
+                        <Show when={route() === 'skills'}><SkillsPage /></Show>
+                        <Show when={route() === 'cudax'}><CudaXPage /></Show>
+                        <Show when={route() === 'builder'}><BuilderPage /></Show>
+                        <Show when={route() === 'recipes'}><RecipesPage /></Show>
+                        <Show when={route() === 'persistent'}><PersistentPage /></Show>
+                        <Show when={route() === 'operations'}><JobsPage /></Show>
+                        <Show when={route() === 'users'}><UsersPage /></Show>
+                        <Show when={route() === 'hosting'}><HostingPage role={session.identity()?.role} /></Show>
+                        <Show when={route() === 'moves'}><MovesPage /></Show>
+                        <Show when={route() === 'images'}><ImagesPage role={session.identity()?.role} /></Show>
+                        <Show when={route() === 'tenants'}><TenantsPage role={session.identity()?.role} /></Show>
+                        <Show when={route() === 'mcp'}><McpPage role={session.identity()?.role} /></Show>
+                        <Show when={route() === 'media'}><MediaPage role={session.identity()?.role} /></Show>
+                        <Show when={route() === 'privacy'}><PrivacyPage role={session.identity()?.role} /></Show>
+                        <Show when={route() === 'master'}><MasterControlPage role={session.identity()?.role} /></Show>
+                        <Show when={route() === 'live'}><LivePage /></Show>
+                        <Show when={route() === 'usage'}><UsagePage /></Show>
+                        <Show when={route() === 'logs'}><LogsPage role={session.identity()?.role} /></Show>
+                        <Show when={route() === 'alerts'}><AlertsPage /></Show>
+                        <Show when={route() === 'docs'}><DocsPage /></Show>
+                        <Show when={route() === 'shortcuts'}><ShortcutsPage /></Show>
+                      </Show>
+                    </>
+                  }
+                >
+                  <AdminCenter sandboxId={adminId()} onClose={closeAdmin} onFollow={openAdmin} />
+                </Show>
               )}
             </Show>
-          </main>
-        </div>
+          </Shell>
+
+          <CommandPalette
+            open={paletteOpen()}
+            routes={menu().flatMap((group) => group.routes)}
+            onClose={() => setPaletteOpen(false)}
+            onPick={openRoute}
+            onOpenDocs={openDocs}
+          />
         </Show>
       </Show>
     </Show>

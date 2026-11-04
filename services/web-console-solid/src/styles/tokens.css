@@ -1,41 +1,99 @@
 /* Design tokens.
  *
- * One place for colour, spacing, and radius. A component that needs a value
- * reads a variable; inventing a hex value here and there is how a console stops
- * looking like one product.
+ * One place for colour, spacing, type, radius, and motion. A component that
+ * needs a value reads a variable; inventing a hex value here and there is how a
+ * console stops looking like one product.
+ *
+ * The palette is "Nestbox Neon": near-black grounds, one lime accent, and a
+ * faint grid. It matches the public site, so the console and the product page
+ * read as one thing.
  */
 
 :root {
-  --bg: #0c0f14;
-  --bg-raised: #141922;
-  --bg-inset: #0a0d12;
-  --border: #232b36;
-  --border-strong: #334052;
+  /* Grounds ---------------------------------------------------------- */
+  --bg: #070a06;
+  --bg-raised: #10150d;
+  --bg-inset: #0c1109;
+  --bg-hover: #151d0f;
+  --bg-sunken: #0a0d08;
 
-  --fg: #e6edf5;
-  --fg-muted: #8b9bb0;
-  --fg-faint: #5d6b7d;
+  /* Lines ------------------------------------------------------------ */
+  --border: #2d3d21;
+  --border-strong: #41582a;
 
-  --accent: #4da3ff;
-  --accent-fg: #04101f;
+  /* Text ------------------------------------------------------------- */
+  --fg: #eef4e8;
+  --fg-muted: #a6b19b;
+  --fg-faint: #6f7a66;
 
-  --ok: #3ddc84;
+  /* Accent ----------------------------------------------------------- */
+  --accent: #c5fa50;
+  --accent-fg: #0a1005;
+  --accent-dim: #c5fa5022;
+  --accent-line: #5e8338;
+  --accent-soft: #c5fa5014;
+
+  /* Status ----------------------------------------------------------- */
+  --ok: #c5fa50;
+  --ok-dim: #c5fa5018;
   --warn: #ffb020;
-  --bad: #ff5f6d;
+  --warn-dim: #ffb02018;
+  --bad: #ee887c;
+  --bad-dim: #ee887c18;
   --info: #7cc4ff;
+  --info-dim: #7cc4ff18;
 
-  --space-1: 4px;
-  --space-2: 8px;
-  --space-3: 12px;
-  --space-4: 16px;
-  --space-5: 24px;
-  --space-6: 32px;
+  /* Typography ------------------------------------------------------- */
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-md: 14px;
+  --fs-lg: 16px;
+  --fs-xl: 20px;
+  --fs-2xl: 28px;
+  --fs-3xl: 40px;
 
-  --radius: 8px;
-  --radius-sm: 5px;
-
-  --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
 
+  /* Spacing ---------------------------------------------------------- */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 24px;
+  --s-6: 32px;
+  --s-7: 48px;
+
+  /* Legacy spacing names used across the existing screens. */
+  --space-1: var(--s-1);
+  --space-2: var(--s-2);
+  --space-3: var(--s-3);
+  --space-4: var(--s-4);
+  --space-5: var(--s-5);
+  --space-6: var(--s-6);
+
+  /* Radius ----------------------------------------------------------- */
+  --r-1: 2px;
+  --r-2: 4px;
+  --r-3: 8px;
+  --radius: var(--r-3);
+  --radius-sm: var(--r-2);
+
+  /* Elevation and light ---------------------------------------------- */
+  --shadow-1: inset 0 1px 0 #ffffff08;
+  --shadow-2: 0 18px 48px rgb(0 0 0 / 55%);
+  --glow-accent: 0 0 24px #c5fa5033;
+  --grad-hero: linear-gradient(135deg, #0c1109 0%, #070a06 60%, #10150d 100%);
+  --grad-grid: linear-gradient(#c5fa5008 1px, transparent 1px),
+    linear-gradient(90deg, #c5fa5008 1px, transparent 1px);
+
+  /* Motion ----------------------------------------------------------- */
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --dur-1: 120ms;
+  --dur-2: 220ms;
+
+  /* Layout ----------------------------------------------------------- */
+  --sidebar-width: 232px;
+  --topbar-height: 52px;
   --row-height: 34px;
 }

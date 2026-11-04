@@ -41,6 +41,10 @@ because there is one origin.
 
 ## Known limits
 
-- Routing is a signal, not a router: a reload returns to the sandbox list.
+- Menu views are a signal; the addressed views (`/sandboxes/<id>`, `/box/<id>`,
+  `/my`, `/node/<id>`, `/models/<key>`, `/docs/<slug>`, the pop-outs) survive a
+  reload because `routing.js` parses the path.
 - After a reload the CSRF token is gone, so a write requires signing in again.
   Read-only views keep working, which is the intended trade.
+- The command palette jumps to a screen or a guide. It is not a search over
+  records; that needs a server endpoint the console does not call yet.

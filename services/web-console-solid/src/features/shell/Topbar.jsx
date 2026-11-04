@@ -1,0 +1,35 @@
+// The strip above every page: where am I, jump anywhere, and how dense should
+// the tables be.
+//
+// It deliberately owns no live state. A screen that streams events shows its own
+// pulse; a permanent "live" lamp in the chrome would keep claiming a connection
+// the shell cannot verify.
+
+import Breadcrumb from './Breadcrumb.jsx';
+
+export default function Topbar(props) {
+  return (
+    <header class="topbar">
+      <Breadcrumb items={props.items} />
+
+      <div class="topbar-actions">
+        <button
+          class="topbar-search"
+          onClick={props.onOpenPalette}
+          aria-label="Open the command palette"
+        >
+          <span>Jump to…</span>
+          <kbd>Ctrl K</kbd>
+        </button>
+        <button
+          class="topbar-density"
+          onClick={props.onToggleDensity}
+          aria-label={props.density === 'compact' ? 'Use comfortable density' : 'Use compact density'}
+          title={props.density === 'compact' ? 'Comfortable density' : 'Compact density'}
+        >
+          {props.density === 'compact' ? 'Comfort' : 'Compact'}
+        </button>
+      </div>
+    </header>
+  );
+}

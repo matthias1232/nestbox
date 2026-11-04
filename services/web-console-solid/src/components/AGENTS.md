@@ -34,6 +34,8 @@ not gateways and sandboxes.
 | `ModelFitCell.jsx` | Badge, compact bars, and the shortfall in words |
 | `Tabs.jsx` | Accessible tab strip |
 | `Empty.jsx` | A consistent empty state |
+| `Panel.jsx` | A titled surface with an optional action |
+| `StatTile.jsx` | One KPI: label, tabular number, hint; a button when it navigates |
 | `LoginBadge.jsx` | One sandbox's sign-in state, one mode per agent when the entry carries `agents`, else the single summary badge |
 | `LogViewer.jsx` | One log panel for a sandbox, a supervisor (filtered) and an appliance component: follow, filter, copy; stops following after a failed read |
 | `PendingPanel.jsx` | A tab body that a later package fills: what belongs there, which endpoint, who owns it |

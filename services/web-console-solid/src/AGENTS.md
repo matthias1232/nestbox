@@ -18,12 +18,16 @@ that know nothing about the domain.
 
 ## The menu
 
-`navigation.js` is the menu as data: five groups (Status, Operations, Setup,
-Security, Administration) and the route list with a minimum role per entry.
+`navigation.js` is the menu as data: six groups (Overview, Operate, Setup,
+Security, Administration, Help) and the route list with a minimum role per entry.
 `App.jsx` only renders it. A new screen is one line there. `navigation.test.js`
 (`node --test src/navigation.test.js`) checks that every route is in exactly one
 group and that a role never sees an entry above it. Hiding is convenience; the
 API enforces the same rule.
+
+The shell (`features/shell/`) owns the sidebar, the topbar, the breadcrumb, the
+page header, the command palette, and the density preference. A screen renders
+inside it and does not redraw the frame.
 
 ## Rules
 
@@ -41,9 +45,10 @@ API enforces the same rule.
 2. Write `use<Name>.js` with the state and the calls.
 3. Write `<Name>Page.jsx` with markup only.
 4. Add the route in `App.jsx` and a row to the table in `features/AGENTS.md`.
-   The Admin Center is the one view with a real address (`/sandboxes/<id>`), so
-   a link to a sandbox survives a reload and can be pasted into a chat; every
-   other view stays a signal.
+   The Admin Center (`/sandboxes/<id>`), the Workbox (`/box/<id>`), a node
+   (`/node/<id>`), a model (`/models/<key>`), a cluster, a data center, a site,
+   and the documentation (`/docs/<slug>`) have real addresses, so a link
+   survives a reload; the remaining menu views stay a signal.
 
-`routing.js` says what a URL means (Admin Center, workbox, pop-outs); `App.jsx` only renders it.
+`routing.js` says what a URL means; `App.jsx` only renders it.
 A pop-out window shares the opener's CSRF token (`adoptOpenerCsrf`) instead of rotating it.

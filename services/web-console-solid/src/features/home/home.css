@@ -1,0 +1,78 @@
+/* The landing screen: KPI row, alerts, quick actions, topology. */
+
+.home-page { display: flex; flex-direction: column; gap: var(--s-5); }
+
+.stat-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--s-3);
+}
+
+.stat-tile {
+  display: flex; flex-direction: column; gap: var(--s-1);
+  text-align: left;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  padding: var(--s-4);
+  color: var(--fg);
+  box-shadow: var(--shadow-1);
+}
+.stat-tile.clickable { cursor: pointer; transition: border-color var(--dur-1) var(--ease); }
+.stat-tile.clickable:hover { border-color: var(--accent-line); }
+.stat-tile-label {
+  font-size: var(--fs-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--fg-muted);
+}
+.stat-tile-value {
+  font-size: var(--fs-3xl);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+}
+.stat-tile-hint { color: var(--fg-faint); font-size: var(--fs-sm); }
+.stat-tile.tone-warn .stat-tile-value { color: var(--warn); }
+
+.home-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: var(--s-3);
+}
+@media (max-width: 900px) { .home-grid { grid-template-columns: 1fr; } }
+
+.alert-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s-2); }
+.alert-row {
+  display: flex; align-items: flex-start; gap: var(--s-3);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--fg-faint);
+  border-radius: var(--r-2);
+  background: var(--bg-inset);
+  padding: var(--s-2) var(--s-3);
+}
+.alert-row[data-tone="bad"] { border-left-color: var(--bad); background: var(--bad-dim); }
+.alert-row[data-tone="warn"] { border-left-color: var(--warn); background: var(--warn-dim); }
+.alert-row strong { display: block; font-weight: 600; }
+.alert-dot {
+  width: 8px; height: 8px; margin-top: 6px; border-radius: 50%;
+  background: var(--fg-faint); flex: none;
+}
+.alert-row[data-tone="bad"] .alert-dot { background: var(--bad); }
+.alert-row[data-tone="warn"] .alert-dot { background: var(--warn); }
+
+.quick-actions { display: grid; gap: var(--s-2); }
+.quick-action {
+  display: flex; flex-direction: column; gap: 2px;
+  text-align: left;
+  background: var(--bg-inset);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  padding: var(--s-3);
+  color: var(--fg);
+  cursor: pointer;
+  transition: border-color var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
+}
+.quick-action:hover { border-color: var(--accent-line); background: var(--bg-hover); }
+.quick-action strong { font-weight: 600; }
