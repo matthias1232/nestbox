@@ -86,7 +86,7 @@ export default function LoginPage() {
 
           {session.error() && <p class="error">{session.error()}</p>}
 
-          <button type="submit" disabled={session.busy()}>
+          <button type="submit" class="primary" disabled={session.busy()}>
             {session.busy() ? 'Signing in…' : 'Sign in'}
           </button>
         </Show>
