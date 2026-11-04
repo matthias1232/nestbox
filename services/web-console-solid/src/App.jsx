@@ -67,6 +67,7 @@ export default function App() {
   const [place, setPlace] = createSignal(parsePath(window.location.pathname));
   const [paletteOpen, setPaletteOpen] = createSignal(false);
   const [density, setDensityChoice] = createSignal(readDensity());
+  const [sidebarOpen, setSidebarOpen] = createSignal(false);
 
   // The Admin Center is addressed by its path; a menu click leaves the path behind.
   const adminId = () => (place().kind === 'admin' ? place().id : null);
@@ -211,11 +212,16 @@ export default function App() {
         </Show>
         <Show when={place().kind !== 'terminal' && place().kind !== 'desktop'}>
           <Shell
+            sidebarOpen={sidebarOpen()}
+            onCloseSidebar={() => setSidebarOpen(false)}
             sidebar={
               <Sidebar
                 menu={menu()}
                 isActive={isActive}
-                onSelect={(item) => openRoute(item.id)}
+                onSelect={(item) => {
+                  openRoute(item.id);
+                  setSidebarOpen(false);
+                }}
               />
             }
             topbar={
@@ -224,6 +230,7 @@ export default function App() {
                 density={density()}
                 onOpenPalette={() => setPaletteOpen(true)}
                 onToggleDensity={() => setDensityChoice(toggleDensity(density()))}
+                onToggleSidebar={() => setSidebarOpen((open) => !open)}
               />
             }
           >

@@ -10,6 +10,7 @@ import Panel from '../../components/Panel.jsx';
 import StatTile from '../../components/StatTile.jsx';
 import TopologyGraph from '../../components/TopologyGraph.jsx';
 import Empty from '../../components/Empty.jsx';
+import Onboarding from './Onboarding.jsx';
 import { useHome, alertsFor } from './useHome.js';
 import './home.css';
 
@@ -38,6 +39,8 @@ export default function HomePage(props) {
           </>
         }
       />
+
+      <Onboarding onOpen={props.onOpen} />
 
       <div class="stat-row">
         <StatTile

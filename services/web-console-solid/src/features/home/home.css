@@ -76,3 +76,26 @@
 }
 .quick-action:hover { border-color: var(--accent-line); background: var(--bg-hover); }
 .quick-action strong { font-weight: 600; }
+
+/* First-run card ----------------------------------------------------- */
+
+.onboarding {
+  border: 1px solid var(--accent-line);
+  background: var(--grad-hero);
+  border-radius: var(--r-3);
+  padding: var(--s-5);
+  box-shadow: var(--shadow-1), var(--glow-accent);
+  max-width: 720px;
+}
+.onboarding-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); }
+.onboarding-count {
+  font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: 0.08em;
+  color: var(--accent);
+}
+.onboarding h2 { margin: var(--s-3) 0 var(--s-1); font-size: var(--fs-xl); }
+.onboarding p { margin: 0 0 var(--s-4); max-width: 60ch; }
+.onboarding-actions { display: flex; gap: var(--s-2); }
+.onboarding-actions .primary { margin-left: auto; }
+.onboarding-dots { display: flex; gap: 6px; margin-top: var(--s-3); }
+.onboarding-dots span { width: 18px; height: 3px; border-radius: 2px; background: var(--border-strong); }
+.onboarding-dots span.active { background: var(--accent); }

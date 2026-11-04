@@ -566,12 +566,39 @@ table.traffic td { vertical-align: top; padding-top: 4px; padding-bottom: 4px; }
 :root[data-density="compact"] .page { padding: var(--s-4); }
 :root[data-density="compact"] .panel-body { padding: var(--s-3); }
 
+.topbar-left { display: flex; align-items: center; gap: var(--s-2); min-width: 0; }
+.topbar-menu {
+  display: none;
+  background: transparent; border: 1px solid var(--border); color: var(--fg);
+  border-radius: var(--r-2); font-size: var(--fs-lg); line-height: 1;
+  padding: 2px var(--s-2); cursor: pointer;
+}
+.sidebar-backdrop { display: none; }
+
+/* Narrow viewport: the menu is a drawer, never a squeezed row of links. */
 @media (max-width: 760px) {
-  .shell { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
-  .sidebar { flex-direction: row; flex-wrap: wrap; align-items: center; border-right: 0; border-bottom: 1px solid var(--border); }
-  .nav { flex-direction: row; flex-wrap: wrap; }
-  .nav-group { flex-direction: row; flex-wrap: wrap; align-items: center; }
-  .nav-heading { display: none; }
-  .sidebar-foot { margin-left: auto; }
+  .shell { grid-template-columns: 1fr; }
+  .sidebar {
+    position: fixed; top: 0; bottom: 0; left: 0;
+    width: min(86vw, 300px);
+    z-index: 50;
+    transform: translateX(-100%);
+    transition: transform var(--dur-2) var(--ease);
+    border-right: 1px solid var(--border);
+  }
+  .shell.sidebar-open .sidebar { transform: translateX(0); }
+  .sidebar-backdrop {
+    display: block; position: fixed; inset: 0; border: 0; padding: 0;
+    background: rgb(0 0 0 / 55%); z-index: 45;
+    opacity: 0; pointer-events: none;
+    transition: opacity var(--dur-2) var(--ease);
+  }
+  .shell.sidebar-open .sidebar-backdrop { opacity: 1; pointer-events: auto; }
+  .topbar-menu { display: inline-flex; align-items: center; }
   .topbar { padding: 0 var(--s-3); }
+  .topbar-search span { display: none; }
+  .page { padding: var(--s-4); }
+  .stat-row { grid-template-columns: 1fr 1fr; }
+  .home-grid { grid-template-columns: 1fr; }
+  .page-header { flex-direction: column; }
 }

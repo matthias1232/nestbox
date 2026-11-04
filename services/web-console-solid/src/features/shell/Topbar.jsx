@@ -10,7 +10,16 @@ import Breadcrumb from './Breadcrumb.jsx';
 export default function Topbar(props) {
   return (
     <header class="topbar">
-      <Breadcrumb items={props.items} />
+      <div class="topbar-left">
+        <button
+          class="topbar-menu"
+          aria-label="Open the menu"
+          onClick={props.onToggleSidebar}
+        >
+          ≡
+        </button>
+        <Breadcrumb items={props.items} />
+      </div>
 
       <div class="topbar-actions">
         <button

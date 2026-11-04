@@ -32,7 +32,7 @@ export default function CommandPalette(props) {
   const [type, setType] = createSignal('all');
   const [status, setStatus] = createSignal('');
 
-  createEffect(on(props.open, (open) => {
+  createEffect(on(() => props.open, (open) => {
     if (open) {
       setQuery('');
       setCursor(0);
