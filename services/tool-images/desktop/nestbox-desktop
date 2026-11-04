@@ -91,7 +91,11 @@ fi
 
 (
   while true; do
-    google-chrome "${CHROME_ARGS[@]}" about:blank >/dev/null 2>&1
+    google-chrome "${CHROME_ARGS[@]}" --disable-session-crashed-bubble about:blank >/dev/null 2>&1
+    # A restart restores the previous session, and a crash-loop turns that into
+    # hundreds of about:blank tabs within a day. The session state goes; the profile,
+    # the sign-ins and the NSS store stay.
+    rm -rf "$PROFILE/Default/Sessions" 2>/dev/null || true
     sleep 2
   done
 ) &
