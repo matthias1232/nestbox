@@ -77,7 +77,7 @@
   grid-area: track;
   display: flex;
   height: 6px;
-  background: #070a0e;
+  background: var(--bg-sunken);
   border: 1px solid var(--border);
   border-radius: 999px;
   overflow: hidden;

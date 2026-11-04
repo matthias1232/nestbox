@@ -43,6 +43,31 @@
   --info: #7cc4ff;
   --info-dim: #7cc4ff18;
 
+  /* Live event kinds: one colour per kind, defined once for the map and legends. */
+  --kind-dns: #7cc4ff;
+  --kind-https: #c5fa50;
+  --kind-mcp: #b18cff;
+  --kind-render: #ffb020;
+  --kind-model: #2dd4bf;
+  --kind-unknown: #a6b19b;
+
+  /* Content-check outcomes: blocked, rewritten, pseudonymised, recorded, failed. */
+  --dlp-blocked: #ee887c;
+  --dlp-replaced: #ffb020;
+  --dlp-pseudo: #b18cff;
+  --dlp-recorded: #7cc4ff;
+  --dlp-failed: #c4574a;
+  --dlp-exempt: #6f7a66;
+  --dlp-clean: #c5fa50;
+
+  /* Series colours for charts; a chart reads these, never a local hex. */
+  --chart-1: #7cc4ff;
+  --chart-2: #c5fa50;
+  --chart-3: #ffb020;
+  --chart-4: #b18cff;
+  --chart-5: #2dd4bf;
+  --chart-6: #ee887c;
+
   /* Typography ------------------------------------------------------- */
   --fs-xs: 11px;
   --fs-sm: 12px;

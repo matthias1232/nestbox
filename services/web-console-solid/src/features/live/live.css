@@ -4,14 +4,7 @@
  * coloured things in the view; everything else uses the console's tokens.
  */
 
-.live-page {
-  --kind-dns: #4da3ff;
-  --kind-https: #3ddc84;
-  --kind-mcp: #b18cff;
-  --kind-render: #ffb020;
-  --kind-model: #2dd4bf;
-  --kind-unknown: #8b9bb0;
-}
+/* The kind colours are tokens (`--kind-*` in tokens.css). */
 
 .live-page .kind-dns { color: var(--kind-dns); }
 .live-page .kind-https { color: var(--kind-https); }
@@ -138,9 +131,9 @@
 .live-node:hover rect,
 .live-node:focus-visible rect { stroke: var(--accent); }
 
-.live-node.ok rect { stroke: #1c4030; }
-.live-node.warn rect { stroke: #43330f; }
-.live-node.bad rect { stroke: #4a1d24; }
+.live-node.ok rect { stroke: var(--accent-line); }
+.live-node.warn rect { stroke: var(--warn); }
+.live-node.bad rect { stroke: var(--bad); }
 .live-node.muted rect { stroke: var(--border-strong); }
 
 .live-node.selected rect {
@@ -209,11 +202,11 @@
   white-space: nowrap;
 }
 
-.live-page .kind-chip.kind-dns { background: #101c2b; border-color: #1e3a56; }
-.live-page .kind-chip.kind-https { background: #0e2419; border-color: #1c4030; }
-.live-page .kind-chip.kind-mcp { background: #1c1729; border-color: #372c52; }
-.live-page .kind-chip.kind-render { background: #251d0d; border-color: #43330f; }
-.live-page .kind-chip.kind-model { background: #0c2725; border-color: #174943; }
+.live-page .kind-chip.kind-dns { background: color-mix(in srgb, var(--kind-dns) 14%, transparent); border-color: color-mix(in srgb, var(--kind-dns) 45%, transparent); }
+.live-page .kind-chip.kind-https { background: color-mix(in srgb, var(--kind-https) 14%, transparent); border-color: color-mix(in srgb, var(--kind-https) 45%, transparent); }
+.live-page .kind-chip.kind-mcp { background: color-mix(in srgb, var(--kind-mcp) 14%, transparent); border-color: color-mix(in srgb, var(--kind-mcp) 45%, transparent); }
+.live-page .kind-chip.kind-render { background: color-mix(in srgb, var(--kind-render) 14%, transparent); border-color: color-mix(in srgb, var(--kind-render) 45%, transparent); }
+.live-page .kind-chip.kind-model { background: color-mix(in srgb, var(--kind-model) 14%, transparent); border-color: color-mix(in srgb, var(--kind-model) 45%, transparent); }
 
 .live-metrics {
   display: grid;
@@ -292,8 +285,8 @@
   color: var(--fg-muted);
 }
 
-.live-status.ok { color: var(--ok); border-color: #1c4030; }
-.live-status.warn { color: var(--warn); border-color: #43330f; }
-.live-status.bad { color: var(--bad); border-color: #4a1d24; }
+.live-status.ok { color: var(--ok); border-color: var(--accent-line); }
+.live-status.warn { color: var(--warn); border-color: var(--warn); }
+.live-status.bad { color: var(--bad); border-color: var(--bad); }
 
 .live-note { margin: var(--space-4) 0 0; max-width: 760px; }

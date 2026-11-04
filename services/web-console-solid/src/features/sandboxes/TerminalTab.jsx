@@ -22,6 +22,12 @@ import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
 
+/** One design token as a concrete colour, for a library that cannot read CSS. */
+function token(name, fallback) {
+  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return value || fallback;
+}
+
 /**
  * Put text on the clipboard, also when the console is served over plain HTTP.
  *
@@ -348,7 +354,13 @@ export default function TerminalTab(props) {
         cursorBlink: true,
         fontFamily: 'ui-monospace, Menlo, monospace',
         fontSize: 13,
-        theme: { background: '#000000' },
+        // xterm needs concrete colours, not CSS variables. Read the tokens once
+        // so the terminal is the same near-black as the rest of the console.
+        theme: {
+          background: token('--bg-sunken', 'black'),
+          foreground: token('--fg', 'white'),
+          cursor: token('--accent', 'white'),
+        },
       });
       fit = new FitAddon();
       term.loadAddon(fit);

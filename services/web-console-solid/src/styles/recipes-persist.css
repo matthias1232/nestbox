@@ -213,7 +213,7 @@
 .rp-matrix-table .rp-sticky {
   position: sticky;
   left: 0;
-  background: var(--surface, #14181f);
+  background: var(--bg-raised);
   z-index: 1;
   min-width: 12rem;
 }

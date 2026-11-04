@@ -94,7 +94,7 @@ export default function UsageView(props) {
                   <td>
                     <div style="display:flex;align-items:center;gap:.4rem">
                       <div style="width:70px;height:6px;background:var(--border);border-radius:3px;overflow:hidden">
-                        <div style={`width:${Math.round(row.cache_hit_rate * 100)}%;height:100%;background:var(--chart-2, #4ade80)`} />
+                        <div style={`width:${Math.round(row.cache_hit_rate * 100)}%;height:100%;background:var(--chart-2)`} />
                       </div>
                       <span class="small">{percent(row.cache_hit_rate)}</span>
                     </div>
@@ -113,7 +113,7 @@ export default function UsageView(props) {
                       </Show>
                     </Show>
                   </td>
-                  <td style="width:90px"><div style={`height:6px;border-radius:3px;background:var(--chart-1, #60a5fa);width:${Math.max(2, Math.round(((row.prompt_tokens + row.completion_tokens) / peak()) * 100))}%`} /></td>
+                  <td style="width:90px"><div style={`height:6px;border-radius:3px;background:var(--chart-1);width:${Math.max(2, Math.round(((row.prompt_tokens + row.completion_tokens) / peak()) * 100))}%`} /></td>
                 </tr>
               )}
             </For>

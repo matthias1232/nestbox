@@ -1,16 +1,10 @@
 /* The content-check colour language, and the table and chat surfaces that use it.
    One definition, so "orange means rewritten" is true on every screen. */
 :root {
-  --dlp-blocked: #dc2626;
-  --dlp-replaced: #ea580c;
-  --dlp-pseudo: #7c3aed;
-  --dlp-recorded: #2563eb;
-  --dlp-failed: #7f1d1d;
-  --dlp-exempt: #6b7280;
-  --dlp-clean: #16a34a;
-  --chat-user: color-mix(in srgb, #16a34a 16%, transparent);
+  /* The outcome colours live in tokens.css; the chat surfaces derive from them. */
+  --chat-user: color-mix(in srgb, var(--ok) 16%, transparent);
   --chat-model: color-mix(in srgb, currentColor 6%, transparent);
-  --chat-tool: color-mix(in srgb, #d97706 14%, transparent);
+  --chat-tool: color-mix(in srgb, var(--warn) 14%, transparent);
 }
 
 /* Badges -------------------------------------------------------------- */
@@ -22,7 +16,7 @@
   padding: 0.05rem 0.5rem;
   border-radius: 999px;
   font-size: 0.75em;
-  color: #fff;
+  color: var(--fg);
   white-space: nowrap;
 }
 .dlp-badge[data-state='blocked'] {
@@ -194,7 +188,7 @@
   flex-direction: column;
   gap: 2px;
   padding: var(--space-2, 8px);
-  background: var(--bg-raised, var(--card, #141922));
+  background: var(--bg-raised);
   border: 1px solid var(--border-strong, var(--border, currentColor));
   border-radius: var(--radius-sm, 5px);
   box-shadow: 0 12px 28px rgb(0 0 0 / 35%);

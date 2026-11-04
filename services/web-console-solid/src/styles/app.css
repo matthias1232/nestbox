@@ -179,7 +179,7 @@ button.primary { background: var(--accent); color: var(--accent-fg); border-colo
 button.secondary { background: transparent; }
 button.ghost { background: transparent; border-color: transparent; color: var(--fg-muted); }
 button.tiny { padding: 2px 8px; font-size: 12px; }
-button.danger { color: var(--bad); border-color: #4a1d24; }
+button.danger { color: var(--bad); border-color: var(--bad); }
 button.link { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; cursor: pointer; }
 
 input, select, textarea {
@@ -260,7 +260,7 @@ tr.row-deny { background: var(--bad-dim); }
                       letter-spacing: 0.07em; color: var(--fg-faint); }
 .capacity-grid b { display: block; font-size: 17px; margin: 2px 0; font-weight: 600; }
 .capacity-grid small { display: block; color: var(--fg-muted); font-size: 11px; }
-.capacity-bar { height: 6px; background: #070a0e; border: 1px solid var(--border);
+.capacity-bar { height: 6px; background: var(--bg-sunken); border: 1px solid var(--border);
                 border-radius: 999px; overflow: hidden; margin: 6px 0 4px; }
 .capacity-bar > div { height: 100%; background: var(--accent); border-radius: 999px; }
 .capacity-gpus { display: flex; gap: 6px; flex-wrap: wrap; margin-top: var(--space-3); }
@@ -278,7 +278,7 @@ tr.row-deny { background: var(--bad-dim); }
 .resbar-label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em;
                 white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .resbar-tracks { display: grid; gap: 2px; }
-.resbar .track { height: 5px; background: #070a0e; border: 1px solid var(--border);
+.resbar .track { height: 5px; background: var(--bg-sunken); border: 1px solid var(--border);
                  border-radius: 999px; overflow: hidden; position: relative; }
 .resbar .track .fill { position: absolute; left: 0; top: 0; bottom: 0;
                        background: currentColor; border-radius: 999px; }
@@ -390,13 +390,13 @@ ul.plain { list-style: none; padding: 0; margin: 0; display: flex; flex-directio
                            text-transform: uppercase; letter-spacing: 0.06em; }
 .topology .node rect { fill: var(--bg-raised); stroke: var(--border-strong); stroke-width: 1; }
 .topology .node:hover rect { stroke: var(--accent); cursor: pointer; }
-.topology .node.ok rect { stroke: #1c4030; }
-.topology .node.warn rect { stroke: #43330f; }
-.topology .node.bad rect { stroke: #4a1d24; }
+.topology .node.ok rect { stroke: var(--accent-line); }
+.topology .node.warn rect { stroke: var(--warn); }
+.topology .node.bad rect { stroke: var(--bad); }
 .topology .node-name { font-size: 12px; font-weight: 600; }
 .topology .node-meta { font-size: 10px; fill: var(--fg-muted); }
 .topology .edge { fill: none; stroke: var(--border-strong); stroke-width: 1.5; }
-.topology .edge.hosts { stroke: #2b3a4d; }
+.topology .edge.hosts { stroke: var(--border-strong); }
 .topology .edge.egress { stroke: var(--accent); stroke-dasharray: 4 3; opacity: 0.6; }
 /* A blocked destination is the one thing on this graph an operator must act on,
    so it is the one line that is not faint. */
@@ -514,14 +514,14 @@ svg.spark {
   color: var(--fg-muted, inherit);
   cursor: pointer;
 }
-.help-dot:hover, .reset-dot:hover { border-color: var(--accent, #d97706); color: var(--accent, #d97706); }
+.help-dot:hover, .reset-dot:hover { border-color: var(--accent); color: var(--accent); }
 .reset-dot { border-radius: 4px; }
 .runtime-control { display: grid; gap: 4px; }
 .runtime-control input[type="range"] { width: 100%; }
 .field-help {
   margin-top: 6px;
   padding: var(--space-2, 8px) var(--space-3, 12px);
-  border-left: 2px solid var(--accent, #d97706);
+  border-left: 2px solid var(--accent);
   background: var(--bg-sunken, rgba(0, 0, 0, 0.18));
   border-radius: 4px;
   font-size: 12px;
