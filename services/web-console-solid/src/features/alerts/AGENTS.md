@@ -30,3 +30,10 @@ the traffic screen and look.
    the denial is still recorded and still on the Alerts screen.
 5. Muting is a display preference in `localStorage`; it is not an authorization.
    The server still decides every request.
+
+## Keeping the stack out of the way
+
+- One card per sandbox and destination, with a counter (a retrying sandbox is one card, not ten).
+- Dismissing or allowing a destination keeps it quiet for 10 / 20 minutes; "Close all" does that for every card.
+- "Hide" folds the stack into a chip; "Mute…" stops pop-ups for 1 h, 8 h or until switched on (expiry stored as `nestbox.alerts.mutedUntil`).
+- The Alerts screen keeps recording every denial regardless.

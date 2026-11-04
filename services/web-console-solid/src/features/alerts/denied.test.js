@@ -4,6 +4,7 @@ import {
   MAX_ALERTS,
   addAlert,
   deniedToAlert,
+  isSnoozed,
   destinationLabel,
   removeAlert,
 } from './denied.js';
@@ -78,4 +79,19 @@ test('the stack is capped at three', () => {
 test('dismiss removes one card and leaves the rest', () => {
   const stack = [{ id: 'a' }, { id: 'b' }];
   assert.deepEqual(removeAlert(stack, 'a').map((entry) => entry.id), ['b']);
+});
+
+test('the same destination twice is one card with a counter', () => {
+  const first = deniedToAlert({ id: 'a', decision: 'deny', sandbox_id: SANDBOX, destination: 'x.io', port: 443 });
+  const second = deniedToAlert({ id: 'b', decision: 'deny', sandbox_id: SANDBOX, destination: 'x.io', port: 443 });
+  const stack = addAlert(addAlert([], first), second);
+  assert.equal(stack.length, 1);
+  assert.equal(stack[0].count, 2);
+  assert.equal(destinationLabel(stack[0]), 'x.io:443 ×2');
+});
+
+test('a snoozed destination is quiet until its time is up', () => {
+  assert.equal(isSnoozed({ k: 2000 }, 'k', 1000), true);
+  assert.equal(isSnoozed({ k: 2000 }, 'k', 3000), false);
+  assert.equal(isSnoozed({}, 'k', 1000), false);
 });

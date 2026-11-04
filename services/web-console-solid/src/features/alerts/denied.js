@@ -23,7 +23,10 @@ export function deniedToAlert(event) {
   const host = isDns ? event.hostname : event.destination || event.host;
   if (!host) return null;
 
+  const port = isDns ? null : (event.port ?? null);
   return {
+    key: alertKey(event.sandbox_id, host, port),
+    count: 1,
     id: event.id || `${event.sandbox_id}:${host}:${event.port ?? ''}:${event.ts ?? ''}`,
     sandboxId: event.sandbox_id,
     host,
@@ -34,11 +37,31 @@ export function deniedToAlert(event) {
   };
 }
 
-/** Add an alert to the front, drop a duplicate, and keep the stack bounded. */
+/** One destination of one sandbox, whatever the number of attempts. */
+export function alertKey(sandboxId, host, port) {
+  return `${sandboxId}|${host}|${port ?? ''}`;
+}
+
+/**
+ * Add an alert to the front and keep the stack bounded.
+ *
+ * A sandbox retries a refused request, so the same destination arrives again
+ * and again. It stays one card with a counter; a second card per attempt is how
+ * the stack ends up covering the work area.
+ */
 export function addAlert(alerts, alert, max = MAX_ALERTS) {
   if (!alert) return alerts;
-  const without = (alerts || []).filter((entry) => entry.id !== alert.id);
-  return [alert, ...without].slice(0, max);
+  const key = alert.key || alert.id;
+  const same = (alerts || []).find((entry) => (entry.key || entry.id) === key);
+  const without = (alerts || []).filter((entry) => (entry.key || entry.id) !== key);
+  const merged = same ? { ...alert, count: (same.count || 1) + (alert.count || 1) } : alert;
+  return [merged, ...without].slice(0, max);
+}
+
+/** Whether a destination is still in its quiet period. */
+export function isSnoozed(snoozed, key, now = Date.now()) {
+  const until = snoozed?.[key];
+  return typeof until === 'number' && until > now;
 }
 
 /** Remove one card. */
@@ -49,6 +72,8 @@ export function removeAlert(alerts, id) {
 /** How a destination reads in one line: `host:port`, or `host (dns)`. */
 export function destinationLabel(alert) {
   if (!alert) return '';
-  if (alert.kind === 'dns') return `${alert.host} (dns)`;
-  return alert.port ? `${alert.host}:${alert.port}` : alert.host;
+  const base = alert.kind === 'dns'
+    ? `${alert.host} (dns)`
+    : alert.port ? `${alert.host}:${alert.port}` : alert.host;
+  return alert.count > 1 ? `${base} ×${alert.count}` : base;
 }

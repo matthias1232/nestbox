@@ -66,3 +66,10 @@
 @media (max-width: 760px) {
   .alert-stack { left: var(--s-3); right: var(--s-3); bottom: var(--s-3); width: auto; }
 }
+
+.alert-head-actions { display: flex; gap: var(--s-1); align-items: center; }
+.alert-chip {
+  position: fixed; right: var(--s-4); bottom: var(--s-4); z-index: 25;
+  background: var(--bg-raised); border: 1px solid var(--bad); color: var(--fg);
+  border-radius: 999px; padding: var(--s-1) var(--s-3); font-size: var(--fs-sm); cursor: pointer;
+}

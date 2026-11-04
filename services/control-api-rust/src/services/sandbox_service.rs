@@ -2570,7 +2570,10 @@ pub async fn write_agent_files(
     let modes = crate::services::agent_auth_service::modes_for(ctx, environment_id, sandbox_id).await?;
     crate::domain::agent_auth::strip_for_modes(&mut environment, &modes);
     let egress_env: BTreeMap<String, String> = if egress_mode.uses_proxy() {
-        egress_environment(&egress_proxy_url()).into_iter().collect()
+        // By this sandbox's own runtime, not the deploy-wide default: a container
+        // in `transparent` mode has no `host.openshell.internal`, and a proxy it
+        // cannot resolve fails every request in DNS before any policy speaks.
+        egress_environment(&egress_proxy_url_for(egress_mode.as_str())).into_iter().collect()
     } else {
         BTreeMap::new()
     };
