@@ -14,7 +14,7 @@
 // The page itself is markup. State and calls live in `useNodes.js`; the tunnel
 // and lock state is small enough to stay here, next to the two columns it feeds.
 
-import { For, Show, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
 import Empty from '../../components/Empty.jsx';
 import * as nodesConnect from '../../api/nodesConnect.js';
 import { stateStream } from '../../api/telemetry.js';
@@ -43,6 +43,13 @@ export default function NodesPage(props) {
   const [lockSaving, setLockSaving] = createSignal(null);
   const [lockError, setLockError] = createSignal(null);
   const [lockAsk, setLockAsk] = createSignal(null);
+
+  // A deep link names one node; open its drawer once the list has it.
+  createEffect(() => {
+    const id = props.focusId;
+    if (!id) return;
+    if (state.items().some((node) => node.id === id)) setOpenId(id);
+  });
 
   // One tunnel request at a time: a slow answer must not stack up behind the
   // ten-second poll.

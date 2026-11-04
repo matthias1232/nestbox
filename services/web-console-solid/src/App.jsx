@@ -55,7 +55,7 @@ import { applyDensity, readDensity, toggleDensity } from './features/shell/densi
 import { findDoc } from './features/docs/docsSearch.js';
 import { docForScreen } from './features/docs/routeDoc.js';
 import { GROUPS, menuFor } from './navigation.js';
-import { boxPath, docsPath, modelPath, navigate, nodePath, parsePath } from './routing.js';
+import { boxPath, decodeSegment, docsPath, modelPath, navigate, nodePath, parsePath } from './routing.js';
 import { adoptOpenerCsrf } from './api/client.js';
 
 // Some views have an address of their own: the Admin Center
@@ -284,9 +284,13 @@ export default function App() {
                           screen highlights nothing yet; it is the list the
                           record lives in, and the id survives the reload. */}
                       <Show when={place().kind === 'node'}>
-                        <NodesPage onOpenSandbox={openAdmin} role={session.identity()?.role} />
+                        <NodesPage
+                          focusId={place().kind === 'node' ? place().id : null}
+                          onOpenSandbox={openAdmin}
+                          role={session.identity()?.role}
+                        />
                       </Show>
-                      <Show when={place().kind === 'model'}><ModelsPage /></Show>
+                      <Show when={place().kind === 'model'}><ModelsPage focusKey={place().kind === 'model' ? decodeSegment(place().id) : null} /></Show>
                       <Show when={place().kind === 'cluster'}><ClusterPage /></Show>
                       <Show when={place().kind === 'dc' || place().kind === 'site'}>
                         <TenantsPage role={session.identity()?.role} />
@@ -310,11 +314,15 @@ export default function App() {
                         <Show when={route() === 'cluster'}><ClusterPage /></Show>
                         <Show when={route() === 'system'}><SystemPage role={session.identity()?.role} /></Show>
                         <Show when={route() === 'nodes'}>
-                          <NodesPage onOpenSandbox={openAdmin} role={session.identity()?.role} />
+                          <NodesPage
+                          focusId={place().kind === 'node' ? place().id : null}
+                          onOpenSandbox={openAdmin}
+                          role={session.identity()?.role}
+                        />
                         </Show>
                         <Show when={route() === 'providers'}><ProvidersPage /></Show>
                         <Show when={route() === 'proxies'}><ProxiesPage role={session.identity()?.role} /></Show>
-                        <Show when={route() === 'models'}><ModelsPage /></Show>
+                        <Show when={route() === 'models'}><ModelsPage focusKey={place().kind === 'model' ? decodeSegment(place().id) : null} /></Show>
                         <Show when={route() === 'skills'}><SkillsPage /></Show>
                         <Show when={route() === 'cudax'}><CudaXPage /></Show>
                         <Show when={route() === 'builder'}><BuilderPage /></Show>

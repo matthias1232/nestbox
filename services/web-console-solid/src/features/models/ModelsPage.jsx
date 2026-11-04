@@ -6,7 +6,7 @@
 // server; the install list shows which of the two the node is doing, because a
 // reservation that never becomes an answer is the failure worth seeing.
 
-import { For, Show, createMemo, createSignal, onMount } from 'solid-js';
+import { For, Show, createEffect, createMemo, createSignal, onMount } from 'solid-js';
 import CapacityOverview from '../../components/CapacityOverview.jsx';
 import * as nodeApi from '../../api/nodes.js';
 import ModelFitCell from '../../components/ModelFitCell.jsx';
@@ -26,7 +26,7 @@ const FITS = new Set([
   'update_available',
 ]);
 
-export default function ModelsPage() {
+export default function ModelsPage(props) {
   const [items, setItems] = createSignal([]);
   const [hardware, setHardware] = createSignal(null);
   // The node the catalogue is classified against. `local` until the list of
@@ -41,6 +41,24 @@ export default function ModelsPage() {
   const [notice, setNotice] = createSignal(null);
   const [busy, setBusy] = createSignal(false);
   const [bulkOpen, setBulkOpen] = createSignal(false);
+  // A deep link names one model. Filtering to it is the honest way to show it
+  // in a catalogue that has no separate detail route yet; the search field says
+  // why only one row is visible, and clearing it restores the list.
+  let appliedFocus = null;
+  createEffect(() => {
+    const key = props.focusKey;
+    if (key && items().length > 0 && appliedFocus !== key) {
+      appliedFocus = key;
+      setSearch(key);
+      return;
+    }
+    // Leaving the deep link by the menu clears the filter it set, but never a
+    // search the person typed themselves.
+    if (!key && appliedFocus) {
+      appliedFocus = null;
+      setSearch('');
+    }
+  });
 
   const [search, setSearch] = createSignal('');
   const [scope, setScope] = createSignal('all');
@@ -483,7 +501,10 @@ export default function ModelsPage() {
           <tbody>
             <For each={visible()}>
               {(model) => (
-                <tr class={FITS.has(model.fit?.fit) ? 'fit-yes' : ''}>
+                <tr
+                  class={FITS.has(model.fit?.fit) ? 'fit-yes' : ''}
+                  classList={{ focused: Boolean(props.focusKey) && model.key === props.focusKey }}
+                >
                   <td>
                     <strong>{model.name}</strong>
                     <Show when={model.is_remote}>

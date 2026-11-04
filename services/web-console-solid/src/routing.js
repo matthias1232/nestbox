@@ -25,6 +25,16 @@ export const clusterPath = (id) => `/clusters/${id}`;
 export const dcPath = (id) => `/dc/${id}`;
 /** The address of one site. */
 export const sitePath = (id) => `/site/${id}`;
+/** Decode one path segment; a malformed escape is returned as it came. */
+export function decodeSegment(value) {
+  if (!value) return null;
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 /** The address of a documentation page, or of the index when no slug is given. */
 export const docsPath = (slug) => (slug ? `/docs/${slug}` : '/docs');
 

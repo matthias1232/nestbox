@@ -7,6 +7,7 @@ import {
   docsPath,
   modelPath,
   nodePath,
+  decodeSegment,
 } from './routing.js';
 
 const ID = '11111111-2222-3333-4444-555555555555';
@@ -54,6 +55,12 @@ test('a node and a model keep their id, including a slash in a model key', () =>
   const encoded = parsePath(modelPath('openai/gpt-4'));
   assert.equal(encoded.kind, 'model');
   assert.equal(encoded.id, encodeURIComponent('openai/gpt-4'));
+});
+
+test('a model key decodes back to one segment, and a bad escape survives', () => {
+  assert.equal(decodeSegment(encodeURIComponent('deepseek-ai/DeepSeek-V3')), 'deepseek-ai/DeepSeek-V3');
+  assert.equal(decodeSegment('%zz'), '%zz');
+  assert.equal(decodeSegment(null), null);
 });
 
 test('anything else is a menu view', () => {
