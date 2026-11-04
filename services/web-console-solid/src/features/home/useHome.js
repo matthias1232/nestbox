@@ -58,7 +58,10 @@ export function useHome(role) {
     const items = boxPage.items || [];
     const nodeItems = nodePage.items || [];
     const componentItems = componentPage.items || [];
-    const windows = (summaryList || []).reduce(
+    // The endpoint answers a bare array; a proxy or an older server may answer
+    // the collection envelope. Accept both rather than crash on the difference.
+    const summaryRows = Array.isArray(summaryList) ? summaryList : (summaryList?.items || []);
+    const windows = summaryRows.reduce(
       (sum, entry) => sum + (entry.windows || []).length,
       0,
     );

@@ -45,5 +45,15 @@ VRAM arithmetic.
 | File | What it shows |
 |---|---|
 | `ModelsPage.jsx` | the catalogue, the install table, the filters |
+| `BulkDeployWizard.jsx` | one model on several nodes, one node after another, with a per-node outcome |
+| `bulkDeploy.js` | selection, plan, retry and summary; pure and tested |
 | `ModelRuntimePanel.jsx` | one installed model's flags, logs and metrics |
 | `ModelGrantsSection.jsx` | environment and user model grants (admins only), below the page |
+
+## Bulk install
+
+The wizard is sequential on purpose: twenty concurrent installs compete for the
+same registry and disk, and a failure is hard to attribute. A retry runs only
+the rows that failed. The catalogue was classified against one node, so a fit
+for any other node is shown as `unknown`; the server still refuses what does not
+fit, and its refusal is shown on that node's row.

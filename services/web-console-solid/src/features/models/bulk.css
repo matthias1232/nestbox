@@ -1,0 +1,67 @@
+/* The multi-node install wizard. */
+
+.bulk-backdrop {
+  position: fixed; inset: 0; z-index: 30;
+  background: rgb(0 0 0 / 55%);
+  display: flex; align-items: flex-start; justify-content: center;
+  padding: 8vh var(--s-3) var(--s-3);
+}
+.bulk-dialog {
+  width: min(640px, 96vw);
+  max-height: 84vh;
+  display: flex; flex-direction: column;
+  background: var(--bg-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-3);
+  box-shadow: var(--shadow-2);
+  overflow: hidden;
+}
+.bulk-head {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: var(--s-3);
+  padding: var(--s-4);
+  border-bottom: 1px solid var(--border);
+}
+.bulk-head h2 { margin: 0 0 2px; font-size: var(--fs-lg); }
+.bulk-head p { margin: 0; }
+
+.bulk-search {
+  margin: var(--s-3) var(--s-4) 0;
+  background: var(--bg-inset);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  color: var(--fg);
+  font: inherit;
+  padding: var(--s-2) var(--s-3);
+}
+.bulk-search:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.bulk-list {
+  list-style: none; margin: 0; padding: var(--s-2) var(--s-4);
+  overflow-y: auto; flex: 1; min-height: 0;
+  display: flex; flex-direction: column; gap: 2px;
+}
+.bulk-row {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--s-3);
+  padding: var(--s-2) var(--s-3);
+  border: 1px solid transparent;
+  border-radius: var(--r-2);
+  cursor: pointer;
+}
+.bulk-row:hover { background: var(--bg-hover); }
+.bulk-row.active { border-color: var(--accent-line); background: var(--accent-soft); }
+.bulk-row[data-status="ok"] { border-left: 2px solid var(--ok); }
+.bulk-row[data-status="failed"] { border-left: 2px solid var(--bad); background: var(--bad-dim); }
+.bulk-row[data-status="running"] { border-left: 2px solid var(--accent); }
+.bulk-row[data-status="pending"] { border-left: 2px solid var(--border-strong); }
+
+.bulk-check { display: flex; align-items: center; gap: var(--s-2); cursor: pointer; }
+.bulk-tag {
+  font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: 0.06em;
+  color: var(--fg-muted); white-space: nowrap;
+}
+.bulk-foot {
+  display: flex; align-items: center; gap: var(--s-2);
+  padding: var(--s-3) var(--s-4);
+  border-top: 1px solid var(--border);
+}
+.bulk-foot .muted { margin-right: auto; }

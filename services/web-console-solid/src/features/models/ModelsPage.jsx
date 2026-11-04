@@ -14,6 +14,7 @@ import StatusBadge from '../../components/StatusBadge.jsx';
 import { gib } from '../../components/ResourceBars.jsx';
 import * as models from '../../api/models.js';
 import ModelGrantsSection from './ModelGrantsSection.jsx';
+import BulkDeployWizard from './BulkDeployWizard.jsx';
 import ModelRuntimePanel from './ModelRuntimePanel.jsx';
 
 // The verdicts that mean "this machine can run it". Same list the server's
@@ -39,6 +40,7 @@ export default function ModelsPage() {
   const [error, setError] = createSignal(null);
   const [notice, setNotice] = createSignal(null);
   const [busy, setBusy] = createSignal(false);
+  const [bulkOpen, setBulkOpen] = createSignal(false);
 
   const [search, setSearch] = createSignal('');
   const [scope, setScope] = createSignal('all');
@@ -275,6 +277,9 @@ export default function ModelsPage() {
           </select>
           <button onClick={syncCatalog} disabled={syncing()}>
             {syncing() ? 'Syncing…' : 'Sync catalog'}
+          </button>
+          <button class="secondary" onClick={() => setBulkOpen(true)} disabled={nodes().length === 0}>
+            Deploy to several nodes…
           </button>
           <button class="primary" onClick={() => load(true)} disabled={busy()}>
             {busy() ? 'Probing…' : 'Probe hardware again'}
@@ -545,6 +550,15 @@ export default function ModelsPage() {
       </p>
 
       <ModelGrantsSection />
+
+      <BulkDeployWizard
+        open={bulkOpen()}
+        items={items()}
+        nodes={nodes()}
+        classifiedFor={nodeName()}
+        onClose={() => setBulkOpen(false)}
+        onDone={() => load(false)}
+      />
     </section>
   );
 }
