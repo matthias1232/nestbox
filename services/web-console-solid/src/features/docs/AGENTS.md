@@ -12,6 +12,7 @@ to it.
 |---|---|
 | `content.js` | The guides as data: slug, title, category, summary, blocks |
 | `docsSearch.js` | Filter over the guides, with the excerpt a result shows |
+| `routeDoc.js` | Which guide explains which screen, for the topbar's "?" |
 | `DocsPage.jsx` | Index, search, and one guide |
 | `docs.css` | The two modes of the page |
 

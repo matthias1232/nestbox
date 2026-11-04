@@ -10,6 +10,7 @@ const SHORTCUTS = [
   { keys: ['↑', '↓'], what: 'Move through the palette results' },
   { keys: ['Enter'], what: 'Open the selected result' },
   { keys: ['Esc'], what: 'Close the palette, a drawer, or a dialog' },
+  { keys: ['?'], what: 'Open the guide for the screen you are on' },
 ];
 
 export default function ShortcutsPage() {

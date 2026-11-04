@@ -52,6 +52,7 @@ import CommandPalette from './features/shell/CommandPalette.jsx';
 import AlertStack from './features/alerts/AlertStack.jsx';
 import { applyDensity, readDensity, toggleDensity } from './features/shell/density.js';
 import { findDoc } from './features/docs/docsSearch.js';
+import { docForScreen } from './features/docs/routeDoc.js';
 import { GROUPS, menuFor } from './navigation.js';
 import { docsPath, modelPath, navigate, nodePath, parsePath } from './routing.js';
 import { adoptOpenerCsrf } from './api/client.js';
@@ -116,6 +117,17 @@ export default function App() {
     setPlace(parsePath(path));
   }
 
+  /** The guide for the screen I am on; the index when there is no better answer. */
+  function openHelp() {
+    openDocs(docForScreen({ route: route(), kind: place().kind }) || undefined);
+  }
+
+  function typingInAField(target) {
+    if (!target) return false;
+    const tag = String(target.tagName || '').toLowerCase();
+    return tag === 'input' || tag === 'textarea' || tag === 'select' || target.isContentEditable;
+  }
+
   function isActive(item) {
     if (item.id === 'my') return place().kind === 'my';
     if (item.id === 'docs') return place().kind === 'docs';
@@ -171,6 +183,12 @@ export default function App() {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault();
       setPaletteOpen((open) => !open);
+      return;
+    }
+    // "?" is a help key, not a literal in a search field.
+    if (event.key === '?' && !typingInAField(event.target)) {
+      event.preventDefault();
+      openHelp();
     }
   }
   window.addEventListener('keydown', onGlobalKey);
@@ -238,6 +256,7 @@ export default function App() {
                 onOpenPalette={() => setPaletteOpen(true)}
                 onToggleDensity={() => setDensityChoice(toggleDensity(density()))}
                 onToggleSidebar={() => setSidebarOpen((open) => !open)}
+                onOpenHelp={openHelp}
               />
             }
           >

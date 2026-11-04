@@ -23,6 +23,12 @@ export default function Topbar(props) {
 
       <div class="topbar-actions">
         <button
+          class="topbar-density"
+          aria-label="Open the guide for this screen"
+          title="Open the guide for this screen"
+          onClick={props.onOpenHelp}
+        >?</button>
+        <button
           class="topbar-search"
           onClick={props.onOpenPalette}
           aria-label="Open the command palette"

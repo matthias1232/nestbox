@@ -12,7 +12,7 @@ redraw the frame.
 |---|---|
 | `Shell.jsx` | The grid around the sidebar and the page area |
 | `Sidebar.jsx` | Brand, scope switcher, grouped menu, signed-in user |
-| `Topbar.jsx` | Breadcrumb, command palette trigger, density toggle |
+| `Topbar.jsx` | Breadcrumb, help for the current screen, palette trigger, density toggle, mobile menu |
 | `Breadcrumb.jsx` | The path from the platform to the current screen |
 | `PageHeader.jsx` | A page's title, subtitle, and primary actions |
 | `CommandPalette.jsx` | Jump to a screen, a guide, or a record with `Ctrl/Cmd+K`; kind and state filters combine |
