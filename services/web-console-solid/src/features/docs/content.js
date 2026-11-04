@@ -45,7 +45,7 @@ export const DOCS = [
         'Watch its traffic for a minute; a blocked request is a policy gap, not a bug.',
         'Allow one destination from the finding, with a time limit, and watch it expire.',
       ] },
-      { type: 'callout', tone: 'info', text: 'Ctrl/Cmd+K opens the command palette from anywhere. It jumps to a screen or a guide.' },
+      { type: 'callout', tone: 'info', text: 'Ctrl/Cmd+K opens the command palette from anywhere. It jumps to a screen or a guide, and searches sandboxes, nodes, models and policies by name. The kinds and the state filter combine.' },
     ],
   },
   {

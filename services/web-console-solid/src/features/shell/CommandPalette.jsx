@@ -1,80 +1,100 @@
-// Jump to any screen, guide, or sandbox with Ctrl/Cmd+K.
+// Jump to any screen, guide, or record with Ctrl/Cmd+K.
 //
-// The palette is a filtered list, not a search engine. Screens and guides come
-// from the menu and the shipped documentation, so a hit is always something the
-// console can open without a request. Sandboxes come from the same paged
-// endpoint the list uses, read once when the palette opens, so typing never
-// turns into a request per letter.
+// Three filters, and they combine: what kind of thing (screen, guide, sandbox,
+// node, model, policy), which state it is in, and the words typed. Screens and
+// guides come from the bundle, so they answer before the first request. Records
+// come from `GET /search`, which reads only the lists the caller may see.
 //
-// Type and status are two independent filters: narrowing to "sandboxes" and
-// "running" is the common way to find the box a person means.
+// The palette promises a jump list, not full-text search: a hit is always
+// something the console can open.
 
 import { For, Show, createMemo, createSignal, createEffect, on, onCleanup, onMount } from 'solid-js';
 import { DOCS } from '../docs/content.js';
-import { usePaletteSearch, filterSandboxes } from './usePaletteSearch.js';
+import { useRecordSearch } from './useRecordSearch.js';
+import { entriesFor, routeEntry } from './paletteEntries.js';
 
 const TYPES = [
   { id: 'all', label: 'Everything' },
   { id: 'screens', label: 'Screens & guides' },
-  { id: 'sandboxes', label: 'Sandboxes' },
+  { id: 'sandbox', label: 'Sandboxes' },
+  { id: 'node', label: 'Nodes' },
+  { id: 'model', label: 'Models' },
+  { id: 'policy', label: 'Policies' },
 ];
 
-const STATUSES = [
-  { id: '', label: 'Any state' },
-  { id: 'running', label: 'Running' },
-  { id: 'stopped', label: 'Stopped' },
-];
+// A state belongs to a kind. Showing "online" while searching sandboxes would
+// offer a filter that can only return nothing.
+const STATUSES = {
+  all: [{ id: '', label: 'Any state' }, { id: 'running', label: 'Running' }, { id: 'installed', label: 'Installed' }],
+  screens: [],
+  sandbox: [
+    { id: '', label: 'Any state' },
+    { id: 'running', label: 'Running' },
+    { id: 'stopped', label: 'Stopped' },
+    { id: 'failed', label: 'Failed' },
+  ],
+  node: [
+    { id: '', label: 'Any state' },
+    { id: 'online', label: 'Online' },
+    { id: 'degraded', label: 'Degraded' },
+    { id: 'offline', label: 'Offline' },
+  ],
+  model: [
+    { id: '', label: 'Any state' },
+    { id: 'installed', label: 'Installed' },
+    { id: 'installing', label: 'Installing' },
+    { id: 'failed', label: 'Failed' },
+  ],
+  policy: [{ id: '', label: 'Any state' }],
+};
 
 export default function CommandPalette(props) {
-  const search = usePaletteSearch();
   const [query, setQuery] = createSignal('');
   const [cursor, setCursor] = createSignal(0);
   const [type, setType] = createSignal('all');
   const [status, setStatus] = createSignal('');
+  const records = useRecordSearch(query, type, status);
 
-  createEffect(on(() => props.open, (open) => {
-    if (open) {
-      setQuery('');
-      setCursor(0);
-      search.load();
-    }
+  const handlers = () => ({
+    openRoute: props.onPick,
+    openDocs: props.onOpenDocs,
+    openSandbox: props.onOpenSandbox,
+    openNode: props.onOpenNode,
+    openModel: props.onOpenModel,
+  });
+
+  const screenRoutes = createMemo(() => (props.routes || []).map(routeEntry));
+  const docs = createMemo(() => DOCS.map((doc) => ({
+    kind: 'docs',
+    id: doc.slug,
+    label: doc.title,
+    hint: 'Documentation',
+    run: (target) => target.openDocs(doc.slug),
+  })));
+  const statuses = createMemo(() => STATUSES[type()] || []);
+
+  const entries = createMemo(() => entriesFor({
+    routes: screenRoutes(),
+    docs: docs(),
+    hits: records.items(),
+    query: query(),
+    type: type(),
   }));
 
-  const screenEntries = createMemo(() => {
-    const routes = (props.routes || []).map((route) => ({
-      kind: 'route',
-      id: route.id,
-      label: route.label,
-      hint: route.group,
-      run: () => props.onPick(route.id),
-    }));
-    const docs = DOCS.map((doc) => ({
-      kind: 'docs',
-      id: doc.slug,
-      label: doc.title,
-      hint: 'Documentation',
-      run: () => props.onOpenDocs(doc.slug),
-    }));
-    return [...routes, ...docs];
-  });
+  // Reopening is a fresh search, not the previous one with a new word appended.
+  createEffect(on(() => props.open, (open) => {
+    if (!open) return;
+    setQuery('');
+    setCursor(0);
+    setType('all');
+    setStatus('');
+  }));
 
-  const sandboxEntries = createMemo(() => filterSandboxes(search.items(), query(), status())
-    .map((box) => ({
-      kind: 'sandbox',
-      id: box.id,
-      label: box.name,
-      hint: box.status || 'sandbox',
-      run: () => props.onOpenSandbox(box.id),
-    })));
-
-  const entries = createMemo(() => {
-    const needle = query().trim().toLowerCase();
-    const screens = type() === 'sandboxes'
-      ? []
-      : screenEntries().filter((entry) => !needle || `${entry.label} ${entry.hint}`.toLowerCase().includes(needle));
-    const boxes = type() === 'screens' ? [] : sandboxEntries();
-    return [...screens, ...boxes];
-  });
+  function chooseType(id) {
+    setType(id);
+    setStatus('');
+    setCursor(0);
+  }
 
   function move(delta) {
     const count = entries().length;
@@ -85,7 +105,7 @@ export default function CommandPalette(props) {
   function choose(entry) {
     if (!entry) return;
     props.onClose();
-    entry.run();
+    entry.run(handlers());
   }
 
   function onKey(event) {
@@ -121,8 +141,8 @@ export default function CommandPalette(props) {
           <input
             class="palette-input"
             autofocus
-            aria-label="Search screens, guides, and sandboxes"
-            placeholder="Jump to a screen, a guide, or a sandbox…"
+            aria-label="Search screens, guides, and records"
+            placeholder="Jump to a screen, a guide, or a record…"
             value={query()}
             onInput={(event) => {
               setQuery(event.currentTarget.value);
@@ -131,22 +151,22 @@ export default function CommandPalette(props) {
           />
 
           <div class="palette-filters">
-            <div class="palette-chips" role="group" aria-label="Filter by type">
+            <div class="palette-chips" role="group" aria-label="Filter by kind">
               <For each={TYPES}>
                 {(option) => (
                   <button
                     class="palette-chip"
                     aria-pressed={type() === option.id}
-                    onClick={() => { setType(option.id); setCursor(0); }}
+                    onClick={() => chooseType(option.id)}
                   >
                     {option.label}
                   </button>
                 )}
               </For>
             </div>
-            <Show when={type() !== 'screens'}>
+            <Show when={statuses().length > 1}>
               <div class="palette-chips" role="group" aria-label="Filter by state">
-                <For each={STATUSES}>
+                <For each={statuses()}>
                   {(option) => (
                     <button
                       class="palette-chip"
@@ -179,11 +199,15 @@ export default function CommandPalette(props) {
             </For>
             <Show when={entries().length === 0}>
               <li class="palette-empty muted small">
-                {search.loading() ? 'Reading sandboxes…' : `Nothing matches “${query()}”.`}
+                {records.loading()
+                  ? 'Searching…'
+                  : query().trim().length < 2 && type() !== 'screens'
+                    ? 'Type at least two characters to search records.'
+                    : `Nothing matches “${query()}”.`}
               </li>
             </Show>
-            <Show when={search.error()}>
-              <li class="palette-empty muted small">Sandboxes unavailable: {search.error()}</li>
+            <Show when={records.error()}>
+              <li class="palette-empty muted small">Search unavailable: {records.error()}</li>
             </Show>
           </ul>
           <p class="palette-foot muted small">

@@ -47,6 +47,7 @@ pub mod recipes;
 pub mod rule_bulk;
 pub mod sandbox_agents;
 pub mod sandboxes;
+pub mod search;
 pub mod sandboxes_settings;
 pub mod sandboxes_terminal;
 pub mod sandboxes_vnc;
@@ -384,6 +385,7 @@ pub fn router(state: AppState) -> Router {
         )
         // Policies
         .route("/api/v1/policies", get(policies::list).post(policies::create))
+        .route("/api/v1/search", get(search::search))
         .route("/api/v1/policies/global", get(policies::global))
         .route(
             "/api/v1/policies/{id}",

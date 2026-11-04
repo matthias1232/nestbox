@@ -52,7 +52,7 @@ import CommandPalette from './features/shell/CommandPalette.jsx';
 import { applyDensity, readDensity, toggleDensity } from './features/shell/density.js';
 import { findDoc } from './features/docs/docsSearch.js';
 import { GROUPS, menuFor } from './navigation.js';
-import { docsPath, navigate, parsePath } from './routing.js';
+import { docsPath, modelPath, navigate, nodePath, parsePath } from './routing.js';
 import { adoptOpenerCsrf } from './api/client.js';
 
 // Some views have an address of their own: the Admin Center
@@ -105,6 +105,12 @@ export default function App() {
 
   function openDocs(slug) {
     const path = docsPath(slug);
+    navigate(path);
+    setPlace(parsePath(path));
+  }
+
+  /** A deep link into one record; the screen owning it renders the list. */
+  function openDeepPath(path) {
     navigate(path);
     setPlace(parsePath(path));
   }
@@ -319,6 +325,8 @@ export default function App() {
             onPick={openRoute}
             onOpenDocs={openDocs}
             onOpenSandbox={openAdmin}
+            onOpenNode={(id) => openDeepPath(nodePath(id))}
+            onOpenModel={(key) => openDeepPath(modelPath(key))}
           />
         </Show>
       </Show>
