@@ -331,6 +331,11 @@ export default function SandboxListPage(props) {
           <Empty
             title="No sandboxes yet"
             hint="Create one here, choosing a node and its share of that node's memory, CPU, and PIDs."
+            action={(
+              <button class="primary" onClick={() => { setCreated(null); setCreating(true); }}>
+                New sandbox
+              </button>
+            )}
           />
         }
       >
