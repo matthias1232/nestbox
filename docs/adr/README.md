@@ -74,6 +74,7 @@ supersedes the old one and note the supersession in both files.
 | [0063](0063-who-may-read-a-chat.md) | Who may read a chat, and what the reader leaves behind | Accepted |
 | [0064](0064-the-console-has-a-shell-a-menu-and-shipped-guides.md) | The console has a shell, a six-group menu, and guides that ship with it | Accepted |
 | [0065](0065-one-search-fans-out-through-the-services.md) | One search fans out through the services, and there is no search index | Accepted |
+| [0066](0066-a-model-is-installed-per-node-until-a-router-exists.md) | A model is installed per node; a cluster waits for a router | Accepted |
 
 ## Writing a new ADR
 
