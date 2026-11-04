@@ -12,6 +12,7 @@ import TopologyCanvas from '../../components/TopologyCanvas.jsx';
 import Empty from '../../components/Empty.jsx';
 import Onboarding from './Onboarding.jsx';
 import QuickActions from './QuickActions.jsx';
+import { RANK } from '../../navigation.js';
 import { useHome, alertsFor } from './useHome.js';
 import './home.css';
 
@@ -54,7 +55,7 @@ export default function HomePage(props) {
           label="Nodes"
           value={state.data().nodes.length}
           hint={`${healthyNodes()} online`}
-          onClick={() => props.onOpen('sandboxes')}
+          onClick={() => props.onOpen('nodes')}
         />
         <StatTile
           label="Open windows"
@@ -63,12 +64,14 @@ export default function HomePage(props) {
           tone={state.data().windows > 0 ? 'warn' : undefined}
           onClick={() => props.onOpen('policies')}
         />
-        <StatTile
-          label="Platform containers"
-          value={state.data().components.length}
-          hint={`${state.data().components.filter((row) => row.state === 'running').length} running`}
-          onClick={() => props.onOpen('system')}
-        />
+        <Show when={(RANK[props.role] ?? 0) >= RANK.operator}>
+          <StatTile
+            label="Platform containers"
+            value={state.data().components.length}
+            hint={`${state.data().components.filter((row) => row.state === 'running').length} running`}
+            onClick={() => props.onOpen('system')}
+          />
+        </Show>
       </div>
 
       <div class="home-grid">
