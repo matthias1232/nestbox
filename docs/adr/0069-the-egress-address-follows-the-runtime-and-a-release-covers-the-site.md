@@ -35,10 +35,12 @@ not even dismiss. A single click looked like it did nothing.
   agent start, so a start also repairs a sandbox whose environment was written by an
   earlier version. Best effort: a failed write is logged and does not fail the start.
 * **A release covers the site.** `POST /sandboxes/{id}/allow` takes `cover`, default
-  `site`: the stored rule is `*.host` with every port and every protocol. An explicit
-  `cover: "host"` keeps the exact destination. The decider's glob lets `*` match zero
-  characters, so `*.example.com` covers the apex and every subdomain. An address and a
-  single label are not widened; `*.com` would cover the internet and `*.1.2.3.4` nothing.
+  `site`: the stored rules are `*.host` and `host`, both on every port and every
+  protocol. Two rules, because the decider's `*` matches at least one character, so
+  `*.example.com` covers the subdomains and `example.com` covers the apex. One label is
+  widened: `cdn.assets.example.co.uk` becomes `*.assets.example.co.uk` plus that name.
+  An address and a single label are not widened; `*.co.uk` would cover the internet and
+  `*.1.2.3.4` nothing. An explicit `cover: "host"` keeps the exact destination.
 * **An answer counts whatever its shape.** A rule answers an alert if it matches the
   destination (exact, or a site pattern that contains it), if it was created after the
   first refusal, and whether it belongs to the sandbox or to the whole environment. A
@@ -54,6 +56,8 @@ not even dismiss. A single click looked like it did nothing.
   Widening belongs to the click that says "site", not to the storage layer.
 * *Let the console send the wildcard itself* — then the API would accept patterns from any
   caller, and "plain host name" would stop being a rule the server can hold.
+* *One `*` pattern for everything* — the decider's glob needs at least one character, so
+  a single pattern can cover the subdomains or the apex, never both.
 * *Leave `tunnel` out of the window family* — the names describe the same hop from
   different listeners; a user who releases "all traffic for 15 minutes" means the whole hop.
 

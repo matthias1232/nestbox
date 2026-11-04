@@ -483,25 +483,30 @@ pub async fn draft_from_event(
     Ok(serde_json::json!({ "id": id, "draft": draft, "status": "pending" }))
 }
 
-/// The pattern that covers the site a host belongs to.
+/// The patterns that cover the site a host belongs to.
 ///
-/// `www.speedtest.net` becomes `*.speedtest.net`, and `example.com` stays
-/// `*.example.com`. The decider's glob lets `*` match zero characters, so the apex is
-/// covered as well. An address or a single label has no site to widen to and is
-/// returned unchanged: `*.1.2.3.4` would cover nothing and `*.com` would cover
-/// everything.
-fn site_pattern(host: &str) -> String {
+/// Two entries, because the decider's `*` matches at least one character and a page
+/// is reached both ways: `www.speedtest.net` gives `*.speedtest.net` and
+/// `speedtest.net`, so the subdomains *and* the apex are covered. One label is
+/// widened: `cdn.assets.example.co.uk` becomes `*.assets.example.co.uk` plus
+/// `assets.example.co.uk` — deeper would need a public suffix list, and reaching for
+/// the last two labels would turn `*.co.uk` into a release of the internet.
+///
+/// An address or a single label has no site to widen to and is returned alone.
+fn site_patterns(host: &str) -> Vec<String> {
     let labels: Vec<&str> = host.split('.').collect();
     let is_address = labels
         .iter()
         .all(|label| !label.is_empty() && label.chars().all(|c| c.is_ascii_digit()));
     if labels.len() < 2 || is_address {
-        return host.to_string();
+        return vec![host.to_string()];
     }
-    if labels.len() == 2 {
-        return format!("*.{host}");
-    }
-    format!("*.{}", labels[1..].join("."))
+    let base = if labels.len() > 2 {
+        labels[1..].join(".")
+    } else {
+        host.to_string()
+    };
+    vec![format!("*.{base}"), base]
 }
 
 /// Let one destination through for one sandbox, right now.
@@ -545,7 +550,7 @@ pub async fn allow_destination(
         }
     }
     let site = !matches!(cover, Some("host"));
-    let pattern = if site { site_pattern(&host) } else { host.clone() };
+    let patterns = if site { site_patterns(&host) } else { vec![host.clone()] };
     // Covering the site means every port and every protocol: a page's subresources
     // decide for themselves, and a rule that repeats the alert's port would miss
     // the next one.
@@ -560,51 +565,63 @@ pub async fn allow_destination(
     sandbox_store::get(&mut scope, sandbox_id).await.map_err(ApiError::from)?;
 
     let existing = store::list_rules(&mut scope).await.map_err(ApiError::from)?;
-    if let Some(rule) = existing.into_iter().find(|rule| {
-        rule.sandbox_id == Some(sandbox_id)
-            && rule.enabled
-            && rule.action == crate::domain::policy::RuleAction::Allow
-            && rule.host.eq_ignore_ascii_case(&pattern)
-            && rule.port == rule_port
-    }) {
-        scope.commit().await.map_err(ApiError::from)?;
-        return Ok(rule);
+    let mut created: Option<NetworkRule> = None;
+    for pattern in &patterns {
+        let rule = match existing.iter().find(|rule| {
+            rule.sandbox_id == Some(sandbox_id)
+                && rule.enabled
+                && rule.action == crate::domain::policy::RuleAction::Allow
+                && rule.host.eq_ignore_ascii_case(pattern)
+                && rule.port == rule_port
+        }) {
+            Some(rule) => rule.clone(),
+            None => {
+                let mut matchers = vec![crate::domain::policy::Matcher {
+                    kind: crate::domain::policy::MatcherKind::Host,
+                    value: Some(pattern.clone()),
+                }];
+                if let Some(port) = rule_port {
+                    matchers.push(crate::domain::policy::Matcher {
+                        kind: crate::domain::policy::MatcherKind::Port,
+                        value: Some(port.to_string()),
+                    });
+                }
+                let rule = NetworkRule {
+                    id: Uuid::nil(),
+                    environment_id: principal.environment_id,
+                    policy_id: None,
+                    sandbox_id: Some(sandbox_id),
+                    name: match (site, rule_port) {
+                        (true, _) => format!("allow {pattern} (site)"),
+                        (false, Some(port)) => format!("allow {pattern}:{port}"),
+                        (false, None) => format!("allow {pattern}"),
+                    },
+                    action: crate::domain::policy::RuleAction::Allow,
+                    host: pattern.clone(),
+                    port: rule_port,
+                    protocol: protocol_from(protocol),
+                    methods: Vec::new(),
+                    matchers,
+                    binaries: Vec::new(),
+                    enforcement: crate::domain::policy::Enforcement::Enforced,
+                    priority: 100,
+                    enabled: true,
+                    version: 1,
+                };
+                validate_rule(&rule)?;
+                store::insert_rule(&mut scope, &rule)
+                    .await
+                    .map_err(ApiError::from)?
+            }
+        };
+        if created.is_none() {
+            created = Some(rule);
+        }
     }
-
-    let mut matchers = vec![crate::domain::policy::Matcher {
-        kind: crate::domain::policy::MatcherKind::Host,
-        value: Some(pattern.clone()),
-    }];
-    if let Some(port) = rule_port {
-        matchers.push(crate::domain::policy::Matcher {
-            kind: crate::domain::policy::MatcherKind::Port,
-            value: Some(port.to_string()),
-        });
-    }
-    let rule = NetworkRule {
-        id: Uuid::nil(),
-        environment_id: principal.environment_id,
-        policy_id: None,
-        sandbox_id: Some(sandbox_id),
-        name: match (site, rule_port) {
-            (true, _) => format!("allow {pattern} (site)"),
-            (false, Some(port)) => format!("allow {pattern}:{port}"),
-            (false, None) => format!("allow {pattern}"),
-        },
-        action: crate::domain::policy::RuleAction::Allow,
-        host: pattern,
-        port: rule_port,
-        protocol: protocol_from(protocol),
-        methods: Vec::new(),
-        matchers,
-        binaries: Vec::new(),
-        enforcement: crate::domain::policy::Enforcement::Enforced,
-        priority: 100,
-        enabled: true,
-        version: 1,
-    };
-    validate_rule(&rule)?;
-    let created = store::insert_rule(&mut scope, &rule).await.map_err(ApiError::from)?;
+    // `patterns` is never empty: a host is either widened to two entries or kept as
+    // one. The error is here so the function has no unreachable unwrap.
+    let created = created
+        .ok_or_else(|| ApiError::validation("A destination needs a plain host name."))?;
     scope.commit().await.map_err(ApiError::from)?;
     Ok(created)
 }
@@ -2110,26 +2127,35 @@ pub async fn copy_rules(
 
 #[cfg(test)]
 mod site_pattern_tests {
-    use super::site_pattern;
+    use super::site_patterns;
 
     #[test]
-    fn a_page_host_widens_to_its_domain() {
-        assert_eq!(site_pattern("www.speedtest.net"), "*.speedtest.net");
-        assert_eq!(site_pattern("speedtest.net"), "*.speedtest.net");
-        assert_eq!(site_pattern("google.com"), "*.google.com");
+    fn a_page_host_widens_to_its_domain_and_the_apex() {
+        assert_eq!(
+            site_patterns("www.speedtest.net"),
+            vec!["*.speedtest.net".to_string(), "speedtest.net".to_string()]
+        );
+        assert_eq!(
+            site_patterns("google.com"),
+            vec!["*.google.com".to_string(), "google.com".to_string()]
+        );
     }
 
     #[test]
-    fn deeper_names_keep_their_remaining_labels() {
+    fn deeper_names_widen_by_one_label_only() {
+        // Two labels back would be `*.co.uk`, a release of the internet.
         assert_eq!(
-            site_pattern("cdn.assets.example.co.uk"),
-            "*.assets.example.co.uk"
+            site_patterns("cdn.assets.example.co.uk"),
+            vec![
+                "*.assets.example.co.uk".to_string(),
+                "assets.example.co.uk".to_string()
+            ]
         );
     }
 
     #[test]
     fn an_address_and_a_bare_label_stay_exact() {
-        assert_eq!(site_pattern("192.168.55.50"), "192.168.55.50");
-        assert_eq!(site_pattern("localhost"), "localhost");
+        assert_eq!(site_patterns("192.168.55.50"), vec!["192.168.55.50".to_string()]);
+        assert_eq!(site_patterns("localhost"), vec!["localhost".to_string()]);
     }
 }

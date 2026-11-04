@@ -122,8 +122,9 @@ ends the stream. `GET /sandboxes/{id}/live/{kind}` (in `metrics.rs`) is the read
 live view (`connections`); the kind is a closed list. `POST
 /sandboxes/{id}/allow` creates an enabled allow rule in one step (idempotent) —
 the one-click release from the Traffic tab. `cover` decides the width: `site` (the
-default) stores `*.host` with every port and protocol, because a page is never one
-host; `host` stores the exact destination (ADR 0069).
+default) stores `*.host` and `host`, each with every port and protocol, because a page
+is never one host and one glob cannot cover both the subdomains and the apex; `host`
+stores the exact destination (ADR 0069).
 
 `display.rs` is the monitor layout of that desktop: `GET` reads it and `PUT`
 replaces it, both through `display_service`. Reading needs `SandboxRead` (a
