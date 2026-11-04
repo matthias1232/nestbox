@@ -6,6 +6,7 @@ import TopologyCanvas from '../../components/TopologyCanvas.jsx';
 import Tabs from '../../components/Tabs.jsx';
 import * as cluster from '../../api/cluster.js';
 import * as policies from '../../api/policies.js';
+import { boxPath, navigate } from '../../routing.js';
 
 const TABS = [
   { id: 'graph', label: 'Topology' },
@@ -148,6 +149,9 @@ export default function ClusterPage() {
           nodes={topology().nodes}
           edges={topology().edges}
           onDestination={(node) => setPending(node)}
+          onSelect={(node) => {
+            if (node.kind === 'sandbox') navigate(boxPath(node.id));
+          }}
         />
 
         <Show when={pending()}>

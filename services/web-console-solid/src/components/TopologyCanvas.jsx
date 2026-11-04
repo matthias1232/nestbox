@@ -50,8 +50,9 @@ export default function TopologyCanvas(props) {
   }
 
   function onPointerDown(event) {
-    // A click on a control inside the graph is a control, not a drag.
-    if (event.target.closest('button')) return;
+    // A click on a control or a node is a control, not a drag. Without this the
+    // viewport captures the pointer and the node never receives its click.
+    if (event.target.closest('button') || event.target.closest('[role="button"]')) return;
     setDragging(true);
     start = { x: event.clientX - offset().x, y: event.clientY - offset().y };
     event.currentTarget.setPointerCapture?.(event.pointerId);

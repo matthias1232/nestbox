@@ -118,6 +118,7 @@ export default function HomePage(props) {
             nodes={state.data().topology.nodes.slice(0, 80)}
             edges={state.data().topology.edges}
             onDestination={() => props.onOpen('policies')}
+            onSelect={(node) => (node.kind === 'sandbox' ? props.onOpenBox?.(node.id) : undefined)}
           />
         </Show>
       </Panel>

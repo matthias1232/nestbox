@@ -55,7 +55,7 @@ import { applyDensity, readDensity, toggleDensity } from './features/shell/densi
 import { findDoc } from './features/docs/docsSearch.js';
 import { docForScreen } from './features/docs/routeDoc.js';
 import { GROUPS, menuFor } from './navigation.js';
-import { docsPath, modelPath, navigate, nodePath, parsePath } from './routing.js';
+import { boxPath, docsPath, modelPath, navigate, nodePath, parsePath } from './routing.js';
 import { adoptOpenerCsrf } from './api/client.js';
 
 // Some views have an address of their own: the Admin Center
@@ -293,7 +293,11 @@ export default function App() {
                       </Show>
                       <Show when={!place().kind}>
                         <Show when={route() === 'home'}>
-                          <HomePage onOpen={openRoute} role={session.identity()?.role} />
+                          <HomePage
+                            onOpen={openRoute}
+                            onOpenBox={(id) => openDeepPath(boxPath(id))}
+                            role={session.identity()?.role}
+                          />
                         </Show>
                         <Show when={route() === 'sandboxes'}>
                           <SandboxListPage
