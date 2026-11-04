@@ -83,3 +83,14 @@ pub async fn internal_models(
     let routes = model_grant_service::routes_for_accounting(&state.services, &sandbox).await?;
     Ok(Json(routes))
 }
+
+/// The models the providers behind this sandbox's gateway serve.
+pub async fn sandbox_offered(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Vec<model_grant_service::OfferedModels>>, ApiError> {
+    Ok(Json(
+        model_grant_service::offered_for_sandbox(&state.services, &auth.principal, id).await?,
+    ))
+}

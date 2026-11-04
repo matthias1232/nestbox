@@ -73,3 +73,9 @@ event in the last two seconds. `StackTopology` adds `.pulse` to the card of such
 a host (destination cards are named `host:port`, so the port is cut off), and
 `styles/stack-topology.css` fades it 1 → 0.4 → 1 in 600 ms. Without the prop
 nothing changes.
+
+## Models without grants
+
+With no grant, `ModelsCard` says which agents use the gateway and offers the provider's own list
+(`GET /sandboxes/{id}/models/offered`, read from each reachable profile's `/models`). Agents in
+subscription mode are named as using their account's models. The list is never merged into grants.

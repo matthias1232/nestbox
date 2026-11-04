@@ -132,6 +132,7 @@ pub const OPERATIONS: &[Operation] = &[
     op("POST", "/api/v1/sandboxes/{id}/agents/{agent}/restart", "Restart one agent", "sandboxes", "operator", true, StreamKind::None),
     op("GET", "/api/v1/sandboxes/{id}/presence", "Who is connected to the sandbox now", "sandboxes", "viewer", false, StreamKind::None),
     op("GET", "/api/v1/sandboxes/{id}/models", "The models this sandbox may use", "models", "viewer", false, StreamKind::None),
+    op("GET", "/api/v1/sandboxes/{id}/models/offered", "The models the sandbox's providers serve", "models", "viewer", false, StreamKind::None),
     op("GET", "/api/v1/sandboxes/{id}/move-preflight", "Whether a move can work, before anything stops", "sandboxes", "viewer", false, StreamKind::None),
     op("DELETE", "/api/v1/sandboxes/{id}/terminal-tabs/{tab}", "Close one terminal tab for everyone", "sandboxes", "operator", true, StreamKind::None),
     op("POST", "/api/v1/rule-drafts/bulk", "Draft rules from what was denied or only observed", "policies", "operator", true, StreamKind::None),

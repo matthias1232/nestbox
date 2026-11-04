@@ -442,3 +442,52 @@ async fn read_sandbox(
     scope.commit().await.map_err(|error| error.to_string())?;
     Ok(facts)
 }
+
+
+/// What one provider offers a sandbox in gateway mode.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct OfferedModels {
+    pub profile_id: Uuid,
+    pub profile_name: String,
+    /// The model ids the provider listed; empty when `detail` says why.
+    pub models: Vec<String>,
+    /// Why the list could not be read, when it could not.
+    pub detail: Option<String>,
+}
+
+/// The models the reachable providers serve, for a sandbox with no grants.
+///
+/// A grant narrows what an agent may use; without one the agent talks to the
+/// gateway's default and may ask for anything the provider serves. Showing that
+/// list is the honest answer to "which models can I pick", where an empty table
+/// reads as "none". Bounded: at most 8 providers, each asked once.
+pub async fn offered_for_sandbox(
+    ctx: &ServiceContext,
+    principal: &Principal,
+    sandbox_id: Uuid,
+) -> Result<Vec<OfferedModels>, ApiError> {
+    require(principal, Permission::SandboxRead)?;
+    // Resolves tenant scope and existence of the sandbox first.
+    let _ = effective_for_sandbox(ctx, principal, sandbox_id).await?;
+    let mut profiles = crate::services::provider_service::list(ctx, principal).await?;
+    profiles.retain(|profile| profile.status.as_str() == "reachable");
+    profiles.truncate(8);
+    let mut out = Vec::new();
+    for profile in profiles {
+        match crate::services::provider_service::upstream_models(ctx, &profile).await {
+            Ok(models) => out.push(OfferedModels {
+                profile_id: profile.id,
+                profile_name: profile.name.clone(),
+                models,
+                detail: None,
+            }),
+            Err(message) => out.push(OfferedModels {
+                profile_id: profile.id,
+                profile_name: profile.name.clone(),
+                models: Vec::new(),
+                detail: Some(message),
+            }),
+        }
+    }
+    Ok(out)
+}
