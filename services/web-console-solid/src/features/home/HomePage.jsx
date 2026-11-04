@@ -8,9 +8,10 @@ import { For, Show, createMemo, onCleanup, onMount } from 'solid-js';
 import PageHeader from '../shell/PageHeader.jsx';
 import Panel from '../../components/Panel.jsx';
 import StatTile from '../../components/StatTile.jsx';
-import TopologyGraph from '../../components/TopologyGraph.jsx';
+import TopologyCanvas from '../../components/TopologyCanvas.jsx';
 import Empty from '../../components/Empty.jsx';
 import Onboarding from './Onboarding.jsx';
+import QuickActions from './QuickActions.jsx';
 import { useHome, alertsFor } from './useHome.js';
 import './home.css';
 
@@ -97,24 +98,7 @@ export default function HomePage(props) {
         </Panel>
 
         <Panel title="Quick actions" subtitle="The four things people do most">
-          <div class="quick-actions">
-            <button class="quick-action" onClick={() => props.onOpen('my')}>
-              <strong>Open my sandboxes</strong>
-              <span class="muted small">Start, stop, and watch your own work.</span>
-            </button>
-            <button class="quick-action" onClick={() => props.onOpen('models')}>
-              <strong>Deploy a model</strong>
-              <span class="muted small">Pick a node that fits, then wait for ready.</span>
-            </button>
-            <button class="quick-action" onClick={() => props.onOpen('policies')}>
-              <strong>Write a policy</strong>
-              <span class="muted small">Allow one destination, or review the default.</span>
-            </button>
-            <button class="quick-action" onClick={() => props.onOpen('docs')}>
-              <strong>Read the guide</strong>
-              <span class="muted small">Recipes for the first hour and the first incident.</span>
-            </button>
-          </div>
+          <QuickActions onOpen={props.onOpen} />
         </Panel>
       </div>
 
@@ -127,7 +111,7 @@ export default function HomePage(props) {
           when={state.data().topology.nodes.length > 0}
           fallback={<Empty title="No topology yet" hint="Add a node and start a sandbox; the graph draws itself from what runs." />}
         >
-          <TopologyGraph
+          <TopologyCanvas
             nodes={state.data().topology.nodes.slice(0, 80)}
             edges={state.data().topology.edges}
             onDestination={() => props.onOpen('policies')}

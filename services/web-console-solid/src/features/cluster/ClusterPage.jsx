@@ -2,7 +2,7 @@
 
 import { For, Show, createSignal, onMount } from 'solid-js';
 import StatusBadge from '../../components/StatusBadge.jsx';
-import TopologyGraph from '../../components/TopologyGraph.jsx';
+import TopologyCanvas from '../../components/TopologyCanvas.jsx';
 import Tabs from '../../components/Tabs.jsx';
 import * as cluster from '../../api/cluster.js';
 import * as policies from '../../api/policies.js';
@@ -144,7 +144,7 @@ export default function ClusterPage() {
           <button class="secondary tiny" onClick={load}>Refresh</button>
         </div>
 
-        <TopologyGraph
+        <TopologyCanvas
           nodes={topology().nodes}
           edges={topology().edges}
           onDestination={(node) => setPending(node)}

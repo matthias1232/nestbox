@@ -26,6 +26,7 @@ not gateways and sandboxes.
 |---|---|
 | `StatusBadge.jsx` | A coloured label for a status string |
 | `Drawer.jsx` | A side panel with a title and a close action |
+| `TopologyCanvas.jsx` | Zoom, drag-to-pan and a placement/all layer around `TopologyGraph` |
 | `TopologyGraph.jsx` | Layered node/edge diagram (gateway → sandbox → destination), with blocked traffic drawn solid and clickable |
 | `TrafficTable.jsx` | A dense event table over normalised rows: sandbox, decision, channel, destination, request, reason |
 | `FitBadge.jsx` | Model fit verdict with its reason |

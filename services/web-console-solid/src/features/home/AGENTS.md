@@ -11,6 +11,7 @@ next?". It is a summary, not a second copy of every list.
 |---|---|
 | `useHome.js` | One read of every source, composed into the numbers; keeps a failed source as an alert |
 | `HomePage.jsx` | KPI row, alerts, quick actions, topology |
+| `QuickActions.jsx` | The four most-used actions, as data, rendered for the home screen |
 | `AlertsPage.jsx` | The whole alert list, filterable by severity, over the same `alertsFor` |
 | `Onboarding.jsx` | A first-run card with the four first steps; a display preference, not a credential |
 
