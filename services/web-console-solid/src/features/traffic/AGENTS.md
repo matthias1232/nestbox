@@ -66,7 +66,7 @@ Three answers, and only three:
 
 ## Rules
 
-- A rule is never created from a click. A click creates a **draft**.
+- A rule is never created from a click. A click opens the request preview; confirming creates a **draft**.
 - A rendering error must not close the stream.
 - Every row names its sandbox. The question is "what is happening, and where"; an
   id alone does not answer it.
@@ -79,5 +79,5 @@ Three answers, and only three:
 | `TrafficPage.jsx` | The two views, controls, facets, table, draft dialog |
 | `useWindows.js` | The master switches: read the windows in force, open one, revoke one |
 | `MasterSwitches.jsx` | The switch panel (markup only) |
-| `useDecisions.js` | Denied targets, hide/show, allow-for-a-time, draft |
-| `DecisionsPanel.jsx` | The decisions table (markup only) |
+| `useDecisions.js` | Denied targets, hide/show, allow-for-a-time, draft, and the request preview |
+| `DecisionsPanel.jsx` | The decisions table and the draft preview (markup only) |

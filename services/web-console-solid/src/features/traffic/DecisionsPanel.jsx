@@ -4,9 +4,10 @@
 // lists only denials, grouped by destination, and offers the three answers a
 // denial has: open it for a while, draft a rule, or leave it and hide the row.
 
-import { For, Show } from 'solid-js';
+import { For, Show, createSignal } from 'solid-js';
+import ConfirmDialog from '../../components/ConfirmDialog.jsx';
 import { DURATIONS } from './useWindows.js';
-import { channelFor } from './useDecisions.js';
+import { channelFor, draftPreview } from './useDecisions.js';
 
 function age(ts) {
   const ms = Date.now() - new Date(ts).getTime();
@@ -19,6 +20,9 @@ function age(ts) {
 
 export default function DecisionsPanel(props) {
   const decisions = props.decisions;
+  // The denial whose rule draft is being previewed. A draft is reviewed; the
+  // dialog is the last place to see what will be sent before it is created.
+  const [preview, setPreview] = createSignal(null);
   return (
     <section class="decisions">
       <header class="controls">
@@ -119,7 +123,7 @@ export default function DecisionsPanel(props) {
                           class="tiny secondary"
                           disabled={decisions.busy()}
                           title="Draft a permanent rule; it is reviewed before it applies"
-                          onClick={() => decisions.draft(item)}
+                          onClick={() => setPreview(item)}
                         >
                           Draft rule
                         </button>
@@ -137,6 +141,41 @@ export default function DecisionsPanel(props) {
           </table>
         </div>
       </Show>
+
+      <ConfirmDialog
+        open={Boolean(preview())}
+        title="Draft a rule from this denial"
+        onClose={() => setPreview(null)}
+        actions={[
+          { label: 'Cancel', tone: 'secondary', onClick: () => setPreview(null) },
+          {
+            label: 'Allow 15 min',
+            tone: 'secondary',
+            onClick: () => {
+              decisions.allowFor(preview(), 15);
+              setPreview(null);
+            },
+          },
+          {
+            label: 'Create draft',
+            tone: 'primary',
+            onClick: () => {
+              decisions.draft(preview());
+              setPreview(null);
+            },
+          },
+        ]}
+      >
+        <p>
+          <strong>{preview()?.host}{preview()?.port ? `:${preview()?.port}` : ''}</strong>
+          {' '}from the sandbox <span class="mono small">{preview()?.sandbox_id || 'environment'}</span>.
+        </p>
+        <p class="muted small">
+          This creates a draft that an operator reviews and approves. It does not change the
+          policy now. “Allow 15 min” opens a window instead and expires on its own.
+        </p>
+        <pre class="mono small">{JSON.stringify(draftPreview(preview() || {}), null, 2)}</pre>
+      </ConfirmDialog>
     </section>
   );
 }

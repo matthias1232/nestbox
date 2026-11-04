@@ -23,6 +23,25 @@ export function channelFor(protocol) {
   return 'proxy';
 }
 
+/**
+ * The exact body the console will send when drafting a rule from a denial.
+ *
+ * It is a request preview, not a compiled rule: the server compiles the event
+ * into a rule and parks it for review. Showing the body is honest about what one
+ * click does; showing a guessed compiled rule would not be.
+ */
+export function draftPreview(item) {
+  return {
+    source_kind: 'network',
+    sandbox_id: item.sandbox_id || null,
+    event: {
+      host: item.host,
+      port: item.port ?? null,
+      protocol: item.protocol || 'tcp',
+    },
+  };
+}
+
 /** A stable key for one target, so hiding survives a refresh. */
 export function keyOf(item) {
   return `${item.sandbox_id || 'none'}|${item.host}|${item.port}|${item.protocol}`;
