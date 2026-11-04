@@ -142,7 +142,15 @@ Four decisions worth keeping:
    a `network_rules` match; the control API decides per request (ADR 0013). A
    sandbox that ignores the variables is not less governed, it is simply unable
    to reach anything.
-4. **The URL comes from `NESTBOX_EGRESS_PROXY_URL`, defaulting to
+4. **The URL a *running* sandbox gets comes from its own runtime**, through
+   `sandbox_proxy_url(mode, exit)`: a container names the compose service, a
+   gateway sandbox names the host. The deploy-wide value (`egress_proxy_url()`,
+   `NESTBOX_EGRESS_PROXY_URL`, default `http://egress-proxy:3128`) is only for the
+   paths that build a *new* container and choose its runtime in the same step. An
+   architecture test (`tests/architecture.rs`) fails if `write_agent_files` names
+   the default again — that mistake leaves a container with an unresolvable proxy
+   and no egress at all, silently (ADR 0069).
+5. **The URL comes from `NESTBOX_EGRESS_PROXY_URL`, defaulting to
    `http://egress-proxy:3128`.** `nodes.egress_proxy_url` exists in the schema
    (migration 0022) but not yet on the `Node` domain type; one value a deploy can
    set beats a second source of truth, and when the field reaches the domain type

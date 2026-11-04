@@ -15,6 +15,7 @@ points at the places that implement it.
 | What the product is and who it serves | `00-index.md` |
 | How a request flows from browser to container | `control-plane.md` |
 | How policy is modelled and enforced | `policies.md` |
+| Why a sandbox has no internet, and what a release covers | `egress-decision.md` |
 | How the live console gets its data | `telemetry.md` |
 | How models are installed and served | `models.md` |
 | What goes into a built image, and why a build is verified | `builder.md` |

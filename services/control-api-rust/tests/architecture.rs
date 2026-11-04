@@ -154,6 +154,38 @@ fn production_code_does_not_unwrap() {
 }
 
 /// Every ADR referenced from the index exists.
+/// The agent files of a sandbox are written from that sandbox's own runtime.
+///
+/// `egress_proxy_url()` answers what a *new* sandbox on this node would get. Using it for
+/// a running sandbox hands a container in `transparent` the gateway address
+/// `host.openshell.internal:18087`, which does not resolve on the runtime network: the
+/// browser reports a proxy error, no request reaches the proxy, and nothing is logged, so
+/// no policy and no alert is ever involved. Exactly that shipped once (ADR 0069).
+#[test]
+fn agent_files_take_the_proxy_from_the_sandbox_runtime() {
+    let source = read(&src_root().join("services/sandbox_service.rs"));
+    let start = source
+        .find("pub async fn write_agent_files")
+        .expect("write_agent_files is where a sandbox's agent files are written");
+    let rest = &source[start..];
+    // The body ends at the next item, so the assert cannot pick up a later function
+    // that legitimately names the deploy default.
+    let end = rest[1..]
+        .find("\npub async fn ")
+        .map(|offset| offset + 1)
+        .unwrap_or(rest.len());
+    let body = &rest[..end];
+    assert!(
+        !body.contains("egress_proxy_url()"),
+        "write_agent_files must derive the proxy from the sandbox's runtime \
+         (sandbox_proxy_url), not from the deploy-wide default"
+    );
+    assert!(
+        body.contains("sandbox_proxy_url("),
+        "write_agent_files must name the proxy through sandbox_proxy_url"
+    );
+}
+
 #[test]
 fn adr_index_matches_the_files() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));

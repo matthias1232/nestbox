@@ -77,6 +77,7 @@ supersedes the old one and note the supersession in both files.
 | [0066](0066-an-alert-is-a-refused-destination-awaiting-an-answer.md) | An alert is a refused destination awaiting an answer | Accepted |
 | [0067](0067-help-and-docs-ship-inside-the-console.md) | Help and documentation ship inside the console | Accepted |
 | [0068](0068-a-build-outlives-the-call-that-started-it.md) | A recipe build outlives the call that started it, and its Dockerfile carries the pack | Accepted |
+| [0069](0069-the-egress-address-follows-the-runtime-and-a-release-covers-the-site.md) | The egress address follows the sandbox runtime, and a release covers the site | Accepted |
 
 ## Writing a new ADR
 

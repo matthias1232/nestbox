@@ -67,15 +67,28 @@ pub async fn refused_grouped(
                    AND (w.sandbox_id = g.sandbox_id OR w.scope = 'environment')
                    AND w.revoked_at IS NULL
                    AND (w.expires_at IS NULL OR w.expires_at > now())
-                   AND w.channel IN ('all', g.channel)
+                   -- A CONNECT is logged as `tunnel` and an inspected request as
+                   -- `inspected`; a window opened for `proxy` means that traffic
+                   -- too, or a release looks like it did nothing in this list.
+                   AND (w.channel = 'all'
+                        OR w.channel = g.channel
+                        OR (w.channel = 'proxy' AND g.channel IN ('tunnel', 'inspected'))
+                        OR (g.channel = 'proxy' AND w.channel IN ('tunnel', 'inspected')))
                    AND w.created_at > g.last_at)
             AND NOT EXISTS (
                 SELECT 1 FROM network_rules r
                  WHERE r.environment_id = $1
-                   AND r.sandbox_id = g.sandbox_id
+                   -- A rule without a sandbox belongs to the whole environment and
+                   -- answers this sandbox's alert just the same.
+                   AND (r.sandbox_id = g.sandbox_id OR r.sandbox_id IS NULL)
                    AND r.action = 'allow'
                    AND r.enabled
-                   AND lower(r.host) = g.host
+                   -- Allow site stores *.example.com, which covers the apex and
+                   -- every subdomain; an exact rule still matches itself only.
+                   AND (lower(r.host) = g.host
+                        OR (lower(r.host) LIKE '*.%'
+                            AND (g.host = substr(lower(r.host), 3)
+                                 OR g.host LIKE '%.' || substr(lower(r.host), 3))))
                    AND (r.port IS NULL OR r.port = g.port)
                    AND r.created_at > g.first_at)
           ORDER BY g.last_at DESC

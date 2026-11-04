@@ -3,7 +3,7 @@
 // The buttons of an alert card, in display order.
 export function answers(alert) {
   return [
-    { id: 'now', label: 'Allow now' },
+    { id: 'now', label: 'Allow site' },
     { id: '15', label: '15 min' },
     { id: '60', label: '1 h' },
     { id: 'draft', label: 'Draft rule' },

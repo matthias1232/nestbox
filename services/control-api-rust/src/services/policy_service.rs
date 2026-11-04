@@ -483,6 +483,27 @@ pub async fn draft_from_event(
     Ok(serde_json::json!({ "id": id, "draft": draft, "status": "pending" }))
 }
 
+/// The pattern that covers the site a host belongs to.
+///
+/// `www.speedtest.net` becomes `*.speedtest.net`, and `example.com` stays
+/// `*.example.com`. The decider's glob lets `*` match zero characters, so the apex is
+/// covered as well. An address or a single label has no site to widen to and is
+/// returned unchanged: `*.1.2.3.4` would cover nothing and `*.com` would cover
+/// everything.
+fn site_pattern(host: &str) -> String {
+    let labels: Vec<&str> = host.split('.').collect();
+    let is_address = labels
+        .iter()
+        .all(|label| !label.is_empty() && label.chars().all(|c| c.is_ascii_digit()));
+    if labels.len() < 2 || is_address {
+        return host.to_string();
+    }
+    if labels.len() == 2 {
+        return format!("*.{host}");
+    }
+    format!("*.{}", labels[1..].join("."))
+}
+
 /// Let one destination through for one sandbox, right now.
 ///
 /// This is the one-click release: the operator saw a blocked request and wants
@@ -491,7 +512,15 @@ pub async fn draft_from_event(
 /// normal stored rule: it shows in the sandbox's rule list, can be deleted, and
 /// is read by the decider and the OpenShell sync like any other.
 ///
-/// Idempotent: allowing the same host and port again returns the rule that is
+/// `cover` decides how wide the release is. `site` (the default) allows the whole
+/// domain with every subdomain and every port, because a page is almost never one
+/// host: `google.com` answers with a redirect to `www.google.com`, and a speed test
+/// talks to CDN and test hosts of its own. An exact rule leaves the page half
+/// blocked, and every host it misses becomes another refused destination and
+/// another alert, which is what made a single click look like it did nothing.
+/// `host` keeps the exact host and port for a caller that wants that.
+///
+/// Idempotent: allowing the same covered destination again returns the rule that is
 /// already there, so a double click does not stack copies.
 pub async fn allow_destination(
     ctx: &ServiceContext,
@@ -500,17 +529,27 @@ pub async fn allow_destination(
     host: &str,
     port: Option<i32>,
     protocol: Option<&str>,
+    cover: Option<&str>,
 ) -> Result<NetworkRule, ApiError> {
-    
+
     let host = host.trim().to_ascii_lowercase();
     if host.is_empty() || host.contains(' ') || host.contains('/') {
         return Err(ApiError::validation("A destination needs a plain host name."));
+    }
+    if host.contains('*') {
+        return Err(ApiError::validation("A release names one host, not a pattern."));
     }
     if let Some(port) = port {
         if !(1..=65535).contains(&port) {
             return Err(ApiError::validation("A port is between 1 and 65535."));
         }
     }
+    let site = !matches!(cover, Some("host"));
+    let pattern = if site { site_pattern(&host) } else { host.clone() };
+    // Covering the site means every port and every protocol: a page's subresources
+    // decide for themselves, and a rule that repeats the alert's port would miss
+    // the next one.
+    let rule_port = if site { None } else { port };
 
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
         .await
@@ -525,8 +564,8 @@ pub async fn allow_destination(
         rule.sandbox_id == Some(sandbox_id)
             && rule.enabled
             && rule.action == crate::domain::policy::RuleAction::Allow
-            && rule.host.eq_ignore_ascii_case(&host)
-            && rule.port == port
+            && rule.host.eq_ignore_ascii_case(&pattern)
+            && rule.port == rule_port
     }) {
         scope.commit().await.map_err(ApiError::from)?;
         return Ok(rule);
@@ -534,9 +573,9 @@ pub async fn allow_destination(
 
     let mut matchers = vec![crate::domain::policy::Matcher {
         kind: crate::domain::policy::MatcherKind::Host,
-        value: Some(host.clone()),
+        value: Some(pattern.clone()),
     }];
-    if let Some(port) = port {
+    if let Some(port) = rule_port {
         matchers.push(crate::domain::policy::Matcher {
             kind: crate::domain::policy::MatcherKind::Port,
             value: Some(port.to_string()),
@@ -547,13 +586,14 @@ pub async fn allow_destination(
         environment_id: principal.environment_id,
         policy_id: None,
         sandbox_id: Some(sandbox_id),
-        name: match port {
-            Some(port) => format!("allow {host}:{port}"),
-            None => format!("allow {host}"),
+        name: match (site, rule_port) {
+            (true, _) => format!("allow {pattern} (site)"),
+            (false, Some(port)) => format!("allow {pattern}:{port}"),
+            (false, None) => format!("allow {pattern}"),
         },
         action: crate::domain::policy::RuleAction::Allow,
-        host,
-        port,
+        host: pattern,
+        port: rule_port,
         protocol: protocol_from(protocol),
         methods: Vec::new(),
         matchers,
@@ -2066,4 +2106,30 @@ pub async fn copy_rules(
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod site_pattern_tests {
+    use super::site_pattern;
+
+    #[test]
+    fn a_page_host_widens_to_its_domain() {
+        assert_eq!(site_pattern("www.speedtest.net"), "*.speedtest.net");
+        assert_eq!(site_pattern("speedtest.net"), "*.speedtest.net");
+        assert_eq!(site_pattern("google.com"), "*.google.com");
+    }
+
+    #[test]
+    fn deeper_names_keep_their_remaining_labels() {
+        assert_eq!(
+            site_pattern("cdn.assets.example.co.uk"),
+            "*.assets.example.co.uk"
+        );
+    }
+
+    #[test]
+    fn an_address_and_a_bare_label_stay_exact() {
+        assert_eq!(site_pattern("192.168.55.50"), "192.168.55.50");
+        assert_eq!(site_pattern("localhost"), "localhost");
+    }
 }

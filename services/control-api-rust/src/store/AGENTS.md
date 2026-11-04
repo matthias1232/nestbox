@@ -43,6 +43,7 @@ than by the compiler.
 | `mod.rs` | `TenantScope`, shared helpers, re-exports |
 | `postgres/sandboxes.rs` | Sandbox reads and writes |
 | `postgres/policies.rs` | Policy documents, versions, rules, and the compiled rule-set hash |
+| `postgres/alerts.rs` | Refused destinations awaiting an answer: the grouping and what counts as an answered one — a rule of the sandbox *or* of the environment, matching the host exactly or through a `*.site` pattern, and a window on `all`, the alert's channel, or the `proxy`/`tunnel`/`inspected` family (ADR 0069) |
 | `postgres/telemetry.rs` | Event insert and query, batch insert, node identity for ingest, MCP tool-call rows, partition maintenance |
 | `postgres/gateways.rs` | Gateways and supervisors |
 | `postgres/models.rs` | Catalog (with SQL filters and facets) and hardware profiles per node |

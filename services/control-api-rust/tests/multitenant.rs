@@ -183,8 +183,8 @@ async fn a_member_sees_and_works_in_only_the_sandbox_they_were_granted() {
 
     // Her own sandbox's rules and windows are hers; a foreign sandbox and shared policy are not.
     use nestbox_control_api::services::policy_service;
-    assert!(policy_service::allow_destination(&ctx, &eve, one.id, "example.com", Some(443), None).await.is_ok());
-    assert!(policy_service::allow_destination(&ctx, &eve, two.id, "example.com", Some(443), None).await.is_err());
+    assert!(policy_service::allow_destination(&ctx, &eve, one.id, "example.com", Some(443), None, None).await.is_ok());
+    assert!(policy_service::allow_destination(&ctx, &eve, two.id, "example.com", Some(443), None, None).await.is_err());
     assert!(policy_service::open_window(&ctx, &eve, Some(one.id), Some(5), "audit", "all", "testing").await.is_ok());
     assert!(policy_service::open_window(&ctx, &eve, Some(two.id), Some(5), "audit", "all", "testing").await.is_err());
     assert!(policy_service::open_window(&ctx, &eve, None, Some(5), "audit", "all", "everyone").await.is_err(), "the environment-wide switch is not hers");

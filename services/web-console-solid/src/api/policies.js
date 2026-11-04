@@ -43,7 +43,14 @@ export function drafts() {
 }
 
 export function allowDestination(sandboxId, body) {
-  return request(`sandboxes/${sandboxId}/allow`, { method: 'POST', body });
+  // One click releases the site, not one host name: `google.com` redirects to
+  // `www.google.com`, and a page pulls its subresources from hosts of its own. The
+  // server widens `host` to `*.host` with every port; a caller that wants the exact
+  // destination sends `cover: 'host'`.
+  return request(`sandboxes/${sandboxId}/allow`, {
+    method: 'POST',
+    body: { cover: 'site', ...body },
+  });
 }
 
 export function draftFromEvent(event, sandboxId) {

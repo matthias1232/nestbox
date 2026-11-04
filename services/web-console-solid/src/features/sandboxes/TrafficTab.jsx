@@ -22,14 +22,15 @@ export default function TrafficTab(props) {
 
   // One click: the rule is created enabled and the decider reads it on its next
   // question (the proxy caches an answer for a few seconds). Undo deletes it.
-  async function allow(event, anyPort = false) {
+  async function allow(event, exactHost = false) {
     setMessage(null);
     setError(null);
     try {
       const rule = await policies.allowDestination(props.sandbox.id, {
         host: event.host,
-        port: anyPort ? null : event.port,
+        port: exactHost ? event.port : null,
         protocol: event.channel === 'tunnel' ? 'tcp' : event.protocol,
+        cover: exactHost ? 'host' : 'site',
       });
       setUndo(rule);
       setMessage(`Allowed ${rule.host}${rule.port ? `:${rule.port}` : ''} for this sandbox. It is active within a few seconds and listed under Policies → Rules that apply.`);
@@ -83,7 +84,7 @@ export default function TrafficTab(props) {
                     <td class="mono small">{e.status ?? '—'}</td>
                     <td>{dlpBadge(e.dlp)}</td>
                     <td class="small muted">{e.reason}</td>
-                    <td><Show when={e.decision === 'deny'}><button class="tiny primary" onClick={() => allow(e)}>Allow</button> <button class="tiny secondary" title="Allow this host on every port" onClick={() => allow(e, true)}>any port</button></Show></td>
+                    <td><Show when={e.decision === 'deny'}><button class="tiny primary" title="Allow this whole site on every port" onClick={() => allow(e)}>Allow site</button> <button class="tiny secondary" title="Allow only this host on this port" onClick={() => allow(e, true)}>exact</button></Show></td>
                   </tr>
                 )}
               </For>

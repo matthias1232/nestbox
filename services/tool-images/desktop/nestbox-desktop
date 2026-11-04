@@ -42,21 +42,48 @@ done
 dbus-launch --exit-with-session startxfce4 >/dev/null 2>&1 &
 
 # When the egress proxy inspects TLS, Chrome has to trust its CA. Chrome ignores
-# SSL_CERT_FILE and keeps its own store (NSS), so the certificate is added there,
-# only when the runner mounted one (an inspecting mode), never at build time.
+# SSL_CERT_FILE and keeps its own store (NSS), so the certificate is added there.
+# The outcome is written to $HOME/.nestbox/ca-state, because "the import did not
+# happen" is not visible anywhere else: Chrome then fails the handshake with a
+# certificate error while the proxy has already logged the request as allowed, so
+# no alert and no policy entry explains what the user sees (ADR 0069).
+STATE_DIR="$HOME/.nestbox"
+mkdir -p "$STATE_DIR"
 if [ -r /run/secrets/egress-ca.crt ]; then
-  certutil -d "sql:$HOME/.pki/nssdb" -L >/dev/null 2>&1 || certutil -d "sql:$HOME/.pki/nssdb" -N --empty-password
-  certutil -d "sql:$HOME/.pki/nssdb" -D -n nestbox-egress >/dev/null 2>&1 || true
-  certutil -d "sql:$HOME/.pki/nssdb" -A -t "C,," -n nestbox-egress -i /run/secrets/egress-ca.crt
+  {
+    certutil -d "sql:$HOME/.pki/nssdb" -L >/dev/null 2>&1 ||
+      certutil -d "sql:$HOME/.pki/nssdb" -N --empty-password
+    certutil -d "sql:$HOME/.pki/nssdb" -D -n nestbox-egress >/dev/null 2>&1 || true
+    certutil -d "sql:$HOME/.pki/nssdb" -A -t "C,," -n nestbox-egress -i /run/secrets/egress-ca.crt
+  } >/dev/null 2>&1
+  # Verify rather than assume: certutil exits 0 on some broken databases.
+  if certutil -d "sql:$HOME/.pki/nssdb" -L -n nestbox-egress >/dev/null 2>&1; then
+    printf 'trusted\n' > "$STATE_DIR/ca-state"
+  else
+    printf 'failed\n' > "$STATE_DIR/ca-state"
+    echo "nestbox-desktop: the egress CA is mounted but Chrome does not trust it" >&2
+  fi
+else
+  printf 'missing\n' > "$STATE_DIR/ca-state"
+  echo "nestbox-desktop: no /run/secrets/egress-ca.crt; inspected sites will fail their TLS handshake" >&2
+fi
+
+# The proxy comes from the environment, which the control API writes for this
+# runtime (a container sandbox names the compose service, a gateway sandbox names
+# the host). Passing it as a flag as well keeps a Chrome that ignores the
+# variables from silently going direct.
+CHROME_PROXY="${HTTPS_PROXY:-${https_proxy:-}}"
+CHROME_ARGS=(--no-sandbox --disable-dev-shm-usage --no-first-run --no-default-browser-check
+  --disable-features=Translate --password-store=basic
+  --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222
+  --user-data-dir="$PROFILE" --start-maximized)
+if [ -n "$CHROME_PROXY" ]; then
+  CHROME_ARGS+=(--proxy-server="$CHROME_PROXY" --proxy-bypass-list="localhost;127.0.0.1;::1")
 fi
 
 (
   while true; do
-    google-chrome \
-      --no-sandbox --disable-dev-shm-usage --no-first-run --no-default-browser-check \
-      --disable-features=Translate --password-store=basic \
-      --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 \
-      --user-data-dir="$PROFILE" --start-maximized about:blank >/dev/null 2>&1
+    google-chrome "${CHROME_ARGS[@]}" about:blank >/dev/null 2>&1
     sleep 2
   done
 ) &

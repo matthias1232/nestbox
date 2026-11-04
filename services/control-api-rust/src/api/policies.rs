@@ -178,6 +178,9 @@ pub struct AllowRequest {
     pub host: String,
     pub port: Option<i32>,
     pub protocol: Option<String>,
+    /// `site` (default) covers every host under the domain and every port,
+    /// `host` keeps the exact destination.
+    pub cover: Option<String>,
 }
 
 /// Let one destination through for one sandbox, in one step.
@@ -194,6 +197,7 @@ pub async fn allow_destination(
         &body.host,
         body.port,
         body.protocol.as_deref(),
+        body.cover.as_deref(),
     )
     .await?;
     Ok(Json(rule))

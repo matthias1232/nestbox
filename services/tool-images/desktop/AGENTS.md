@@ -12,7 +12,7 @@ time; both look at the same framebuffer.
 | File | Responsibility |
 |---|---|
 | `install.sh` | apt packages, Chrome, Node 22, `chrome-devtools-mcp` |
-| `nestbox-desktop` | starts Xtigervnc, re-applies the saved monitor layout, then XFCE and Chrome |
+| `nestbox-desktop` | starts Xtigervnc, re-applies the saved monitor layout, imports the egress CA into Chrome's NSS store, then XFCE and Chrome with the proxy as a flag |
 | `nestbox-display` | monitor layouts: `get`, `set`, `add`, `remove`, `resize`, `move`, `mode`, `span`, `place` |
 | `test_nestbox_display.py` | the layout arithmetic and validation, against captured `xrandr` output |
 | `nestbox-desktop-mcp` | the `desktop-control` MCP server: 19 tools over stdio |
@@ -70,6 +70,16 @@ on (or `null` for the black corner of an L shape).
    keeps serving.
 6. **Standard library only.** No install step beyond copying the file, so a
    rebuild cannot depend on a package index.
+7. **Chrome trusts the egress CA or the desktop says so.** `nestbox-desktop`
+   imports `/run/secrets/egress-ca.crt` into `~/.pki/nssdb` and then *verifies*
+   it with `certutil -L -n nestbox-egress`; the outcome goes to
+   `~/.nestbox/ca-state` (`trusted` / `failed` / `missing`). Without that file the
+   failure is invisible: the proxy logs the request as allowed, Chrome shows a
+   certificate error, and nothing explains it (ADR 0069).
+8. **The proxy is a flag, not only an inherited variable.** Chrome gets
+   `--proxy-server` from the environment the control API wrote for this runtime,
+   plus a loopback bypass list. A Chrome that ignored the variables would
+   otherwise go direct and bypass every decision.
 
 ## Limits
 

@@ -1273,6 +1273,15 @@ pub async fn act(
             if action == LifecycleAction::Start {
                 spawn_model_readiness(ctx, principal.environment_id, id);
             }
+            // The launcher reads `$HOME/.nestbox/env.sh` on every agent start, so
+            // rewriting the files after a start repairs a sandbox whose environment was
+            // written by an earlier version — no recreate needed. Best effort: the start
+            // itself succeeded and must not fail because a file could not be written.
+            if matches!(action, LifecycleAction::Start | LifecycleAction::Restart) {
+                if let Err(error) = write_agent_files(ctx, principal.environment_id, id).await {
+                    tracing::warn!(sandbox = %sandbox.name, code = error.code.0, "agent files not rewritten after start");
+                }
+            }
             Ok(settled)
         }
         Err(error) => {
@@ -2583,10 +2592,14 @@ pub async fn write_agent_files(
         .await?;
     let modes = crate::services::agent_auth_service::modes_for(ctx, environment_id, sandbox_id).await?;
     crate::domain::agent_auth::strip_for_modes(&mut environment, &modes);
-    let egress_env: BTreeMap<String, String> = if egress_mode.uses_proxy() {
-        egress_environment(&egress_proxy_url()).into_iter().collect()
-    } else {
-        BTreeMap::new()
+    // The address follows this sandbox's runtime, not the deploy-wide default:
+    // a container in `transparent` runs on Docker even when new sandboxes go to an
+    // OpenShell gateway, and `host.openshell.internal` does not resolve there. The
+    // wrong address is silent — Chrome reports a proxy error, no request reaches the
+    // proxy, and no policy gets a chance to answer (ADR 0069).
+    let egress_env: BTreeMap<String, String> = match sandbox_proxy_url(egress_mode, None) {
+        Some(proxy) => egress_environment(&proxy).into_iter().collect(),
+        None => BTreeMap::new(),
     };
     environment.extend(egress_env.clone());
 
