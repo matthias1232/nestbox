@@ -299,7 +299,9 @@ pub(crate) fn read_matchers(row: &sqlx::postgres::PgRow) -> Result<Vec<Matcher>,
 pub async fn list_rules(scope: &mut TenantScope<'_>) -> Result<Vec<NetworkRule>, StoreError> {
     let sql = format!(
         "SELECT {RULE_COLUMNS} FROM network_rules
-          WHERE environment_id = $1 ORDER BY priority, name"
+          WHERE environment_id = $1
+            AND (expires_at IS NULL OR expires_at > now())
+          ORDER BY priority, name"
     );
     let rows = sqlx::query(&sql)
         .bind(scope.environment_id())
@@ -319,7 +321,9 @@ pub async fn rules_for_sandbox(
 ) -> Result<Vec<NetworkRule>, StoreError> {
     let sql = format!(
         "SELECT {RULE_COLUMNS} FROM network_rules
-          WHERE environment_id = $1 AND sandbox_id = $2 ORDER BY priority, name"
+          WHERE environment_id = $1 AND sandbox_id = $2
+            AND (expires_at IS NULL OR expires_at > now())
+          ORDER BY priority, name"
     );
     let rows = sqlx::query(&sql)
         .bind(scope.environment_id())
@@ -390,6 +394,107 @@ pub async fn delete_rule(scope: &mut TenantScope<'_>, id: Uuid) -> Result<(), St
     } else {
         Ok(())
     }
+}
+
+/// Give one rule an end, or take the end away with `None`.
+///
+/// Expiry is a column of its own rather than a second rule kind: the rule stays
+/// an ordinary allow that every reader already understands, and only the reads
+/// that decide, compile, or display rules need to know that it can stop
+/// applying. `NotFound` means the rule is gone or belongs to another tenant,
+/// which the caller reports the same way.
+pub async fn set_expiry(
+    scope: &mut TenantScope<'_>,
+    rule_id: Uuid,
+    expires_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<(), StoreError> {
+    let affected = sqlx::query(
+        "UPDATE network_rules SET expires_at = $1 WHERE environment_id = $2 AND id = $3",
+    )
+    .bind(expires_at)
+            .bind(scope.environment_id())
+            .bind(rule_id)
+            .execute(scope.connection())
+            .await?
+            .rows_affected();
+    if affected == 0 {
+        Err(StoreError::NotFound)
+    } else {
+        Ok(())
+    }
+}
+
+/// The rules of one sandbox that still expire, soonest first.
+///
+/// Only rows with a deadline are returned: the console shows these as the
+/// "allowed for now" list, and a permanent rule does not belong there. The
+/// ordering is by time left, so the one that ends first is the one an operator
+/// sees first.
+pub async fn expiring_for_sandbox(
+    scope: &mut TenantScope<'_>,
+    sandbox_id: Uuid,
+) -> Result<Vec<(Uuid, String, Option<i32>, Option<chrono::DateTime<chrono::Utc>>)>, StoreError> {
+    let rows = sqlx::query(
+        "SELECT id, host, port, expires_at FROM network_rules
+          WHERE environment_id = $1 AND sandbox_id = $2
+            AND expires_at IS NOT NULL AND expires_at > now()
+          ORDER BY expires_at ASC, host ASC",
+    )
+    .bind(scope.environment_id())
+    .bind(sandbox_id)
+    .fetch_all(scope.connection())
+    .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push((
+            row.try_get("id")?,
+            row.try_get("host")?,
+            row.try_get("port")?,
+            row.try_get("expires_at")?,
+        ));
+    }
+    Ok(out)
+}
+
+/// Every rule whose time is up, across all environments.
+///
+/// The reconcile pass runs without a request and therefore without a tenant, and
+/// expiry is the one maintenance job that must look into every tenant. It
+/// cannot use a privileged read: `environments` is global by design, so the pass
+/// walks that small table and opens an ordinary scoped transaction per
+/// environment, exactly as the sandbox lookups do. Row-level security then
+/// applies to each read rather than being bypassed.
+///
+/// The tuple is `(environment, rule, sandbox)`; the sandbox is `None` for a rule
+/// that is not bound to one.
+pub async fn due_rules(
+    pool: &sqlx::PgPool,
+) -> Result<Vec<(Uuid, Uuid, Option<Uuid>)>, StoreError> {
+    let environments: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM environments ORDER BY created_at, id")
+            .fetch_all(pool)
+            .await?;
+    let mut out = Vec::new();
+    for environment_id in environments {
+        let mut scope = TenantScope::begin(pool, environment_id).await?;
+        let rows = sqlx::query(
+            "SELECT id, sandbox_id FROM network_rules
+              WHERE environment_id = $1
+                AND expires_at IS NOT NULL AND expires_at <= now()",
+        )
+        .bind(scope.environment_id())
+        .fetch_all(scope.connection())
+        .await?;
+        for row in rows {
+            out.push((
+                environment_id,
+                row.try_get("id")?,
+                row.try_get("sandbox_id")?,
+            ));
+        }
+        scope.commit().await?;
+    }
+    Ok(out)
 }
 
 /// A stable hash of a compiled rule set.

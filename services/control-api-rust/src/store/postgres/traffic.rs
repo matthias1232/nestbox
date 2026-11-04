@@ -1054,6 +1054,7 @@ pub async fn effective_rules(
           WHERE r.environment_id = $1
             AND r.enabled
             AND (r.sandbox_id = $2 OR r.sandbox_id IS NULL)
+            AND (r.expires_at IS NULL OR r.expires_at > now())
           ORDER BY r.priority ASC, r.host ASC, r.name ASC
           LIMIT $3",
     )
