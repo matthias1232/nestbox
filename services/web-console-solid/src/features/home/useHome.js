@@ -11,6 +11,7 @@ import * as nodesApi from '../../api/nodes.js';
 import * as systemApi from '../../api/system.js';
 import * as cluster from '../../api/cluster.js';
 import * as control from '../../api/control.js';
+import { RANK } from '../../navigation.js';
 
 const EMPTY = {
   sandboxes: [],
@@ -22,17 +23,21 @@ const EMPTY = {
   windows: 0,
 };
 
-export function useHome() {
+export function useHome(role) {
   const [data, setData] = createSignal(EMPTY);
   const [loading, setLoading] = createSignal(false);
   const [errors, setErrors] = createSignal([]);
+
+  // The system containers are operator-only in the menu. Asking for them as a
+  // viewer would turn a permission into an alert, which is noise, not a fault.
+  const maySeeSystem = () => (RANK[role] ?? 0) >= RANK.operator;
 
   async function load() {
     setLoading(true);
     const [boxes, nodeList, components, graph, summaries] = await Promise.allSettled([
       sandboxes.list({ limit: 50 }),
       nodesApi.list(),
-      systemApi.components(),
+      maySeeSystem() ? systemApi.components() : Promise.resolve({ items: [] }),
       cluster.topology('15m'),
       control.overview(),
     ]);

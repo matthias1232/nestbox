@@ -15,8 +15,10 @@ redraw the frame.
 | `Topbar.jsx` | Breadcrumb, command palette trigger, density toggle |
 | `Breadcrumb.jsx` | The path from the platform to the current screen |
 | `PageHeader.jsx` | A page's title, subtitle, and primary actions |
-| `CommandPalette.jsx` | Jump to a screen or a documentation page with `Ctrl/Cmd+K` |
+| `CommandPalette.jsx` | Jump to a screen, a guide, or a sandbox with `Ctrl/Cmd+K`; type and state filters |
+| `usePaletteSearch.js` | Reads sandboxes once when the palette opens, and filters them by name and state |
 | `density.js` | Comfort/compact preference, remembered in `localStorage` |
+| `ShortcutsPage.jsx` | The keys the console actually implements |
 
 ## Rules
 

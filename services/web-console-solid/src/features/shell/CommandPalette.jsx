@@ -1,18 +1,46 @@
-// Jump to any screen or documentation page with Ctrl/Cmd+K.
+// Jump to any screen, guide, or sandbox with Ctrl/Cmd+K.
 //
-// The palette is a filtered list, not a search engine: it matches the labels of
-// the menu and the docs, so a hit is always something the console can actually
-// open. A real search would need a server endpoint; this is the useful half
-// that works offline and cannot promise more than it has.
+// The palette is a filtered list, not a search engine. Screens and guides come
+// from the menu and the shipped documentation, so a hit is always something the
+// console can open without a request. Sandboxes come from the same paged
+// endpoint the list uses, read once when the palette opens, so typing never
+// turns into a request per letter.
+//
+// Type and status are two independent filters: narrowing to "sandboxes" and
+// "running" is the common way to find the box a person means.
 
-import { For, Show, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
+import { For, Show, createMemo, createSignal, createEffect, on, onCleanup, onMount } from 'solid-js';
 import { DOCS } from '../docs/content.js';
+import { usePaletteSearch, filterSandboxes } from './usePaletteSearch.js';
+
+const TYPES = [
+  { id: 'all', label: 'Everything' },
+  { id: 'screens', label: 'Screens & guides' },
+  { id: 'sandboxes', label: 'Sandboxes' },
+];
+
+const STATUSES = [
+  { id: '', label: 'Any state' },
+  { id: 'running', label: 'Running' },
+  { id: 'stopped', label: 'Stopped' },
+];
 
 export default function CommandPalette(props) {
+  const search = usePaletteSearch();
   const [query, setQuery] = createSignal('');
   const [cursor, setCursor] = createSignal(0);
+  const [type, setType] = createSignal('all');
+  const [status, setStatus] = createSignal('');
 
-  const entries = createMemo(() => {
+  createEffect(on(props.open, (open) => {
+    if (open) {
+      setQuery('');
+      setCursor(0);
+      search.load();
+    }
+  }));
+
+  const screenEntries = createMemo(() => {
     const routes = (props.routes || []).map((route) => ({
       kind: 'route',
       id: route.id,
@@ -27,12 +55,25 @@ export default function CommandPalette(props) {
       hint: 'Documentation',
       run: () => props.onOpenDocs(doc.slug),
     }));
-    const all = [...routes, ...docs];
+    return [...routes, ...docs];
+  });
+
+  const sandboxEntries = createMemo(() => filterSandboxes(search.items(), query(), status())
+    .map((box) => ({
+      kind: 'sandbox',
+      id: box.id,
+      label: box.name,
+      hint: box.status || 'sandbox',
+      run: () => props.onOpenSandbox(box.id),
+    })));
+
+  const entries = createMemo(() => {
     const needle = query().trim().toLowerCase();
-    if (!needle) return all;
-    return all.filter((entry) =>
-      `${entry.label} ${entry.hint}`.toLowerCase().includes(needle),
-    );
+    const screens = type() === 'sandboxes'
+      ? []
+      : screenEntries().filter((entry) => !needle || `${entry.label} ${entry.hint}`.toLowerCase().includes(needle));
+    const boxes = type() === 'screens' ? [] : sandboxEntries();
+    return [...screens, ...boxes];
   });
 
   function move(delta) {
@@ -80,13 +121,46 @@ export default function CommandPalette(props) {
           <input
             class="palette-input"
             autofocus
-            placeholder="Jump to a screen or a guide…"
+            aria-label="Search screens, guides, and sandboxes"
+            placeholder="Jump to a screen, a guide, or a sandbox…"
             value={query()}
             onInput={(event) => {
               setQuery(event.currentTarget.value);
               setCursor(0);
             }}
           />
+
+          <div class="palette-filters">
+            <div class="palette-chips" role="group" aria-label="Filter by type">
+              <For each={TYPES}>
+                {(option) => (
+                  <button
+                    class="palette-chip"
+                    aria-pressed={type() === option.id}
+                    onClick={() => { setType(option.id); setCursor(0); }}
+                  >
+                    {option.label}
+                  </button>
+                )}
+              </For>
+            </div>
+            <Show when={type() !== 'screens'}>
+              <div class="palette-chips" role="group" aria-label="Filter by state">
+                <For each={STATUSES}>
+                  {(option) => (
+                    <button
+                      class="palette-chip"
+                      aria-pressed={status() === option.id}
+                      onClick={() => { setStatus(option.id); setCursor(0); }}
+                    >
+                      {option.label}
+                    </button>
+                  )}
+                </For>
+              </div>
+            </Show>
+          </div>
+
           <ul class="palette-list" role="listbox">
             <For each={entries()}>
               {(entry, index) => (
@@ -104,7 +178,12 @@ export default function CommandPalette(props) {
               )}
             </For>
             <Show when={entries().length === 0}>
-              <li class="palette-empty muted small">Nothing matches “{query()}”.</li>
+              <li class="palette-empty muted small">
+                {search.loading() ? 'Reading sandboxes…' : `Nothing matches “${query()}”.`}
+              </li>
+            </Show>
+            <Show when={search.error()}>
+              <li class="palette-empty muted small">Sandboxes unavailable: {search.error()}</li>
             </Show>
           </ul>
           <p class="palette-foot muted small">

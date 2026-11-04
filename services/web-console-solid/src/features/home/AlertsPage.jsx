@@ -10,6 +10,7 @@ import PageHeader from '../shell/PageHeader.jsx';
 import Panel from '../../components/Panel.jsx';
 import Empty from '../../components/Empty.jsx';
 import Segmented from '../../components/Segmented.jsx';
+import { docsPath, navigate } from '../../routing.js';
 import { useHome, alertsFor } from './useHome.js';
 import './home.css';
 
@@ -20,7 +21,7 @@ const TONES = [
 ];
 
 export default function AlertsPage(props) {
-  const state = useHome();
+  const state = useHome(props.role);
   const [tone, setTone] = createSignal('');
   const all = createMemo(() => alertsFor(state.data(), state.errors()));
   const shown = createMemo(() => (tone() ? all().filter((alert) => alert.tone === tone()) : all()));
@@ -36,7 +37,12 @@ export default function AlertsPage(props) {
       <PageHeader
         title="Alerts"
         subtitle="Nodes, sandboxes, and platform containers that are not healthy, plus every source that could not be read."
-        actions={<button class="secondary" onClick={() => state.load()}>{state.loading() ? 'Refreshing…' : 'Refresh'}</button>}
+        actions={
+          <>
+            <button class="secondary" onClick={() => navigate(docsPath('troubleshooting'))}>What to do</button>
+            <button class="secondary" onClick={() => state.load()}>{state.loading() ? 'Refreshing…' : 'Refresh'}</button>
+          </>
+        }
       />
 
       <Segmented

@@ -256,7 +256,7 @@ export default function App() {
                       </Show>
                       <Show when={!place().kind}>
                         <Show when={route() === 'home'}>
-                          <HomePage onOpen={openRoute} />
+                          <HomePage onOpen={openRoute} role={session.identity()?.role} />
                         </Show>
                         <Show when={route() === 'sandboxes'}>
                           <SandboxListPage
@@ -292,7 +292,7 @@ export default function App() {
                         <Show when={route() === 'live'}><LivePage /></Show>
                         <Show when={route() === 'usage'}><UsagePage /></Show>
                         <Show when={route() === 'logs'}><LogsPage role={session.identity()?.role} /></Show>
-                        <Show when={route() === 'alerts'}><AlertsPage /></Show>
+                        <Show when={route() === 'alerts'}><AlertsPage role={session.identity()?.role} /></Show>
                         <Show when={route() === 'docs'}><DocsPage /></Show>
                         <Show when={route() === 'shortcuts'}><ShortcutsPage /></Show>
                       </Show>
@@ -311,6 +311,7 @@ export default function App() {
             onClose={() => setPaletteOpen(false)}
             onPick={openRoute}
             onOpenDocs={openDocs}
+            onOpenSandbox={openAdmin}
           />
         </Show>
       </Show>

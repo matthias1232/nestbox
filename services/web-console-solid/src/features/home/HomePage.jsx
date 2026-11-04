@@ -14,7 +14,7 @@ import { useHome, alertsFor } from './useHome.js';
 import './home.css';
 
 export default function HomePage(props) {
-  const state = useHome();
+  const state = useHome(props.role);
   const alerts = createMemo(() => alertsFor(state.data(), state.errors()));
   const healthyNodes = createMemo(
     () => state.data().nodes.filter((node) => node.status === 'online').length,
@@ -32,7 +32,10 @@ export default function HomePage(props) {
         title="Home"
         subtitle="The platform at a glance. Every number is the server's; a source that failed says so."
         actions={
-          <button class="primary" onClick={() => props.onOpen('sandboxes')}>New sandbox</button>
+          <>
+            <button class="secondary" onClick={() => props.onOpen('docs')}>Getting started</button>
+            <button class="primary" onClick={() => props.onOpen('sandboxes')}>New sandbox</button>
+          </>
         }
       />
 
@@ -124,6 +127,7 @@ export default function HomePage(props) {
           <TopologyGraph
             nodes={state.data().topology.nodes.slice(0, 80)}
             edges={state.data().topology.edges}
+            onDestination={() => props.onOpen('policies')}
           />
         </Show>
       </Panel>
