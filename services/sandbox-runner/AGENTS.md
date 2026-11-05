@@ -154,13 +154,21 @@ Three rules hold it together:
 3. **Nothing is logged or recorded.** The control API keeps who/when/how long
    (ADR 0023); a keystroke in a log line here would undo that.
 
+Whether the image has `tmux` decides what a tab is: `tmux new-session -A` makes
+it survive a reload, a plain `bash` is the honest fallback for an image without
+it. `has_tmux()` asks once per container and caches the answer, because the
+answer is a property of the image, not of a command; the console draws one
+`.terminal-durable-note` per sandbox from the tab list. A recreated container has
+a new id and is asked again, so a rebuilt image never inherits the old answer.
+
 The endpoint requires the node token in the handshake (`Sec-WebSocket-Protocol`
 or the `token` query parameter), read from `NESTBOX_NODE_TOKEN_FILE` when one is
 configured and from `NESTBOX_NODE_TOKEN` otherwise, and refuses every connection
 when neither is set: the runner is also on the sandbox network, so an
 open terminal endpoint there would be a shell into every neighbour.
 `NESTBOX_TERMINAL_IDLE_SECONDS` exists so a test can watch the idle close in
-seconds instead of half an hour.
+seconds instead of half an hour; the live ten-minute check is
+`deploy/scripts/terminal-idle-check.py`.
 
 ## Files
 
@@ -180,7 +188,7 @@ seconds instead of half an hour.
 | `app/vnc.py` | The desktop transport: node token, then a fixed `python3` bridge in the container copies bytes between `127.0.0.1:5900` and the WebSocket; nothing is recorded. With `?view=1`, `RfbClientFilter` lets the RFB handshake and framebuffer requests through and drops every key, pointer, clipboard and resize message |
 | `app/inventory.py` | Runs the probe and parses its sections |
 | `app/inventory.sh` | The fixed probe script, executed inside the container |
-| `app/terminal.py` | The browser terminal: node token, PTY pump, resize, idle close |
+| `app/terminal.py` | The browser terminal: node token, PTY pump, resize, idle close, and the tmux probe that decides between a durable tab and a plain shell (asked once per container) |
 | `app/remote_ssh.py` | `POST /v1/remote/ssh-run`: one script over SSH on a machine that is not a node yet, credentials used once |
 | `tests/test_terminal.py` | The pump and the frame rules, without FastAPI and without Docker (`python3 -m unittest discover -s tests -t .`) |
 | `tests/test_ca_mounts.py` | Which egress modes get the CA and the bundle, and what the bundle contains |
