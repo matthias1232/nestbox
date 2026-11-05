@@ -4,7 +4,7 @@
 // lists only denials, grouped by destination, and offers the three answers a
 // denial has: open it for a while, draft a rule, or leave it and hide the row.
 
-import { For, Show } from 'solid-js';
+import { For, Show, createSignal } from 'solid-js';
 import { DURATIONS } from './useWindows.js';
 import { channelFor } from './useDecisions.js';
 
@@ -19,6 +19,9 @@ function age(ts) {
 
 export default function DecisionsPanel(props) {
   const decisions = props.decisions;
+  // The denial whose draft is being previewed. A draft is reviewed before it
+  // applies, so the operator sees the exact request before it is created.
+  const [preview, setPreview] = createSignal(null);
   return (
     <section class="decisions">
       <header class="controls">
@@ -119,7 +122,7 @@ export default function DecisionsPanel(props) {
                           class="tiny secondary"
                           disabled={decisions.busy()}
                           title="Draft a permanent rule; it is reviewed before it applies"
-                          onClick={() => decisions.draft(item)}
+                          onClick={() => setPreview(item)}
                         >
                           Draft rule
                         </button>
@@ -136,6 +139,49 @@ export default function DecisionsPanel(props) {
             </tbody>
           </table>
         </div>
+      </Show>
+
+      <Show when={preview()}>
+        {(item) => (
+          <div class="draft-card">
+            <div class="draft-head">
+              <h3>Send this rule draft?</h3>
+              <span class="mono small muted">
+                {decisions.preview(item()).method} {decisions.preview(item()).path}
+              </span>
+            </div>
+            <p class="small">
+              <span class="mono">
+                {item().host}
+                {item().port ? `:${item().port}` : ''}
+              </span>{' '}
+              from{' '}
+              <span class="mono">
+                {item().sandbox_name || item().sandbox_id || 'the environment'}
+              </span>
+              .
+            </p>
+            <p class="muted small">
+              This creates a draft that an operator reviews and approves; it does not change the
+              policy now. This is the exact body the console sends.
+            </p>
+            <pre>{JSON.stringify(decisions.preview(item()).body, null, 2)}</pre>
+            <div class="actions">
+              <button
+                disabled={decisions.busy()}
+                onClick={() => {
+                  decisions.draft(item());
+                  setPreview(null);
+                }}
+              >
+                Send draft
+              </button>
+              <button class="secondary" onClick={() => setPreview(null)}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
       </Show>
     </section>
   );
