@@ -13,9 +13,10 @@ evaluation windows, plus live chats, the topology and the shared terminals.
 | `useWorkbox.js` | `useWorkbox` (sandbox row + control summary, polling and events) and `useMyBoxes` (the list plus the cheap overview); `splitByOwner` for "Mine" |
 | `AgentsCard.jsx` | one row per agent: subscription ↔ gateway, sessions, restart |
 | `agents.js` | its pure logic: agent labels, the busy sentence of the switch dialog, the login line |
-| `NetworkCard.jsx` | the four proxy modes and the evaluation windows |
+| `NetworkCard.jsx` | the mode in one sentence, the one switch out of "allow everything", the evaluation windows and the recreate hint |
 | `AllowAllBanner.jsx` | the loud banner while everything is allowed |
 | `network.js` | the proxy modes, durations and banner sentence; pure, tested with `node --test network.test.js` |
+| `egressMode.js` | what each mode does in one sentence and the switch plan that says whether it moves the runtime; pure, tested with `node --test egressMode.test.js` |
 | `PrivacyCard.jsx` | The DLP findings of this sandbox for its owner: the dashboard and the masked log, collapsed by default |
 | `SessionsPanel.jsx` | all shared terminal tabs and the desktop |
 | `TerminalPopout.jsx`, `DesktopPopout.jsx` | the pop-out windows without a sidebar |
@@ -59,7 +60,7 @@ state stream, so a page or pop-out keeps one stream and no more.
 | `controlStrip.js`, `controlStrip.test.js` | Pure logic of the strip, the live log lines and the rules card: `stripState`, `nextAllowAllAction`, `logLine`, `laneAlerts`, `summarizeTraffic`, `notYetGranted`. `stripState` reads only the keys `/sandboxes/{id}/control` really answers (`egress`, `windows`, `allow_all`, `allow_all_until`, `recording`); the recording level comes from `recording.mode` (or a bare level string an older answer carries), and without it the strip says full. `logLine` reads a live stream frame (flat, tagged `type`/`kind`) and a history row (`detail`) |
 | `LiveLogCard.jsx` | 300 px live log of this sandbox with a red lane (`AlertPopup inline`), filter chips, Pause and pop-out; each row shows time, decision, kind, the destination (or hostname / model and status), protocol and binary |
 | `RulesFromLogCard.jsx` | "N destinations were seen, M would have been refused" and the bulk-draft button |
-| `NetworkCard.jsx` | now only the open evaluation windows and the recreate hint; the mode switch moved to the strip |
+| `NetworkCard.jsx` | the mode's sentence and the "Start blocking" switch (only while the proxy is off), the open evaluation windows and the recreate hint; the mode switch itself stays in the strip |
 | `ModelsCard.jsx` | "Add model" (in the card head, right of the title) offers the models the user holds and this sandbox lacks, with "Another endpoint" as the old free form; that form now also lists the chosen profile's own models in a searchable, capped picker (`modelPicker.js`), without taking the free text away |
 | `MyBoxesPage.jsx` | box cards with status, node, allow-all badge and Open / Shell / Desktop |
 

@@ -22,6 +22,7 @@ import { navigate } from '../../routing.js';
 import { createMemo, createSignal } from 'solid-js';
 import { groupStacks, possibleLeads, worstStatus } from './stacks.js';
 import { indexById, modeLabel } from './overview.js';
+import { modeEffect } from '../workbox/egressMode.js';
 import '../../styles/stacks.css';
 import '../../styles/sandbox-hierarchy.css';
 
@@ -194,7 +195,7 @@ export default function SandboxListPage(props) {
                       <Show when={summaries()[sandbox.id]} fallback={<span class="muted">—</span>}>
                         <span
                           class={`badge ${summaries()[sandbox.id].egress_mode === 'off_allow_all' ? 'bad' : 'info'}`}
-                          title="What the egress proxy does with this sandbox's traffic"
+                          title={modeEffect(summaries()[sandbox.id].egress_mode).sentence}
                         >
                           <i />{modeLabel(summaries()[sandbox.id].egress_mode)}
                         </span>
@@ -205,6 +206,7 @@ export default function SandboxListPage(props) {
                           </span>{' '}
                           <Countdown until={summaries()[sandbox.id].allow_all_until} />
                         </Show>
+                        <div class="muted small">{modeEffect(summaries()[sandbox.id].egress_mode).sentence}</div>
                       </Show>
                     </td>
                     <td class="small">
