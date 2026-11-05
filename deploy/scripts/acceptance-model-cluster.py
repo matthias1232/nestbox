@@ -259,9 +259,22 @@ HTTPServer(("127.0.0.1", port), Stub).serve_forever()
 """
 
 
+def stub_file(marker: str) -> str:
+    """Where the stub program for one marker lives inside the proxy container.
+
+    The program has line breaks, and an ssh hop joins every argument it gets
+    into one remote shell line, so the program cannot travel as an argument: the
+    remote shell would read it. It arrives on stdin instead (`tee` writes stdin
+    to the file) and the detached start passes only the path.
+    """
+    return f"/tmp/acc-stub-{marker}.py"
+
+
 def start_stub(port: int, marker: str) -> None:
     """Start one stub upstream on the proxy's loopback and wait until it answers."""
-    docker_ok(["exec", "-d", PROXY_CONTAINER, "python3", "-u", "-c", STUB, str(port), marker], timeout=60)
+    path = stub_file(marker)
+    docker_ok(["exec", "-i", PROXY_CONTAINER, "tee", path], stdin=STUB, timeout=60)
+    docker_ok(["exec", "-d", PROXY_CONTAINER, "python3", "-u", path, str(port), marker], timeout=60)
     probe = (
         "import urllib.request\n"
         f"print(urllib.request.urlopen('http://127.0.0.1:{port}/healthz', timeout=2).status)\n"
@@ -321,6 +334,26 @@ def stop_stub(port: int, marker: str) -> None:
     )
     try:
         proxy_python(program, timeout=30)
+    except AssertionError:
+        pass
+
+
+def stub_file_gone(marker: str) -> bool:
+    """True when the stub program written for that marker is no longer there."""
+    program = (
+        "import os\n"
+        f"print('gone' if not os.path.exists({stub_file(marker)!r}) else 'there')\n"
+    )
+    try:
+        return proxy_python(program, timeout=30).strip() == "gone"
+    except AssertionError:
+        return False
+
+
+def remove_stub_file(marker: str) -> None:
+    """Delete the stub program written for one marker (best effort)."""
+    try:
+        docker_ok(["exec", PROXY_CONTAINER, "rm", "-f", stub_file(marker)], timeout=30)
     except AssertionError:
         pass
 
@@ -471,7 +504,14 @@ def send(count: int) -> list[dict]:
         "                'member': answer.headers.get('x-nestbox-cluster-member'),\n"
         "                'served_by': payload.get('served_by')}))\n"
         "    except urllib.error.HTTPError as error:\n"
-        "        print(json.dumps({'index': index, 'status': error.code, 'member': None, 'served_by': None}))\n"
+        "        body = error.read() or b''\n"
+        "        code = None\n"
+        "        try:\n"
+        "            code = (json.loads(body).get('error') or {}).get('code')\n"
+        "        except (ValueError, AttributeError):\n"
+        "            pass\n"
+        "        print(json.dumps({'index': index, 'status': error.code, 'member': None,\n"
+        "            'served_by': None, 'error': code or body[:200].decode('utf-8', 'replace')}))\n"
         "    except OSError as error:\n"
         "        print(json.dumps({'index': index, 'status': 0, 'member': None, 'error': str(error)}))\n"
     )
@@ -533,6 +573,7 @@ def cleanup() -> str:
     ports = [int(port) for port in RUN["ports"]]
     for port, letter in zip(ports, "ab"):
         stop_stub(port, f"acc-{tag}-{letter}")
+        remove_stub_file(f"acc-{tag}-{letter}")
     # The cluster through the API, where it still exists.
     if cluster_id:
         status, payload = api(f"/model-clusters/{cluster_id}", "DELETE")
@@ -565,6 +606,8 @@ def cleanup() -> str:
     assert counts == [0] * len(probes), f"leftovers after cleanup: clusters/nodes/profiles/installs = {counts}"
     alive = [port for port in ports if not stub_down(port)]
     assert not alive, f"stub(s) still answering on {alive}"
+    left_files = [f"acc-{tag}-{letter}" for letter in "ab" if not stub_file_gone(f"acc-{tag}-{letter}")]
+    assert not left_files, f"stub program(s) still in the container: {left_files}"
     return "cluster, installs, profiles, nodes and both stubs are gone"
 
 
