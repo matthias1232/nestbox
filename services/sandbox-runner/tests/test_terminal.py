@@ -15,9 +15,11 @@ import asyncio
 import json
 import os
 import queue
+import socket as socket_module
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 
@@ -249,6 +251,59 @@ class SocketTimeoutTests(unittest.TestCase):
         self.assertIsNone(raw.timeout)
 
 
+class CloseTests(unittest.TestCase):
+    """A close has to reach the reader, or the runner's thread pool fills up.
+
+    Closing a socket does not wake a `recv` already blocked in another thread;
+    each session then kept one thread of the loop's pool, and after a handful of
+    viewers no terminal or desktop could be opened at all.
+    """
+
+    class Raw:
+        def __init__(self) -> None:
+            self.timeout = 60.0
+            self.shutdown_how = None
+            self.closed = False
+
+        def settimeout(self, value) -> None:
+            self.timeout = value
+
+        def recv(self, size: int) -> bytes:
+            return b""
+
+        def shutdown(self, how) -> None:
+            self.shutdown_how = how
+
+        def close(self) -> None:
+            self.closed = True
+
+    def test_close_shuts_the_socket_down_before_closing_it(self) -> None:
+        raw = self.Raw()
+        wrapper = types.SimpleNamespace(_sock=raw)
+        tm.PtySocket(wrapper).close()
+        self.assertEqual(raw.shutdown_how, socket_module.SHUT_RDWR)
+        self.assertTrue(raw.closed)
+
+    def test_fifty_closes_release_fifty_readers(self) -> None:
+        for _ in range(50):
+            left, right = socket_module.socketpair()
+            pty = tm.PtySocket(types.SimpleNamespace(_sock=left))
+            finished = threading.Event()
+
+            def reader() -> None:
+                try:
+                    pty.read()
+                except (EOFError, OSError):
+                    pass
+                finished.set()
+
+            threading.Thread(target=reader, daemon=True).start()
+            time.sleep(0.002)
+            pty.close()
+            self.assertTrue(finished.wait(2), "a close left its reader blocked")
+            right.close()
+
+
 class PumpTests(unittest.IsolatedAsyncioTestCase):
     async def run_pump(self, coroutine, pty: FakePty):
         """Await the pump and then unblock the reader thread.
@@ -341,6 +396,23 @@ class PumpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reason, "sandbox_stopped")
         # What reached the browser before the stream ended is kept.
         self.assertEqual(socket.output(), "bye")
+
+    async def test_a_browser_that_leaves_mid_output_ends_as_user(self) -> None:
+        """A send to a vanished browser is an ending, not a traceback.
+
+        Starlette raises `WebSocketDisconnect` from `send_text` once the client
+        closed. Letting it escape is what put a traceback in the log for every
+        closed terminal tab.
+        """
+
+        class ClosingBrowser(FakeWebSocket):
+            async def send_text(self, text: str) -> None:
+                raise tm.WebSocketDisconnect()
+
+        browser, pty = ClosingBrowser(), FakePty()
+        pty.emit(b"last line\n")
+        reason = await self.run_pump(tm.pump(browser, pty, lambda c, r: None, 30.0), pty)
+        self.assertEqual(reason, "user")
 
     async def test_a_read_timeout_is_not_the_end_of_the_shell(self) -> None:
         # A socket that brought its own timeout raises instead of blocking.

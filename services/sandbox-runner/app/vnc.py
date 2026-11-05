@@ -22,12 +22,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import socket
 import struct
 import uuid
 from typing import Any
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
+from app import openshell_backend as osh
 from app.gateway_exec import GatewayStream
 from app.terminal import CLOSE_INTERNAL, CLOSE_UNAUTHORIZED, get_container, node_token
 from app.workload import openshell_name
@@ -178,6 +180,21 @@ class ExecStream:
         self._socket.sendall(data)
 
     def close(self) -> None:
+        """Release the socket and wake a read that is waiting in it.
+
+        Closing a socket does not wake a `recv` that another thread is already
+        blocked in; that thread lives on with the closed descriptor and keeps a
+        slot of the loop's thread pool. After a handful of viewers every
+        `to_thread` call in the runner queued behind those threads, and the next
+        desktop stayed on "Connecting…" for good. `shutdown` ends the socket for
+        the reader too, so the thread returns and the slot is free again.
+        """
+        shutdown = getattr(self._socket, "shutdown", None)
+        if shutdown is not None:
+            try:
+                shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
         try:
             self._socket.close()
         except OSError:
@@ -204,11 +221,15 @@ def close_bridge(container: Any, tag: str) -> None:
     tag from `bridge_command` is killed explicitly. A failure here is logged and
     ignored: the viewer is already gone, and a leftover is better than an
     exception in the teardown path.
+
+    Through the gateway the kill is its own command and is waited for. Starting
+    a CLI and closing it at once killed only the CLI: the kill never ran, and
+    one bridge per viewer stayed connected to the desktop.
     """
     try:
         gateway = openshell_name(container.name)
         if gateway:
-            GatewayStream.open(gateway, bridge_kill_command(tag)).close()
+            osh.exec_command(gateway, bridge_kill_command(tag), workdir=None, timeout=10)
             return
         client = container.client
         created = client.api.exec_create(container.id, bridge_kill_command(tag), tty=False)
@@ -252,9 +273,29 @@ async def vnc(websocket: WebSocket, name: str) -> None:
     tag = uuid.uuid4().hex[:12]
     try:
         stream = await asyncio.to_thread(open_bridge, container, tag)
-    except DockerException as exc:
+    except (DockerException, osh.OpenShellError, OSError) as exc:
         await websocket.close(code=CLOSE_INTERNAL, reason=f"could not open the desktop: {exc}")
         return
+
+    closed = False
+
+    async def close_socket(code: int = CLOSE_NORMAL, reason: str = "") -> None:
+        """Close this socket exactly once.
+
+        A viewer that closes its tab reaches this function twice: once from the
+        direction that saw the disconnect and once from the teardown. Sending a
+        second close frame is a protocol error, and starlette answers the two
+        attempts with `WebSocketDisconnect` and `RuntimeError`. Neither is a
+        failure, and neither may end up in the log as a traceback.
+        """
+        nonlocal closed
+        if closed:
+            return
+        closed = True
+        try:
+            await websocket.close(code=code, reason=reason)
+        except (WebSocketDisconnect, RuntimeError, OSError):
+            pass
 
     async def to_browser() -> None:
         while True:
@@ -262,11 +303,21 @@ async def vnc(websocket: WebSocket, name: str) -> None:
                 data = await asyncio.to_thread(stream.read)
             except (EOFError, OSError):
                 return
-            await websocket.send_bytes(data)
+            if not data:
+                return
+            try:
+                await websocket.send_bytes(data)
+            except (WebSocketDisconnect, RuntimeError, OSError):
+                # The browser is gone; that is the end of this direction, not
+                # an error in the stream.
+                return
 
     async def to_desktop() -> None:
         while True:
-            message = await websocket.receive()
+            try:
+                message = await websocket.receive()
+            except (WebSocketDisconnect, RuntimeError, OSError):
+                return
             if message.get("type") == "websocket.disconnect":
                 return
             data = message.get("bytes")
@@ -276,7 +327,7 @@ async def vnc(websocket: WebSocket, name: str) -> None:
                     # An unknown client message in view-only mode: the safest
                     # answer is to end the stream, not to guess what it meant.
                     logger.warning("vnc: unknown client message in view-only mode; closing")
-                    await websocket.close(code=CLOSE_NORMAL, reason="unknown client message")
+                    await close_socket(CLOSE_NORMAL, "unknown client message")
                     return
                 if forwarded:
                     await asyncio.to_thread(stream.write, forwarded)
@@ -284,14 +335,21 @@ async def vnc(websocket: WebSocket, name: str) -> None:
     tasks = [asyncio.create_task(to_browser()), asyncio.create_task(to_desktop())]
     try:
         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-    except WebSocketDisconnect:
-        pass
     finally:
         for task in tasks:
             task.cancel()
+        # `stream.close` shuts the socket down before it closes it, which wakes
+        # the reader in `to_browser`; without that the thread would hold a slot
+        # of the loop's thread pool for the rest of the process.
         stream.close()
         await asyncio.to_thread(close_bridge, container, tag)
-        try:
-            await websocket.close(code=CLOSE_NORMAL)
-        except RuntimeError:
-            pass
+        await close_socket()
+        # Awaiting each task is what keeps asyncio from printing "Task exception
+        # was never retrieved" for a session that ended the way it should.
+        for task in tasks:
+            try:
+                await task
+            except (asyncio.CancelledError, WebSocketDisconnect, OSError):
+                pass
+            except Exception as exc:  # noqa: BLE001 - logged, never raised
+                logger.warning("vnc: stream ended: %s", exc)

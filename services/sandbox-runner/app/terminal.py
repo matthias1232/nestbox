@@ -39,6 +39,7 @@ import codecs
 import itertools
 import json
 import os
+import socket
 import threading
 import time
 
@@ -276,7 +277,20 @@ class PtySocket:
             self._raw.flush()
 
     def close(self) -> None:
-        """Release the socket. Closing it is also what unblocks a pending read."""
+        """Release the socket and wake a read that is waiting in it.
+
+        Closing a socket does not wake a `recv` that another thread is already
+        blocked in; `shutdown` ends it for the reader too. Without that the
+        pump's reader thread stayed blocked after every session and held a slot
+        of the loop's thread pool, until the next terminal or desktop could no
+        longer be opened.
+        """
+        shutdown = getattr(self._socket, "shutdown", None)
+        if shutdown is not None:
+            try:
+                shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
         for target in (self._socket, self._raw):
             closer = getattr(target, "close", None)
             if closer is None:
@@ -304,6 +318,21 @@ async def finish(websocket: WebSocket, reason: str, message: str | None = None) 
         await websocket.close(code=CLOSE_NORMAL, reason=reason)
     except (WebSocketDisconnect, RuntimeError, OSError):
         pass
+
+
+def _worker_outcome(task: asyncio.Task) -> None:
+    """Log, and thereby retrieve, how a pump worker ended.
+
+    Attached with `add_done_callback`. A cancelled worker is normal; so is one
+    that ended because the socket closed under it. Anything else is worth a line,
+    and reading `exception()` is what keeps asyncio from printing it later as an
+    unretrieved task exception.
+    """
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None and not isinstance(error, (WebSocketDisconnect, OSError)):
+        logger.warning("terminal: a pump worker ended: %s", error)
 
 
 async def pump(
@@ -354,7 +383,7 @@ async def pump(
         while True:
             try:
                 message = await websocket.receive()
-            except (RuntimeError, OSError):
+            except (WebSocketDisconnect, RuntimeError, OSError):
                 await events.put(("closed", "user"))
                 return
             if message.get("type") == "websocket.disconnect":
@@ -392,6 +421,11 @@ async def pump(
             await events.put(("input", len(raw_text)))
 
     workers = [asyncio.create_task(read_pty()), asyncio.create_task(read_browser())]
+    for worker in workers:
+        # Retrieving the outcome this way never blocks the pump and keeps a
+        # worker that ends with an error (a socket closed under it, the browser
+        # gone) out of asyncio's "exception was never retrieved" traceback.
+        worker.add_done_callback(_worker_outcome)
     reason = "user"
     try:
         while True:
@@ -414,17 +448,28 @@ async def pump(
 
             text = decoder.decode(payload)
             if text:
-                await websocket.send_text(text)
+                try:
+                    await websocket.send_text(text)
+                except (WebSocketDisconnect, RuntimeError, OSError):
+                    # The browser left. The session ends as "user", and the last
+                    # frame of a session nobody reads is not an error — letting
+                    # this escape is what put a traceback in the log for every
+                    # closed terminal tab.
+                    return "user"
     finally:
         for worker in workers:
             worker.cancel()
         # The reader thread stays blocked in the socket until the PTY closes,
         # which the caller does on its way out; cancelling the task alone would
-        # leak it.
+        # leak it. `PtySocket.close` shuts the socket down, which is what wakes
+        # that thread, so no slot of the loop's thread pool is held for good.
 
     trailing = decoder.decode(b"", final=True)
     if trailing:
-        await websocket.send_text(trailing)
+        try:
+            await websocket.send_text(trailing)
+        except (WebSocketDisconnect, RuntimeError, OSError):
+            return reason
     return reason
 
 
