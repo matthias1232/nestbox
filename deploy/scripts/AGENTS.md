@@ -37,6 +37,7 @@ unit test. Nothing here is imported by a service; each script is started by hand
 | `make-node-seed.sh` | Write a NoCloud seed ISO that makes a fresh cloud image join as a node. |
 | `make-proxmox-template.sh` | Prepare the Proxmox template rented nodes are cloned from. |
 | `publish-node-images.sh` | Put the images a joining node needs into the registry on this host. |
+| `proof-egress-websocket.py` | Prove that the inspected egress hop carries a WebSocket handshake: piped into a sandbox (`docker exec -i … python3 -`), it prints `connect:`, `tls:`, `handshake: HTTP/1.1 101` and `echo: OK`, and exits 1 at the step that failed. The decision is checked in the proxy's log. |
 | `set-inference-key.sh` | Place the inference credential where the seeded provider profile expects it. |
 | `sync-egress-ca.sh` | Copy this node's egress CA into every agent image context. |
 | `verify-model-serving.sh` | Acceptance: an install becomes an answering model server. |

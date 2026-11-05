@@ -90,7 +90,7 @@ sandbox ── CONNECT example.com:443 ──▶ listener `egress` :3128
                                           ▼
                                     listener `egress_terminated` :10000 (loopback, TLS)
                                           │  buffer → lua → ext_authz → dynamic_forward_proxy → router
-                                          │  (a WebSocket upgrade: lua → ext_authz → router)
+                                          │  (a WebSocket upgrade: lua-handshake → ext_authz → router)
                                           ▼
                                     the destination, verified against system roots
 ```
@@ -112,13 +112,22 @@ Three decisions were made here that are easy to get wrong:
   on the CONNECT route is what fixed it.
 * **The WebSocket upgrade names its filters instead of inheriting the chain.**
   An upgrade is only carried when it is declared in `upgrade_configs`, and Envoy
-  wants the filters themselves there, not their names. The list is `mcp.lua`,
+  wants the filters themselves there, not their names. The list is a Lua filter,
   `ext_authz` and `router` without the buffer filter, for the same reason as the
   bullet above: a body held in a buffer cannot also be a stream, and the frames
   of an upgraded connection travel as body. Everything that decides still runs,
-  so an upgraded connection is denied and logged like any other request. The
-  cost is that those three filters exist twice in the file; a change to one is a
-  change to both.
+  so an upgraded connection is denied and logged like any other request.
+* **The upgrade's Lua filter is an inline script, not `extensions/mcp.lua`.**
+  An upgraded request never completes its body — after the request headers the
+  bytes are the socket — and `mcp.lua` reads that body, so `handle:body()` yields
+  for the life of the connection. The chain never reached `ext_authz`, and the
+  CONNECT route's idle timeout then closed the tunnel: the client saw
+  `handshake: closed without a status line` and no decision was recorded. The
+  inline script does only the header work `mcp.lua` does before it reads a body:
+  strip a client-supplied `x-nestbox-*`, set `x-nestbox-source-ip` from the
+  socket, record the target and the MCP session. The header list must stay in
+  step with `mcp.lua`; what an upgraded request gives up is MCP body recognition,
+  which cannot run on a stream.
 
 ## Files
 

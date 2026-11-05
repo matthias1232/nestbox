@@ -92,20 +92,30 @@ caller that wants the narrow rule sends `cover: "host"`.
   not a destination to release.
 - The inspected hop upgrades WebSockets. `egress_terminated` carries an
   `upgrade_configs` entry for `websocket` and runs the filters that decide a
-  request (`mcp.lua`, `ext_authz`, `router`), so a `wss://` connection in
-  `transparent` is decided, logged and — with a rule for its host — allowed like
-  any other request. The buffer filter is left out of that upgrade on purpose: a
-  body held in a buffer cannot also be a stream, which is the same reason the
-  `CONNECT` routes disable it. This was the "WebSocket fails although its host is
-  allowed" case for speed tests and some editors.
+  request (a handshake-only Lua filter, `ext_authz`, `router`), so a `wss://`
+  connection in `transparent` is decided, logged and — with a rule for its host —
+  allowed like any other request. The buffer filter is left out of that upgrade
+  on purpose: a body held in a buffer cannot also be a stream, which is the same
+  reason the `CONNECT` routes disable it.
+- The upgrade's Lua filter is **not** `extensions/mcp.lua`. An upgraded request
+  never completes its body: the bytes after the headers are the socket, so
+  `handle:body()` in `mcp.lua` yields for as long as the connection lives. When
+  the upgrade list named `mcp.lua`, the chain stopped there, `ext_authz` was
+  never asked, and the tunnel's idle timeout closed the stream — the client's
+  trace was `CONNECT 200`, `TLSv1.3`, then `handshake: closed without a status
+  line`, with no decision in the log. The inline script in `envoy.yaml` does the
+  header half of `mcp.lua` and nothing that reads a body; keep the header list in
+  step with the file. The cost is that MCP body recognition does not run on an
+  upgraded connection, which is honest: a stream has no body to read.
 - A plain `ws://` is still not upgraded. It never reaches the inspecting hop
   (only `CONNECT` does), and the 3128 listener upgrades `CONNECT` alone, so the
   handshake leaves as a plain GET and the server answers 400. That listener is
   not a one-line change: it names its two Lua filters the same, and an upgrade
   filter list selects filters by name.
 - The hop's timers are unchanged. An upgraded socket that sits idle is still
-  closed by the route's idle timeout (60 s), so a client expecting to stay
-  silent for longer will drop and reconnect.
+  closed by the timers on the way there — the route's 60 s and the `CONNECT`
+  tunnel's 10 s — so a client that expects minutes of silence must send a
+  keepalive or reconnect.
 
 ## Check it on the box
 

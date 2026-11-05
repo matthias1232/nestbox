@@ -366,21 +366,84 @@ static_resources:
                 # The filters are listed instead of inherited, because Envoy
                 # needs the filters themselves and the default chain starts with
                 # the buffer filter: a buffer that holds a body cannot also pass
-                # a stream through, and a WebSocket is a stream. Everything that
-                # decides stays — `mcp.lua` drops a client-supplied `x-nestbox-*`
-                # header and `ext_authz` asks the control API — so an upgraded
-                # connection is decided, denied and logged like any other.
+                # a stream through, and a WebSocket is a stream.
                 #
-                # These are the same three filters as the chain below, in the
-                # same order. A change to one is a change to both.
+                # The Lua filter here is not `extensions/mcp.lua`, and that is
+                # the point of the script below. An upgraded request never
+                # completes its body: once the upgrade is requested, the bytes
+                # after the headers are the socket. `mcp.lua` reads the request
+                # body, `handle:body()` yields until the body is complete, and
+                # on an upgrade that is never — so the chain stalls before
+                # `ext_authz` is asked, and the tunnel's idle timeout closes the
+                # stream with no status line at all (`handshake: closed without
+                # a status line`, ADR 0069). The script below is the header half
+                # of `mcp.lua` and nothing that reads a body: drop a
+                # client-supplied `x-nestbox-*`, put the sandbox's address back
+                # from the socket, and record the target for the log. What an
+                # upgraded request gives up is MCP body recognition, which
+                # cannot run on a stream; the decision itself is unchanged.
+                #
+                # Keep the header list in step with `mcp.lua`. These are the
+                # same three filters as the chain below, in the same order; only
+                # the Lua source differs, for the reason above.
                 upgrade_configs:
                   - upgrade_type: websocket
                     filters:
                       - name: envoy.filters.http.lua
                         typed_config:
                           "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua
-                          default_source_code:
-                            filename: /tmp/mcp.lua
+                          inline_code: |
+                            -- The header work of `mcp.lua`, without `handle:body()`.
+                            local function set(handle, name, value)
+                              if value == nil or value == "" then
+                                return
+                              end
+                              handle:streamInfo():dynamicMetadata():set("nestbox", name, value)
+                            end
+
+                            local function split_authority(authority)
+                              if not authority then
+                                return nil, nil
+                              end
+                              authority = string.gsub(authority, "^%s*", "")
+                              authority = string.gsub(authority, "%s*$", "")
+                              if string.sub(authority, 1, 1) == "[" then
+                                local host, port = string.match(authority, "^%[([^%]]+)%]:?(%d*)$")
+                                if port == "" then
+                                  port = nil
+                                end
+                                return host, port
+                              end
+                              local host, port = string.match(authority, "^([^:]+):?(%d*)$")
+                              if port == "" then
+                                port = nil
+                              end
+                              return host, port
+                            end
+
+                            function envoy_on_request(handle)
+                              -- Who is asking is the connection's address, not
+                              -- anything the client wrote.
+                              local request_headers = handle:headers()
+                              request_headers:remove("x-nestbox-sandbox")
+                              request_headers:remove("x-nestbox-sandbox-id")
+                              request_headers:remove("x-nestbox-node")
+                              request_headers:remove("x-nestbox-node-token")
+                              request_headers:remove("x-nestbox-source-ip")
+                              request_headers:remove("x-nestbox-inspect")
+                              local info = handle:streamInfo()
+                              local peer = info:downstreamRemoteAddress() or info:downstreamDirectRemoteAddress()
+                              if peer then
+                                local address = string.match(peer, "^(.-):%d+$") or peer
+                                request_headers:add("x-nestbox-source-ip", address)
+                              end
+
+                              local headers = handle:headers()
+                              local host, port = split_authority(headers:get(":authority"))
+                              set(handle, "target_host", host)
+                              set(handle, "target_port", port)
+                              set(handle, "mcp_session_id", headers:get("mcp-session-id"))
+                            end
                       - name: envoy.filters.http.ext_authz
                         typed_config:
                           "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz
