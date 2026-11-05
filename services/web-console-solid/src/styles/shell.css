@@ -92,7 +92,10 @@
 .cc-topbar button:focus-visible, .cc-topbar a:focus-visible, .cc-topbar select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 /* Context picker reads as a breadcrumb: `PLATFORM ▸ Berlin`, the select borderless (V01). */
 .cc-context-bar { display: flex; align-items: center; gap: var(--space-2); font-size: 0.8rem; color: var(--fg-muted); }
-.cc-context-bar .cc-context-org { color: var(--fg-muted); white-space: nowrap; }
+/* The organisation is the mockup's section label (`.label` on the website): lime,
+ * mono, upper case. It was muted like a card header, so the topbar had no accent
+ * at all and the org read as decoration (U07 item 4). */
+.cc-context-bar .cc-context-org { color: var(--accent); white-space: nowrap; }
 .cc-context-sep { color: var(--fg-faint); }
 .cc-context-bar select { max-width: 260px; border: 0; background: transparent; color: var(--fg); font-weight: 600; padding: 0 var(--space-1); cursor: pointer; }
 .cc-context-bar select option, .cc-context-bar select optgroup { background: var(--bg-raised); color: var(--fg); font-weight: 400; }
