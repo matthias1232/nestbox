@@ -286,11 +286,17 @@ pub async fn list_schedules(scope: &mut TenantScope<'_>) -> Result<Vec<Schedule>
 /// restart therefore leaves its row `pending` or `running` forever, and the dock
 /// names it as the newest running task for good.
 ///
-/// The pool, not a [`TenantScope`], because the boot has no principal and the
-/// settle has to reach every data center. It stays narrow: only the kinds the
-/// caller names, only rows still in flight, and only this table. `pending` is
-/// this schema's "queued" (`jobs_status_valid`, migration 0006), the state a job
-/// is created in before its task calls `start`.
+/// The boot has no principal, and `jobs` is guarded by row-level security on
+/// `app.environment_id` (see `TenantScope`): without a scope every row is
+/// invisible, and on this appliance the setting arrives as the empty string,
+/// which the policy's `::uuid` cast refuses — that is the `invalid input syntax
+/// for type uuid: ""` this function failed with at every start. `environments`
+/// itself carries no policy, so the ids are listed on the pool and one scope is
+/// opened per data center, which is what makes the settle cross-tenant without
+/// any bypass. It stays narrow: only the kinds the caller names, only rows still
+/// in flight, and only this table. `pending` is this schema's "queued"
+/// (`jobs_status_valid`, migration 0006), the state a job is created in before
+/// its task calls `start`.
 pub async fn settle_interrupted(
     pool: &sqlx::PgPool,
     kinds: &[JobKind],
@@ -300,16 +306,25 @@ pub async fn settle_interrupted(
         return Ok(0);
     }
     let kinds: Vec<String> = kinds.iter().map(|kind| kind.as_str().to_string()).collect();
-    let done = sqlx::query(
-        "UPDATE jobs
-            SET status = 'failed', error = $2, finished_at = now(), updated_at = now()
-          WHERE kind = ANY($1) AND status IN ('pending', 'running')",
-    )
-    .bind(&kinds)
-    .bind(error)
-    .execute(pool)
-    .await?;
-    Ok(done.rows_affected())
+    let environments: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM environments")
+        .fetch_all(pool)
+        .await?;
+    let mut settled = 0;
+    for environment_id in environments {
+        let mut scope = TenantScope::begin(pool, environment_id).await?;
+        let done = sqlx::query(
+            "UPDATE jobs
+                SET status = 'failed', error = $2, finished_at = now(), updated_at = now()
+              WHERE kind = ANY($1) AND status IN ('pending', 'running')",
+        )
+        .bind(&kinds)
+        .bind(error)
+        .execute(scope.connection())
+        .await?;
+        settled += done.rows_affected();
+        scope.commit().await?;
+    }
+    Ok(settled)
 }
 
 /// Record a schedule run.
