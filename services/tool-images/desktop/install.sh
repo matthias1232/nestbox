@@ -30,6 +30,30 @@ echo "deb [arch=amd64 signed-by=/usr/share/keyrings/google-chrome.gpg] https://d
 apt-get update
 apt-get install -y --no-install-recommends google-chrome-stable
 
+# Chrome's first-run furniture, off. A managed policy is used because no flag
+# covers all of it: the "set as default browser" question, the sign-in/sync
+# prompt, the translate bar and the "unsupported command-line flag: --no-sandbox"
+# banner this container needs (that one has a policy and no flag at all). Flags in
+# `nestbox-desktop` cover the rest, but a fresh profile re-reads the policy, so it
+# has to be in the image.
+#
+# `/etc/opt/chrome/policies/managed` is Google Chrome's documented Linux path for
+# mandatory policy. Root owns it, so nothing at run time has to write it; the
+# sandbox only reads it.
+install -d -m 0755 /etc/opt/chrome/policies/managed
+cat > /etc/opt/chrome/policies/managed/nestbox.json <<'JSON'
+{
+  "CommandLineFlagSecurityWarningsEnabled": false,
+  "DefaultBrowserSettingEnabled": false,
+  "BrowserSignin": 0,
+  "SyncDisabled": true,
+  "TranslateEnabled": false,
+  "RestoreOnStartup": 5,
+  "MetricsReportingEnabled": false,
+  "PasswordManagerEnabled": false
+}
+JSON
+
 # Node 22 LTS from nodejs.org: chrome-devtools-mcp refuses Node 18, which is what
 # Ubuntu 24.04 ships. The archive is checked against the checksum list served
 # next to it, so a truncated or corrupted download fails the build.

@@ -11,13 +11,39 @@ time; both look at the same framebuffer.
 
 | File | Responsibility |
 |---|---|
-| `install.sh` | apt packages, Chrome, Node 22, `chrome-devtools-mcp` |
-| `nestbox-desktop` | starts Xtigervnc, re-applies the saved monitor layout, imports the egress CA into Chrome's NSS store, then XFCE and Chrome with the proxy as a flag |
+| `install.sh` | apt packages, Chrome, the managed policy `/etc/opt/chrome/policies/managed/nestbox.json` that turns the first-run prompts off, Node 22, `chrome-devtools-mcp` |
+| `nestbox-desktop` | starts Xtigervnc, re-applies the saved monitor layout, imports the egress CA into Chrome's NSS store, clears the previous Chrome session, then XFCE and Chrome with the proxy as a flag |
 | `nestbox-display` | monitor layouts: `get`, `set`, `add`, `remove`, `resize`, `move`, `mode`, `span`, `place` |
 | `test_nestbox_display.py` | the layout arithmetic and validation, against captured `xrandr` output |
 | `nestbox-desktop-mcp` | the `desktop-control` MCP server: 19 tools over stdio |
 | `test_nestbox_desktop_mcp.py` | the coordinate rule, the parsers, and a JSON-RPC round trip |
 | `idfix.c` | the preload shim a gateway sandbox needs before the X server starts |
+
+## A fresh Chrome shows no prompts
+
+A sandbox is created for a task and then deleted, so nothing may ask the user a
+question it cannot answer: no "set as default browser", no sign-in/sync bubble,
+no translate bar, no "restore pages?" after a restart. Two mechanisms, because
+neither covers the other:
+
+- `/etc/opt/chrome/policies/managed/nestbox.json`, written by `install.sh` (root,
+  at build time; Chrome's documented Linux path for mandatory policy). It carries
+  `DefaultBrowserSettingEnabled`, `BrowserSignin`, `SyncDisabled`,
+  `TranslateEnabled`, `RestoreOnStartup` and
+  `CommandLineFlagSecurityWarningsEnabled` — the last one is the only way to
+  suppress the "unsupported command-line flag: --no-sandbox" banner a container
+  needs, because that warning has no flag. A policy survives a fresh profile.
+- Flags in `nestbox-desktop` (`--no-first-run`, `--disable-sync`, `--noerrdialogs`,
+  `--hide-crash-restore-bubble`), which also cover a Chrome started before a
+  policy is read.
+
+`nestbox-desktop` also removes `Default/Sessions` before every start, not only
+after a clean exit: a container restart kills Chrome, so a crashed session is
+exactly the case that would otherwise offer the old tabs back.
+
+`deploy/scripts/acceptance-desktop.py` asserts this policy on a fresh sandbox and
+repeats it after a restart; the checks it runs are the checklist when changing
+the start script.
 
 ## The two MCP servers
 

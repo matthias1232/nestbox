@@ -80,18 +80,35 @@ fi
 # runtime (a container sandbox names the compose service, a gateway sandbox names
 # the host). Passing it as a flag as well keeps a Chrome that ignores the
 # variables from silently going direct.
+#
+# The prompts are off twice over: this flag list and the managed policy
+# `/etc/opt/chrome/policies/managed/nestbox.json` that `install.sh` writes. A
+# policy survives a fresh profile and covers what a flag cannot (the
+# "unsupported command-line flag: --no-sandbox" banner, the default-browser
+# question, sign-in); the flags still cover a Chrome started before the policy
+# was read.
 CHROME_PROXY="${HTTPS_PROXY:-${https_proxy:-}}"
 CHROME_ARGS=(--no-sandbox --disable-dev-shm-usage --no-first-run --no-default-browser-check
-  --disable-features=Translate --password-store=basic
+  --disable-features=Translate,TranslateUI,MediaRouter --disable-sync
+  --noerrdialogs --hide-crash-restore-bubble --disable-session-crashed-bubble
+  --password-store=basic
   --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222
   --user-data-dir="$PROFILE" --start-maximized)
 if [ -n "$CHROME_PROXY" ]; then
   CHROME_ARGS+=(--proxy-server="$CHROME_PROXY" --proxy-bypass-list="localhost;127.0.0.1;::1")
 fi
 
+# A container restart kills Chrome instead of closing it, so the previous tab
+# list is still in the profile when the next Chrome starts: it offers "Restore
+# pages?" and the tab comes back. Remove the session before every start, not
+# only after a clean exit (a killed Chrome never runs the cleanup below), and
+# again after an exit so a crash-loop cannot grow the list. The profile, the
+# sign-ins and the NSS store stay.
+rm -rf "$PROFILE/Default/Sessions" 2>/dev/null || true
+
 (
   while true; do
-    google-chrome "${CHROME_ARGS[@]}" --disable-session-crashed-bubble about:blank >/dev/null 2>&1
+    google-chrome "${CHROME_ARGS[@]}" about:blank >/dev/null 2>&1
     # A restart restores the previous session, and a crash-loop turns that into
     # hundreds of about:blank tabs within a day. The session state goes; the profile,
     # the sign-ins and the NSS store stay.
