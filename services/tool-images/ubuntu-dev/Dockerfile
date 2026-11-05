@@ -1,6 +1,19 @@
 FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git nano jq less procps htop iputils-ping dnsutils ripgrep vim tmux && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git nano jq less procps htop iputils-ping dnsutils ripgrep vim tmux python3 python3-venv && rm -rf /var/lib/apt/lists/*
+
+# Graphify: the local knowledge-graph MCP server an agent can be given.
+#
+# Installed here rather than in the home at run time, so a sandbox starts with the
+# command already on PATH and an offline sandbox still has it. A venv keeps it off
+# the system Python (PEP 668), and the pin is deliberate: the tool reads a graph
+# format, and a silent upgrade would change what the agent sees. The registry row
+# (`graphify`, migration 0046) applies to every pack, so every agent image carries
+# the command.
+RUN python3 -m venv /opt/graphify \
+    && /opt/graphify/bin/pip install --no-cache-dir graphifyy==0.7.5 \
+    && ln -sf /opt/graphify/bin/graphify /usr/local/bin/graphify \
+    && graphify --help >/dev/null
 WORKDIR /workspace
 CMD ["sleep", "infinity"]
 

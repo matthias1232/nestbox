@@ -17,7 +17,12 @@ export function tokens(value) {
   return value.toLocaleString();
 }
 
-/** Micros as an amount; `null` means no price was known. */
+/**
+ * Micros as an amount; anything that is not a finite number is `n/a`, never
+ * `0.00`. The server writes `NULL` for a call it could not price (accounting
+ * service, "no price is None, not zero"), so a `0` that arrives really is a price
+ * that rounded down to nothing, and it is the only zero this function prints.
+ */
 export function money(micros) {
   if (typeof micros !== 'number' || !Number.isFinite(micros)) return 'n/a';
   const units = micros / MICROS;

@@ -14,7 +14,7 @@ export DEBIAN_FRONTEND=noninteractive
 # session, and a tab outlives the browser that opened it.
 apt-get update
 apt-get install -y --no-install-recommends \
-  ca-certificates curl gnupg python3 \
+  ca-certificates curl gnupg python3 python3-venv \
   tigervnc-standalone-server tigervnc-common \
   xfce4 xfce4-terminal dbus-x11 x11-utils xauth xdg-utils \
   xdotool wmctrl scrot \
@@ -51,5 +51,15 @@ rm -f "/tmp/$NODE_FILE" /tmp/SHASUMS256.txt
 # 127.0.0.1:9222), so what the agent does is visible on the desktop.
 npm install --global chrome-devtools-mcp@latest
 npm cache clean --force
+
+# Graphify: the local knowledge-graph MCP server an agent can be given. The
+# registry row (`graphify`, migration 0046) applies to every pack, and a stdio
+# server runs inside the sandbox, so the command has to be on its PATH here too.
+# A venv keeps it off the system Python (PEP 668), and the pin is deliberate: the
+# tool reads a graph format, and a silent upgrade would change what the agent sees.
+python3 -m venv /opt/graphify
+/opt/graphify/bin/pip install --no-cache-dir graphifyy==0.7.5
+ln -sf /opt/graphify/bin/graphify /usr/local/bin/graphify
+graphify --help >/dev/null
 
 rm -rf /var/lib/apt/lists/*

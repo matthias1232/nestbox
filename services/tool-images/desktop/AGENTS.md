@@ -11,7 +11,7 @@ time; both look at the same framebuffer.
 
 | File | Responsibility |
 |---|---|
-| `install.sh` | apt packages, Chrome, Node 22, `chrome-devtools-mcp` |
+| `install.sh` | apt packages, Chrome, Node 22, `chrome-devtools-mcp`, `graphify` |
 | `nestbox-desktop` | starts Xtigervnc, re-applies the saved monitor layout, imports the egress CA into Chrome's NSS store, then XFCE and Chrome with the proxy as a flag |
 | `nestbox-display` | monitor layouts: `get`, `set`, `add`, `remove`, `resize`, `move`, `mode`, `span`, `place` |
 | `test_nestbox_display.py` | the layout arithmetic and validation, against captured `xrandr` output |
