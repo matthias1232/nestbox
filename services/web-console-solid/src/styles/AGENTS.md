@@ -10,6 +10,7 @@ a new colour asks for a token; it does not invent a hex value.
 | File | Responsibility |
 |---|---|
 | `tokens.css` | Colour, spacing, radius, and type scale |
+| `contrast.test.js` | AA guard: `--fg-faint` against `--bg`, `--bg-raised`, `--bg-inset` and `--bg-hover`, read from `tokens.css` (P5) |
 | `app.css` | Reset, shell layout, tables, forms, drawer, graph |
 | `nodes.css` | The node table's fixed columns, the budget bars and the node drawer; imported by `features/nodes/NodesPage.jsx` |
 | `policies.css` | The policies page: the column that keeps the table and its empty state together (V27); imported by `features/policies/PoliciesPage.jsx` |
