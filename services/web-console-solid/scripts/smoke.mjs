@@ -13,6 +13,11 @@
 //   { "expectNoText": "<s>" }   it does not
 //   { "expectSelector": "<css>"} at least one element matches
 //   { "eval": "<js>" }          the expression returns true (a promise is awaited)
+//   { "waitEval": { "expr": "<js>", "timeout": <ms>, "interval": <ms> } }
+//                               the expression returns true before the timeout (a promise is
+//                               awaited); it is sampled every `interval` ms, and a step that never
+//                               turns true fails with the last value it returned. Defaults:
+//                               timeout 15000, interval 250.
 //
 // Tests find bugs, so this runner never repairs a page: a FAIL is reported, a screenshot is
 // written to /tmp/cc-smoke/<name>.png, and the process exits 1. Console errors are listed with
@@ -259,6 +264,9 @@ async function press(combo) {
 const describe = (step) => {
   const [kind] = Object.keys(step);
   const value = step[kind];
+  if (kind === 'waitEval' && value && typeof value === 'object') {
+    return `waitEval ${String(value.expr).slice(0, 60)}`;
+  }
   return `${kind} ${typeof value === 'string' ? value.slice(0, 90) : value}`;
 };
 
@@ -284,6 +292,22 @@ async function runStep(step) {
   if ('wait' in step) {
     await sleep(Number(step.wait) || 0);
     return { ok: true };
+  }
+  if ('waitEval' in step) {
+    const spec = step.waitEval && typeof step.waitEval === 'object'
+      ? step.waitEval
+      : { expr: step.waitEval };
+    const timeout = Number(spec.timeout) || 15000;
+    const interval = Number(spec.interval) || 250;
+    const deadline = Date.now() + timeout;
+    let last;
+    for (;;) {
+      last = await evaluate(fill(spec.expr));
+      if (last === true) return { ok: true };
+      if (Date.now() >= deadline) break;
+      await sleep(interval);
+    }
+    return { ok: false, reason: `still ${JSON.stringify(last)} after ${timeout} ms` };
   }
   if ('expectText' in step) {
     const text = await evaluate('document.body ? document.body.innerText : ""');

@@ -12,5 +12,10 @@ headless Chromium against a running console. Nothing here is imported by `src/` 
 | `check-help.mjs` | Validates `public/help/*.md` (front matter has title, slug, tags; the slug equals the file name; every `/docs/<slug>` link and every image path resolves) and writes `public/help/index.json`. Exits 1 with one line per problem. |
 | `copy-docs.mjs` | Copies the Swagger UI and ReDoc bundles into `dist/`. |
 
+Step kinds: `click`, `type`, `key`, `wait`, `expectText`, `expectNoText`, `expectSelector`, `eval`
+and `waitEval` (`{ expr, timeout, interval }`, default 15000 ms / 250 ms), which samples `expr`
+until it is true and, when it never turns true, fails with the last value it returned — the right
+step for a canvas that paints its first frame late, where a single `eval` only samples noise.
+
 Rules: a scenario asserts what the contract says (route, visible label, selector), never repairs
 a page, and runs before `20-member`, which keeps the member session it signs in with.
