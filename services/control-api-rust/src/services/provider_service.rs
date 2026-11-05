@@ -691,6 +691,16 @@ pub async fn environment_for_sandbox(
             }
         }
         crate::domain::agent_config::route_through_accounting(&mut environment, &proxy, sandbox_name);
+        // The path names the sandbox, and a name in a path is not authenticated by
+        // anything on the way. The mac makes the name a claim the accounting proxy
+        // can check against this sandbox's id (ADR 0073). Written last, so it
+        // covers both the gateway form and the router form, and it is the value the
+        // launcher and the agent config files inherit.
+        if let Some(mac) =
+            crate::services::agent_launch_service::sandbox_mac(ctx, environment_id, sandbox_name).await
+        {
+            crate::domain::agent_config::with_sandbox_mac(&mut environment, sandbox_name, &mac);
+        }
     }
     Ok(environment)
 }

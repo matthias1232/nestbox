@@ -32,21 +32,44 @@ upstream as it would without this proxy.
 | `/v1/messages`, `/v1/complete` | `NESTBOX_ANTHROPIC_UPSTREAM` |
 | `/v1/chat/completions`, `/v1/responses`, `/v1/embeddings` | `NESTBOX_OPENAI_UPSTREAM` |
 | `/v1beta/models/...` (Gemini), anything else | `NESTBOX_DEFAULT_UPSTREAM` |
-| any path, with `X-Nestbox-Upstream: https://…` | that URL, overriding the table |
-| any path under `/s/<sandbox>/r/…` | the granted model's `upstream_base` (see below) |
+| any path under `/s/<sandbox>.<mac>/u/<scheme>/<host[:port]>/…` | that host, if it is on the sandbox's allow list |
+| any path under `/s/<sandbox>.<mac>/r/…` | the granted model's `upstream_base` (see below) |
+| any path, with `X-Nestbox-Upstream` **and** `X-Nestbox-Accounting-Token` | that URL — operator path only |
 
-**Identity in the path.** The egress proxy between a sandbox and this service
-drops `X-Nestbox-*` headers, so the sandbox rides in the path:
-`/s/<sandbox-name>/…` names it, and an optional `/u/<http|https>/<host[:port]>`
-right after names the upstream (the gateway the agent was configured for). Both
-are stripped before forwarding. A malformed prefix counts as no prefix. The
+**Identity in the path, and the proof of it.** The egress proxy between a sandbox
+and this service drops `X-Nestbox-*` headers, so the sandbox rides in the path:
+`/s/<sandbox-name>.<mac>/…` names it and proves it, and an optional
+`/u/<http|https>/<host[:port]>` right after names the upstream (the gateway the
+agent was configured for). All three are stripped before forwarding. A malformed
+prefix counts as no prefix; a name without a mac is `401 sandbox.unauthenticated`,
+and so is a mac that is not the one the control plane issued for that sandbox. The
 control API writes these URLs into the agent environment when
-`NESTBOX_ACCOUNTING_PROXY_URL` is set (`agent_config::route_through_accounting`).
+`NESTBOX_ACCOUNTING_PROXY_URL` is set (`agent_config::route_through_accounting`,
+then `with_sandbox_mac`).
+
+**The upstream allow list (ADR 0073).** A destination is only relayed when the
+control plane configured it for the sandbox in the path. The proxy asks
+`GET /api/v1/internal/accounting/upstreams/<sandbox>?mac=<mac>` with the
+accounting token and gets `{"sandbox": "...", "upstreams": ["http://host:port"]}`:
+the endpoints of the sandbox's effective model grants plus the inference gateway
+its environment was created with, each reduced to scheme, host and port. The
+answer is cached for 10 s per `(sandbox, mac)`; a refusal is cached the same way
+so a wrong mac cannot make this service hammer the control API.
+`403 upstream.not_allowed` is the answer for anything else — from `/u/`, from the
+header, from the dialect default — and nothing is forwarded. An empty list
+refuses everything, and so does an unreachable control API: there is no default
+and no stale answer, because the list *is* the policy.
+
+**A refusal is an event.** A refused relay posts one `network` deny event with
+channel `accounting` for that sandbox (`POST /api/v1/internal/accounting/denied`),
+so it appears in `GET /alerts` and can be answered like any other refused
+destination. A refusal that cannot be attributed (no name, no mac) is logged and
+not stored. Nothing is booked as usage: a refused request is not a request.
 
 `GET /healthz` answers `{"status":"ok","service":"accounting-proxy"}` and needs
 no token. Every other method on every other path is forwarded.
 
-**The model router.** `/s/<sandbox>/r/<rest>` is the sandbox's model router: the
+**The model router.** `/s/<sandbox>.<mac>/r/<rest>` is the sandbox's model router: the
 control plane grants models per sandbox, and the grant named in the request body
 decides where the request goes. The proxy asks
 `GET /api/v1/internal/accounting/models/<sandbox>` (same `Authorization: Bearer
@@ -73,7 +96,12 @@ and every model request gets `404 model_not_granted`.
 - The routes document and its `authorization` values are never logged.
 
 **Model clusters.** `/c/<cluster_id>/<rest>` forwards to one healthy member of a
-cluster. `cluster_view` fetches `GET /api/v1/internal/accounting/clusters/<id>`
+cluster. The destination is the cluster's member list from the control plane, never
+the caller's choice, and no credential is injected (the caller's own header is
+forwarded), so this path cannot borrow a grant or reach a host the control plane did
+not configure. For that reason it carries no mac; and it no longer reads
+`x-nestbox-sandbox`, which anybody could set: a cluster row is attributed by
+`cluster_id` and `install_id` in `detail`. `cluster_view` fetches `GET /api/v1/internal/accounting/clusters/<id>`
 (`{"id","strategy","model_key","members":[{"install_id","endpoint","weight","healthy"}]}`),
 cached 10 s with a stale fallback; none at all is `503 cluster.unavailable`.
 `choose_member` picks by strategy: `round_robin` (weighted, counter per cluster),
@@ -96,7 +124,7 @@ bytes, unless inspection rewrote it.
 | `NESTBOX_OPENAI_UPSTREAM` | `https://api.openai.com` | base URL for the OpenAI paths |
 | `NESTBOX_DEFAULT_UPSTREAM` | *(unset)* | base URL for everything else; unset means `502 upstream.unconfigured` |
 | `NESTBOX_CONTROL_API` | `http://127.0.0.1:8080` | control API base URL |
-| `NESTBOX_ACCOUNTING_TOKEN` | *(empty)* | Bearer token for the two internal endpoints |
+| `NESTBOX_ACCOUNTING_TOKEN` | *(empty)* | Bearer token for the internal endpoints, and the operator header |
 | `NESTBOX_SANDBOX` | *(empty)* | sandbox id written into every row and inspection |
 | `NESTBOX_AGENT_INSTANCE` | *(empty)* | agent instance id written into every row |
 | `NESTBOX_PRIVACY_FAIL_CLOSED` | `0` | `1` = refuse when inspection is unavailable |
@@ -187,15 +215,25 @@ it carries credentials.
 7. **Accounting never changes the answer.** The row is posted after the client
    has it; a failure prints one line and is dropped. Metadata may be lost, an
    answer may not be corrupted.
-8. **The upstream override is validated.** Only `http` and `https` are accepted,
-   so `X-Nestbox-Upstream: file:///etc/passwd` is a `400`, not a file read. A
-   grant's `upstream_base` is checked the same way (`route_base`).
+8. **The upstream is on the list and the scheme is validated.** A destination is
+   relayed only when scheme, host and port match one the control plane configured
+   for the sandbox in the path; everything else is `403 upstream.not_allowed`, and
+   a name without a proven mac is `401`, both before the body is read or anything
+   is sent. Only `http` and `https` are accepted at all, so
+   `X-Nestbox-Upstream: file:///etc/passwd` is a `400` on the operator path, not a
+   file read. A grant's `upstream_base` is checked the same way (`route_base`).
+8a. **A mac is never printed.** It is not a credential, but it is derived from the
+   deployment's key: the access log and the `failed:` line replace it with
+   `<mac>` (`redact_path`).
 9. **Streams are relayed, not reassembled.** A `stream: true` request (or an
    `text/event-stream` answer) is copied in chunks with a flush per chunk, on a
    closing connection, and accounted for status and latency only.
 
 ## Limits worth knowing
 
+- A request that names no sandbox is refused with `401` unless it presents the
+  accounting token in `X-Nestbox-Accounting-Token` (the operator path, e.g. a
+  probe from the box). There is no unauthenticated relay.
 - The body is capped at 32 MiB; larger requests get `413`.
 - Only `Content-Length` bodies are read. A chunked *request* body is not
   supported (provider SDKs send a length).
@@ -209,8 +247,13 @@ cd services/accounting-proxy && python3 -m unittest -v
 ```
 
 Real servers on ephemeral ports: two provider stand-ins and one control API
-stand-in, with the proxy between them. Covered: Anthropic/OpenAI/Gemini routing
-and the header override, the `Authorization` and `x-api-key` passthrough, a
+stand-in, with the proxy between them. Covered: Anthropic/OpenAI/Gemini routing,
+the allow list (a foreign upstream is `403` and not forwarded, with the upstream
+header and without it; an empty list refuses; an unreachable control API refuses
+rather than guessing), the mac (`401` without one and `401` with a foreign one, no
+row either way), the header being ignored for a sandbox and honoured for an
+operator who presents the token, the deny event a refusal posts, `redact_path`,
+the `Authorization` and `x-api-key` passthrough, a
 blocked request not being forwarded, a replaced body (single and per-message),
 the exact usage numbers in a row, the digest, `not_inspectable` for a binary
 body, streaming with `usage: null`, and both sides of the fail-closed switch.
@@ -218,7 +261,8 @@ body, streaming with `usage: null`, and both sides of the fail-closed switch.
 The router has its own class: a granted model is renamed to its `upstream_model`
 and sent with the grant's own key, the caller's key stays when the grant has
 none, the default model is used when the body names none, an ungranted model is
-a 404 that is never forwarded, `X-Nestbox-Upstream` cannot override a grant,
+a 404 that is never forwarded, `X-Nestbox-Upstream` cannot override a grant or a
+sandbox's route,
 `/v1/models` lists the granted names, and a routed request still writes a row
 with the sandbox from the path. `routes_for` is tested for its 10 s cache, its
 stale-on-error fallback and its empty answer without a control API.

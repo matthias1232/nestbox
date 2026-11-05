@@ -15,8 +15,10 @@ answer is turned into one metadata row. Two facts make the design what it is:
 The three pieces, in the order they happen:
 
 1. **Routing** picks an upstream from the path (`/v1/messages` is Anthropic,
-   `/v1/chat/completions` is OpenAI, `/v1beta/models/...` is Gemini-style) and
-   lets an `X-Nestbox-Upstream` header override the choice outright.
+   `/v1/chat/completions` is OpenAI, `/v1beta/models/...` is Gemini-style) — and
+   only an upstream the control plane configured for the sandbox in the path is
+   forwarded to. The destination is checked against that list on scheme, host and
+   port; anything else is refused with nothing sent (ADR 0073).
 2. **Inspection** asks the control API (`POST /api/v1/internal/privacy/inspect`)
    about the request text. A refusal answers `403` and the request is not
    forwarded; a rewrite is written back into the JSON body before forwarding.
@@ -27,13 +29,20 @@ A body that is not inspectable JSON (binary uploads, pre-encoded streams) is
 forwarded unchanged and marked `not_inspectable` — the honest label, because
 "we did not look" and "we looked and it was clean" are different facts.
 
-One path carries its own routing: `/s/<sandbox>/r/…` is the sandbox's **model
-router**. The control plane grants models per sandbox, several of them may live
-on different upstreams (a gateway, a local llama.cpp on a node, a provider), and
-the agent names one model. The router therefore picks the upstream and the
+One path carries its own routing: `/s/<sandbox>.<mac>/r/…` is the sandbox's
+**model router**. The control plane grants models per sandbox, several of them may
+live on different upstreams (a gateway, a local llama.cpp on a node, a provider),
+and the agent names one model. The router therefore picks the upstream and the
 credential from the grant named in the request body, instead of from the path
-family or the caller's headers. `GET /s/<sandbox>/r/v1/models` answers the
+family or the caller's headers. `GET /s/<sandbox>.<mac>/r/v1/models` answers the
 granted list in the OpenAI shape, so an agent's model picker can ask for it.
+
+**A name in a path is not an identity.** The `.<mac>` part is the sandbox's proof:
+an HMAC the control plane derives from the sandbox id and this deployment's secret
+master key, written into the base URLs the agent is given. This service does not
+hold the key; it presents name and mac to the control API, which answers the list
+of upstreams that sandbox may reach and answers `401` for any other mac. No mac,
+no routing, no row (ADR 0073).
 
 Standard library only, for the same reason as `services/tool-images/mcp-hub`:
 this image has no package manager step, so a registry outage or a hijacked
@@ -43,6 +52,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -67,12 +77,22 @@ ACCOUNT_PATH = "/api/v1/internal/accounting/record"
 # The per-sandbox model grants the router routes by. The sandbox name is
 # appended, already checked against `_SANDBOX_SEGMENT`.
 MODELS_PATH = "/api/v1/internal/accounting/models/"
+# What one sandbox may relay to at all, and whether the mac in its path proves it.
+# The answer is the only authority on a destination; there is no default.
+UPSTREAMS_PATH = "/api/v1/internal/accounting/upstreams/"
+# One refused relay, so the refusal reaches the alert list.
+DENIED_PATH = "/api/v1/internal/accounting/denied"
 
 # The model list an agent asks for, and the path segment that marks the router.
 ROUTER_MODELS = "/v1/models"
 ROUTER_SEGMENT = "r"
 
 UPSTREAM_HEADER = "x-nestbox-upstream"
+# The operator path: a probe from the box presents the accounting token here, and
+# only such a caller may name an upstream of its own choosing (ADR 0073). A sandbox
+# holds neither the token nor the ability to set `X-Nestbox-*` through the egress
+# proxy, so this header is never a way around the allow list for one.
+OPERATOR_HEADER = "x-nestbox-accounting-token"
 
 # Headers that belong to one hop and must not be copied across either way.
 HOP_BY_HOP = frozenset(
@@ -91,7 +111,7 @@ HOP_BY_HOP = frozenset(
 
 # Our own headers: the routing hint is ours, and `host`/`content-length` are
 # recomputed for the upstream connection rather than copied.
-REQUEST_DROP = HOP_BY_HOP | {"host", "content-length", UPSTREAM_HEADER}
+REQUEST_DROP = HOP_BY_HOP | {"host", "content-length", UPSTREAM_HEADER, OPERATOR_HEADER}
 RESPONSE_DROP = HOP_BY_HOP | {"content-length"}
 
 CHUNK = 65536
@@ -187,15 +207,48 @@ class Outcome:
 
 _SANDBOX_SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _UPSTREAM_HOST = re.compile(r"^[A-Za-z0-9.-]+(:[0-9]{1,5})?$")
+# The proof a sandbox carries: 16 lowercase hex characters (64 bits), computed by
+# the control plane as an HMAC over its id. This service never holds the key, so
+# the only thing it can do here is recognise the shape; whether it is the right one
+# is answered by the control API.
+_SANDBOX_MAC = re.compile(r"^[0-9a-f]{16}$")
+# A mac inside a path, for a log line: the identity parts before and after stay,
+# the mac goes. Nothing else in a path is ever rewritten.
+_MAC_IN_PATH = re.compile(r"(/s/[A-Za-z0-9][A-Za-z0-9._-]*?)\.[0-9a-f]{16}(?=/|$|\?)")
 
 
-def split_identity(raw_path: str) -> tuple[str, str | None, str, bool] | None:
-    """Read `/s/<sandbox>[/u/<scheme>/<host>][/r]/rest` off a request path.
+def redact_path(path: str) -> str:
+    """Return `path` with any sandbox mac replaced by `.<mac>`.
 
-    Returns `(sandbox, upstream_or_None, remaining_path_with_query, router)`,
+    The mac is not a credential — it proves one name and nothing else — but it is
+    the value the control plane derives from its key, and a log line is copied,
+    pasted and attached to tickets. Rule 7 of the project: a derived value is not
+    printed where it is not needed.
+    """
+    return _MAC_IN_PATH.sub(r"\1.<mac>", path)
+
+
+def split_sandbox(segment: str) -> tuple[str, str]:
+    """Split `<name>.<mac>` into its parts; the mac is `""` when it is absent.
+
+    A segment whose suffix is not a mac shape is one sandbox *name*, dots and all:
+    an old path (`/s/<name>/…`) has to arrive far enough to be answered `401`
+    rather than be mistaken for a name nobody has.
+    """
+    name, _, mac = segment.rpartition(".")
+    if name and _SANDBOX_MAC.match(mac):
+        return name, mac
+    return segment, ""
+
+
+def split_identity(raw_path: str) -> tuple[str, str, str | None, str, bool] | None:
+    """Read `/s/<sandbox>[.mac][/u/<scheme>/<host>][/r]/rest` off a request path.
+
+    Returns `(sandbox, mac, upstream_or_None, remaining_path_with_query, router)`,
     or `None` when the path carries no identity prefix. A malformed prefix is
-    treated as no prefix at all, so it can never smuggle a value into a row or
-    an upstream.
+    treated as no prefix at all, so it can never smuggle a value into a row or an
+    upstream. `mac` is `""` when the path names a sandbox without proving it, which
+    the caller answers `401`.
 
     `router` is True for `/s/<sandbox>/r/…`: that path asks this service to pick
     the upstream from the sandbox's model grants instead of from the path family
@@ -208,7 +261,7 @@ def split_identity(raw_path: str) -> tuple[str, str | None, str, bool] | None:
     # ["", "s", "<sandbox>", ...]
     if len(segments) < 3 or segments[1] != "s" or not _SANDBOX_SEGMENT.match(segments[2]):
         return None
-    sandbox = segments[2]
+    sandbox, mac = split_sandbox(segments[2])
     rest = segments[3:]
     upstream: str | None = None
     if (
@@ -226,7 +279,7 @@ def split_identity(raw_path: str) -> tuple[str, str | None, str, bool] | None:
     remaining = "/" + "/".join(rest)
     if parts.query:
         remaining += "?" + parts.query
-    return sandbox, upstream, remaining, router
+    return sandbox, mac, upstream, remaining, router
 
 
 def dialect_of(path: str) -> str:
@@ -248,10 +301,11 @@ def dialect_of(path: str) -> str:
 def upstream_for(config: Config, path: str, override: str | None) -> str:
     """The base URL a request goes to.
 
-    An explicit `X-Nestbox-Upstream` wins over the path, because an operator
-    running a gateway or a local model server needs to say so per request. The
-    override is validated, not trusted: only `http` and `https` are forwarded,
-    so the header cannot turn the proxy into a `file://` reader.
+    `override` is only ever passed by the operator path (a caller holding the
+    accounting token) and by a sandbox's own `/u/` segment, which was checked
+    against its allow list before this call. It is validated, not trusted: only
+    `http` and `https` are forwarded, so it cannot turn the proxy into a `file://`
+    reader.
     """
     if override:
         parts = urlsplit(override.strip())
@@ -583,6 +637,101 @@ def routes_for(sandbox: str) -> dict[str, Any]:
     with _ROUTES_LOCK:
         _ROUTES[sandbox] = (now, routes)
     return routes
+
+
+# -- what one sandbox may relay to ------------------------------------------
+
+# Fetched per sandbox and mac and kept for a few seconds, like the grants: the
+# answer changes only when an operator edits a grant, a provider or a gateway.
+# Each entry is `(monotonic_fetch_time, bases_or_None)`. A refusal is cached too,
+# so a caller that keeps presenting a wrong mac cannot make this service hammer
+# the control API.
+_UPSTREAMS: dict[str, tuple[float, tuple[str, ...] | None]] = {}
+_UPSTREAMS_LOCK = threading.Lock()
+UPSTREAMS_TTL = 10.0
+# A wrong mac is cacheable too, and a caller may invent as many as it likes, so the
+# table is bounded: past this many entries it is dropped whole. Losing it costs one
+# control call per sandbox; growing without limit would cost the process.
+UPSTREAMS_MAX = 1024
+
+
+def origin_of(base: str) -> str | None:
+    """The `scheme://host:port` a destination is matched on.
+
+    Lowercase scheme and host, no userinfo, no path, and the default port written
+    out, so `https://api.example.com` and `https://API.example.com:443/v1` are the
+    same destination. The control API writes its list in this shape; this function
+    is the only place the other side is put into it.
+    """
+    try:
+        parts = urlsplit(base.strip())
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
+        return None
+    if port is None:
+        port = 443 if parts.scheme == "https" else 80
+    return f"{parts.scheme}://{parts.hostname.lower()}:{port}"
+
+
+def allowed_upstreams(sandbox: str, mac: str) -> tuple[str, ...] | None:
+    """The bases this sandbox may relay to, or `None` when it is not proven.
+
+    `None` covers every refusal: no mac, a mac the control API did not issue for
+    this sandbox, a control API that cannot answer. An empty tuple is the honest
+    other case — a proven sandbox with nothing configured — and refuses every
+    destination as well, with a different answer. There is no fallback and no
+    stale answer: the list is the whole policy, and a guess here is exactly the
+    hole this check closes (ADR 0073).
+    """
+    if not mac or not _SANDBOX_MAC.match(mac):
+        return None
+    key = f"{sandbox}.{mac}"
+    now = time.monotonic()
+    with _UPSTREAMS_LOCK:
+        cached = _UPSTREAMS.get(key)
+    if cached is not None and now - cached[0] < UPSTREAMS_TTL:
+        return cached[1]
+    answer: tuple[str, ...] | None = None
+    try:
+        reply = control_get(
+            CONFIG, UPSTREAMS_PATH + quote(sandbox, safe="") + "?mac=" + quote(mac, safe="")
+        )
+        found = reply.get("upstreams")
+        if isinstance(found, list):
+            answer = tuple(
+                base for base in (origin_of(str(item)) for item in found) if base
+            )
+    except ControlError:
+        answer = None
+    with _UPSTREAMS_LOCK:
+        if len(_UPSTREAMS) >= UPSTREAMS_MAX:
+            _UPSTREAMS.clear()
+        _UPSTREAMS[key] = (now, answer)
+    return answer
+
+
+def upstream_allowed(base: str, allowed: tuple[str, ...] | None) -> bool:
+    """Whether `base` is one of the proven sandbox's configured upstreams."""
+    if allowed is None:
+        return False
+    origin = origin_of(base)
+    return origin is not None and origin in allowed
+
+
+def split_destination(base: str | None) -> tuple[str, int | None]:
+    """The host and port of a refused destination, for the deny event."""
+    if not base:
+        return "", None
+    try:
+        parts = urlsplit(base)
+        port = parts.port
+    except ValueError:
+        return "", None
+    if port is None and parts.scheme in {"http", "https"}:
+        port = 443 if parts.scheme == "https" else 80
+    return parts.hostname or "", port
 
 
 def inspect_payload(config: Config, content: str, destination: str) -> dict[str, Any]:
@@ -934,9 +1083,10 @@ def handle_cluster(handler: "Handler", started: float) -> None:
     if parts.query:
         rest += "?" + parts.query
     config = CONFIG
-    sandbox_header = handler.headers.get("x-nestbox-sandbox") or ""
-    if _SANDBOX_SEGMENT.match(sandbox_header):
-        config = dataclasses.replace(config, sandbox=sandbox_header)
+    # No sandbox is taken from the caller here. `x-nestbox-sandbox` was a name
+    # anybody on the network could set, which put another sandbox's name on the
+    # row; a cluster row is attributed by cluster id and install id (both in
+    # `detail`), which is what the console shows anyway (ADR 0073).
 
     try:
         body = handler._read_body()
@@ -1070,17 +1220,77 @@ class Handler(BaseHTTPRequestHandler):
     _responded = False
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - stdlib
-        # Path, status, duration. Never headers, never bodies.
-        print(f"{self.address_string()} {format % args}", flush=True)
+        # Path, status, duration. Never headers, never bodies. The path can carry a
+        # sandbox mac, which is derived from the appliance's key: it is replaced
+        # before the line is printed.
+        print(f"{self.address_string()} {redact_path(format % args)}", flush=True)
 
     # -- small helpers --------------------------------------------------
 
-    def _send_json(self, status: int, payload: dict[str, Any]) -> None:
+    def _operator(self) -> bool:
+        """Whether the caller presented the accounting token, i.e. is an operator.
+
+        The only caller that may choose an upstream, so it is the only one that
+        needs the token. Compared without an early exit; a deployment without a
+        token has no operator path at all.
+        """
+        expected = CONFIG.accounting_token
+        presented = (self.headers.get(OPERATOR_HEADER) or "").strip()
+        if not expected or not presented:
+            return False
+        return hmac.compare_digest(expected, presented)
+
+    def _refuse(
+        self,
+        status: int,
+        code: str,
+        message: str,
+        *,
+        sandbox: str,
+        destination: str | None = None,
+        protocol: str = "tcp",
+    ) -> None:
+        """Answer a refusal and report it as a deny event.
+
+        A refused relay forwards nothing and writes no accounting row, so this
+        event is the only trace: it goes to the control API as one `network` deny
+        on channel `accounting`, which is what puts it in `GET /alerts`. A refusal
+        that cannot be attributed to a sandbox (there is no name to prove) is
+        logged here and not stored.
+
+        The event is reported before the answer is sent: a refusal that reaches the
+        client but not the alert list is a refusal nobody can answer, and the client
+        is a sandbox that will retry anyway.
+        """
+        if sandbox:
+            host, port = split_destination(destination)
+            try:
+                control_post(
+                    CONFIG,
+                    DENIED_PATH,
+                    {
+                        "sandbox": sandbox,
+                        "host": host,
+                        "port": port,
+                        "protocol": protocol,
+                    },
+                )
+            except ControlError as exc:
+                print(f"deny event dropped: {exc}", flush=True)
+        self._send_json(status, {"error": {"code": code, "message": message}}, close=True)
+
+    def _send_json(self, status: int, payload: dict[str, Any], close: bool = False) -> None:
         body = json.dumps(payload).encode()
         self.send_response(status)
         self._responded = True
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        if close:
+            # A refusal is answered before the request body is read, so the
+            # connection cannot be reused: the unread bytes would be parsed as the
+            # next request.
+            self.send_header("Connection", "close")
+            self.close_connection = True
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -1126,8 +1336,12 @@ class Handler(BaseHTTPRequestHandler):
             self._pipeline()
         except Exception as exc:  # noqa: BLE001 - last line of defence
             # Type and message only: an exception message here can name a JSON
-            # field, never a prompt, and the body is not in this line.
-            print(f"{self.path} failed: {type(exc).__name__}: {exc}", flush=True)
+            # field, never a prompt, and the body is not in this line. The path can
+            # carry a sandbox mac, so it is redacted like the access log.
+            print(
+                f"{redact_path(self.path)} failed: {type(exc).__name__}: {exc}",
+                flush=True,
+            )
             if self._responded:
                 self.close_connection = True
                 return
@@ -1153,16 +1367,61 @@ class Handler(BaseHTTPRequestHandler):
         # stripped before the request is forwarded.
         path_upstream: str | None = None
         router = False
+        # What this sandbox may reach, from the control plane, and `None` when the
+        # path does not prove the sandbox. A sandbox request without a proof is
+        # answered before anything else happens (ADR 0073).
+        allowed: tuple[str, ...] | None = None
+        sandbox_name = ""
+        operator = self._operator()
         identity = split_identity(self.path)
         if identity is not None:
-            sandbox_name, path_upstream, rest, router = identity
+            sandbox_name, mac, path_upstream, rest, router = identity
+            allowed = allowed_upstreams(sandbox_name, mac)
+            if allowed is None:
+                self._refuse(
+                    401,
+                    "sandbox.unauthenticated",
+                    "the path does not prove that sandbox",
+                    sandbox="",
+                )
+                return
             config = dataclasses.replace(config, sandbox=sandbox_name)
             self.path = rest
             clean = urlsplit(self.path).path
+            # The upstream named in the path is the caller's choice, so it has to be
+            # in the list this sandbox was configured with. Exact scheme, host and
+            # port; no rewriting, no "close enough".
+            if (
+                path_upstream is not None
+                and not operator
+                and not upstream_allowed(path_upstream, allowed)
+            ):
+                self._refuse(
+                    403,
+                    "upstream.not_allowed",
+                    f"{path_upstream} is not an upstream this sandbox may use",
+                    sandbox=sandbox_name,
+                    destination=path_upstream,
+                )
+                return
 
-        # `/c/<cluster_id>/…`: a model cluster; a healthy member answers.
+        # `/c/<cluster_id>/…`: a model cluster; a healthy member answers. The
+        # destination is the cluster's member list from the control plane, never
+        # the caller's choice, and no credential is injected, so this path cannot
+        # borrow a grant or reach a host the control plane did not configure.
         if identity is None and clean.startswith("/c/"):
             handle_cluster(self, started)
+            return
+
+        if identity is None and not operator:
+            # No sandbox and no operator token: there is no one to attribute this to
+            # and nothing that says it may leave.
+            self._refuse(
+                401,
+                "sandbox.unauthenticated",
+                "the path does not name a sandbox",
+                sandbox="",
+            )
             return
 
         try:
@@ -1208,9 +1467,18 @@ class Handler(BaseHTTPRequestHandler):
             parsed_body = routed_body
         else:
             try:
-                base = upstream_for(
-                    config, self.path, self.headers.get(UPSTREAM_HEADER) or path_upstream
-                )
+                if operator:
+                    # An operator probe may still say which upstream it means; a
+                    # sandbox may not, and its header is dropped, not read.
+                    base = upstream_for(
+                        config,
+                        self.path,
+                        self.headers.get(UPSTREAM_HEADER) or path_upstream,
+                    )
+                elif path_upstream is not None:
+                    base = path_upstream
+                else:
+                    base = upstream_for(config, self.path, None)
             except UpstreamUnavailable as exc:
                 self._send_json(
                     502 if exc.code == "upstream.unconfigured" else 400,
@@ -1219,6 +1487,20 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
         destination = urlsplit(base).hostname or base
+
+        # The dialect default (Anthropic/OpenAI) is still a choice this service made
+        # on the caller's behalf, so it has to survive the same list. The router's
+        # base does not: it is the grant the control plane answered with a moment
+        # ago, not something the request could pick.
+        if not operator and not router and not upstream_allowed(base, allowed):
+            self._refuse(
+                403,
+                "upstream.not_allowed",
+                f"{base} is not an upstream this sandbox may use",
+                sandbox=sandbox_name,
+                destination=base,
+            )
+            return
 
         # 1. Inspection, before anything leaves this process.
         try:

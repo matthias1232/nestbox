@@ -29,7 +29,10 @@ pub struct AgentFile {
 }
 
 fn get<'a>(environment: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
-    environment.get(key).map(String::as_str).filter(|value| !value.is_empty())
+    environment
+        .get(key)
+        .map(String::as_str)
+        .filter(|value| !value.is_empty())
 }
 
 /// The files for a pack, from the environment its sandbox is created with.
@@ -78,7 +81,10 @@ pub fn files_for_with_servers(
     }
 }
 
-fn claude_code(environment: &BTreeMap<String, String>, servers: &[McpServerConfig]) -> Vec<AgentFile> {
+fn claude_code(
+    environment: &BTreeMap<String, String>,
+    servers: &[McpServerConfig],
+) -> Vec<AgentFile> {
     let mut env = serde_json::Map::new();
     // Through the egress proxy, like every other request from this sandbox.
     for key in ["HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"] {
@@ -92,7 +98,10 @@ fn claude_code(environment: &BTreeMap<String, String>, servers: &[McpServerConfi
     // A granted model wins over the profile's single default: once the sandbox may
     // use a set of models, the one the console marked as default is what a new
     // session should ask for, and the environment cannot know that on its own.
-    let model = match (get(environment, "NESTBOX_MODEL_DEFAULT"), get(environment, "ANTHROPIC_BASE_URL")) {
+    let model = match (
+        get(environment, "NESTBOX_MODEL_DEFAULT"),
+        get(environment, "ANTHROPIC_BASE_URL"),
+    ) {
         (Some(default), Some(_)) => Some(default),
         _ => get(environment, "ANTHROPIC_MODEL"),
     };
@@ -102,7 +111,10 @@ fn claude_code(environment: &BTreeMap<String, String>, servers: &[McpServerConfi
     }
     // The control plane is the only party that should see what this agent does.
     env.insert("DISABLE_TELEMETRY".into(), json!("1"));
-    env.insert("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".into(), json!("1"));
+    env.insert(
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".into(),
+        json!("1"),
+    );
     env.insert("DISABLE_AUTOUPDATER".into(), json!("1"));
 
     let settings = json!({
@@ -118,8 +130,14 @@ fn claude_code(environment: &BTreeMap<String, String>, servers: &[McpServerConfi
         .and_then(|path| path.strip_prefix("/home/nestbox/"))
         .map(str::to_string);
     let (settings_path, state_path) = match &dir {
-        Some(dir) => (format!("{dir}/settings.json"), format!("{dir}/.claude.json")),
-        None => (".claude/settings.json".to_string(), ".claude.json".to_string()),
+        Some(dir) => (
+            format!("{dir}/settings.json"),
+            format!("{dir}/.claude.json"),
+        ),
+        None => (
+            ".claude/settings.json".to_string(),
+            ".claude.json".to_string(),
+        ),
     };
     vec![
         AgentFile {
@@ -130,7 +148,8 @@ fn claude_code(environment: &BTreeMap<String, String>, servers: &[McpServerConfi
         // Skip the first-run wizard: the endpoint and the credential are already set.
         AgentFile {
             path: state_path,
-            content: serde_json::to_string_pretty(&claude_state(environment, servers)).unwrap_or_default(),
+            content: serde_json::to_string_pretty(&claude_state(environment, servers))
+                .unwrap_or_default(),
             merge_json: true,
         },
     ]
@@ -155,7 +174,10 @@ fn endpoint_with_sandbox(server: &McpServerConfig) -> String {
 /// `~/.claude.json`: skip the wizard and register the Nestbox MCP hub when there is one.
 /// The token is a `${NESTBOX_MCP_TOKEN}` reference, expanded by Claude Code from the
 /// environment, never written to the file.
-fn claude_state(environment: &BTreeMap<String, String>, servers: &[McpServerConfig]) -> serde_json::Value {
+fn claude_state(
+    environment: &BTreeMap<String, String>,
+    servers: &[McpServerConfig],
+) -> serde_json::Value {
     let mut state = json!({ "hasCompletedOnboarding": true, "theme": "dark" });
     let mut configured = serde_json::Map::new();
     if let Some(url) = get(environment, "NESTBOX_MCP_URL") {
@@ -180,7 +202,10 @@ fn claude_state(environment: &BTreeMap<String, String>, servers: &[McpServerConf
             _ => {
                 let mut headers = serde_json::Map::new();
                 if let Some(variable) = &server.token_env {
-                    headers.insert("Authorization".into(), json!(format!("Bearer ${{{variable}}}")));
+                    headers.insert(
+                        "Authorization".into(),
+                        json!(format!("Bearer ${{{variable}}}")),
+                    );
                 }
                 if let Some(sandbox) = &server.sandbox {
                     headers.insert("X-Nestbox-Sandbox".into(), json!(sandbox));
@@ -289,7 +314,10 @@ fn opencode(environment: &BTreeMap<String, String>, servers: &[McpServerConfig])
             _ => {
                 let mut headers = serde_json::Map::new();
                 if let Some(variable) = &server.token_env {
-                    headers.insert("Authorization".into(), json!(format!("Bearer {{env:{variable}}}")));
+                    headers.insert(
+                        "Authorization".into(),
+                        json!(format!("Bearer {{env:{variable}}}")),
+                    );
                 }
                 if let Some(sandbox) = &server.sandbox {
                     headers.insert("X-Nestbox-Sandbox".into(), json!(sandbox));
@@ -319,10 +347,17 @@ fn opencode(environment: &BTreeMap<String, String>, servers: &[McpServerConfig])
 ///
 /// `endpoint` is the profile's base URL including `/v1`; Anthropic clients add
 /// `/v1/messages` themselves, so their base has no `/v1`.
-pub fn gateway_environment(endpoint: &str, model: Option<&str>, key: &str) -> BTreeMap<String, String> {
+pub fn gateway_environment(
+    endpoint: &str,
+    model: Option<&str>,
+    key: &str,
+) -> BTreeMap<String, String> {
     let mut environment = BTreeMap::new();
     let openai_base = endpoint.trim_end_matches('/').to_string();
-    let anthropic_base = openai_base.strip_suffix("/v1").unwrap_or(&openai_base).to_string();
+    let anthropic_base = openai_base
+        .strip_suffix("/v1")
+        .unwrap_or(&openai_base)
+        .to_string();
     environment.insert("OPENAI_BASE_URL".into(), openai_base.clone());
     environment.insert("OPENAI_API_BASE".into(), openai_base);
     environment.insert("OPENAI_API_KEY".into(), key.to_string());
@@ -334,6 +369,64 @@ pub fn gateway_environment(endpoint: &str, model: Option<&str>, key: &str) -> BT
         environment.insert("HERMES_MODEL".into(), model.to_string());
     }
     environment
+}
+
+/// The domain separator of a sandbox's accounting mac.
+///
+/// The mac is an HMAC under the appliance's secret master key, and the key also
+/// protects the stored secrets. The prefix makes the two uses disjoint: a mac can
+/// never be mistaken for, or turned into, a value the vault would decrypt.
+pub const SANDBOX_MAC_DOMAIN: &str = "nestbox-accounting-mac:v1:";
+
+/// The length of the mac a sandbox carries in the accounting proxy's path.
+///
+/// 16 hex characters are 64 bits: not guessable, short enough that a base URL
+/// stays readable, and long enough that a wrong name cannot be tried in bulk.
+pub const SANDBOX_MAC_CHARS: usize = 16;
+
+/// Whether `mac` has the shape a sandbox path may carry.
+///
+/// Lowercase hex of exactly [`SANDBOX_MAC_CHARS`]: a value that failed the check
+/// is treated as "no mac", which the proxy refuses, never as "any mac".
+pub fn is_sandbox_mac(mac: &str) -> bool {
+    mac.len() == SANDBOX_MAC_CHARS
+        && mac
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Make the model base URLs of an environment prove the sandbox they belong to.
+///
+/// The accounting proxy reads the sandbox from the path (`/s/<name>/…`), and a
+/// path segment is not authenticated by anything on the way. Every base URL that
+/// names this sandbox therefore gains the mac it was issued: `/s/<name>/` becomes
+/// `/s/<name>.<mac>/`. Pure and idempotent — a base that already carries the mac
+/// is left alone, and a base that names no sandbox is not touched, so a
+/// deployment that does not route through the proxy keeps its environment.
+///
+/// Returns whether anything was rewritten, which is what a test asserts on.
+pub fn with_sandbox_mac(
+    environment: &mut BTreeMap<String, String>,
+    sandbox_name: &str,
+    mac: &str,
+) -> bool {
+    if sandbox_name.is_empty() || !is_sandbox_mac(mac) {
+        return false;
+    }
+    let plain = format!("/s/{sandbox_name}/");
+    let proven = format!("/s/{sandbox_name}.{mac}/");
+    let mut changed = false;
+    for key in ["ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "OPENAI_API_BASE"] {
+        let Some(current) = environment.get(key).cloned() else {
+            continue;
+        };
+        if current.contains(&proven) || !current.contains(&plain) {
+            continue;
+        }
+        environment.insert(key.to_string(), current.replace(&plain, &proven));
+        changed = true;
+    }
+    changed
 }
 
 /// Point the model base URLs of an agent environment at the accounting proxy.
@@ -364,20 +457,30 @@ pub fn route_through_accounting(
             }
         }
         if environment.contains_key("ANTHROPIC_BASE_URL") {
-            environment.insert("ANTHROPIC_BASE_URL".to_string(), format!("{proxy}/s/{sandbox_name}/r"));
+            environment.insert(
+                "ANTHROPIC_BASE_URL".to_string(),
+                format!("{proxy}/s/{sandbox_name}/r"),
+            );
         }
         return;
     }
     for key in ["OPENAI_BASE_URL", "OPENAI_API_BASE", "ANTHROPIC_BASE_URL"] {
-        let Some(current) = environment.get(key).cloned() else { continue };
+        let Some(current) = environment.get(key).cloned() else {
+            continue;
+        };
         if current.starts_with(proxy) {
             continue;
         }
-        let Some((scheme, rest)) = current.split_once("://") else { continue };
+        let Some((scheme, rest)) = current.split_once("://") else {
+            continue;
+        };
         if scheme != "http" && scheme != "https" {
             continue;
         }
-        environment.insert(key.to_string(), format!("{proxy}/s/{sandbox_name}/u/{scheme}/{rest}"));
+        environment.insert(
+            key.to_string(),
+            format!("{proxy}/s/{sandbox_name}/u/{scheme}/{rest}"),
+        );
     }
 }
 
@@ -386,7 +489,11 @@ mod tests {
     use super::*;
 
     fn env() -> BTreeMap<String, String> {
-        let mut environment = gateway_environment("http://10.90.92.30:20128/v1/", Some("opencode-go-combo"), "sk-secret");
+        let mut environment = gateway_environment(
+            "http://10.90.92.30:20128/v1/",
+            Some("opencode-go-combo"),
+            "sk-secret",
+        );
         environment.insert("HTTPS_PROXY".into(), "http://egress-proxy:3128".into());
         environment.insert("NO_PROXY".into(), "localhost,egress-proxy".into());
         environment
@@ -395,20 +502,33 @@ mod tests {
     #[test]
     fn the_anthropic_base_has_no_v1_and_the_openai_base_keeps_it() {
         let environment = env();
-        assert_eq!(environment["ANTHROPIC_BASE_URL"], "http://10.90.92.30:20128");
-        assert_eq!(environment["OPENAI_BASE_URL"], "http://10.90.92.30:20128/v1");
+        assert_eq!(
+            environment["ANTHROPIC_BASE_URL"],
+            "http://10.90.92.30:20128"
+        );
+        assert_eq!(
+            environment["OPENAI_BASE_URL"],
+            "http://10.90.92.30:20128/v1"
+        );
     }
 
     #[test]
     fn claude_gets_its_endpoint_proxy_and_no_telemetry_but_never_the_key() {
         let files = files_for("claude-code", &env());
-        let settings = files.iter().find(|file| file.path == ".claude/settings.json").expect("settings");
+        let settings = files
+            .iter()
+            .find(|file| file.path == ".claude/settings.json")
+            .expect("settings");
         assert!(settings.content.contains("ANTHROPIC_BASE_URL"));
         assert!(settings.content.contains("egress-proxy:3128"));
         assert!(settings.content.contains("opencode-go-combo"));
         assert!(settings.content.contains("DISABLE_TELEMETRY"));
-        assert!(!settings.content.contains("sk-secret"), "the credential stays in the environment");
-        let parsed: serde_json::Value = serde_json::from_str(&settings.content).expect("valid json");
+        assert!(
+            !settings.content.contains("sk-secret"),
+            "the credential stays in the environment"
+        );
+        let parsed: serde_json::Value =
+            serde_json::from_str(&settings.content).expect("valid json");
         assert_eq!(parsed["env"]["ANTHROPIC_MODEL"], "opencode-go-combo");
         assert!(files.iter().any(|file| file.path == ".claude.json"));
     }
@@ -418,8 +538,12 @@ mod tests {
         let mut environment = env();
         environment.insert("NESTBOX_MODEL_DEFAULT".into(), "big-model".into());
         let files = files_for("claude-code", &environment);
-        let settings = files.iter().find(|file| file.path == ".claude/settings.json").expect("settings");
-        let parsed: serde_json::Value = serde_json::from_str(&settings.content).expect("valid json");
+        let settings = files
+            .iter()
+            .find(|file| file.path == ".claude/settings.json")
+            .expect("settings");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&settings.content).expect("valid json");
         assert_eq!(parsed["env"]["ANTHROPIC_MODEL"], "big-model");
         assert_eq!(parsed["env"]["ANTHROPIC_SMALL_FAST_MODEL"], "big-model");
     }
@@ -432,7 +556,8 @@ mod tests {
             assert_eq!(files[0].path, ".config/opencode/opencode.json");
             assert!(files[0].content.contains("{env:OPENAI_API_KEY}"));
             assert!(!files[0].content.contains("sk-secret"));
-            let parsed: serde_json::Value = serde_json::from_str(&files[0].content).expect("valid json");
+            let parsed: serde_json::Value =
+                serde_json::from_str(&files[0].content).expect("valid json");
             assert_eq!(parsed["model"], "nestbox/opencode-go-combo");
         }
     }
@@ -443,11 +568,20 @@ mod tests {
         environment.insert("NESTBOX_MCP_URL".into(), "http://mcp-hub:8080/mcp".into());
         environment.insert("NESTBOX_MCP_TOKEN".into(), "tok-secret".into());
         let claude = files_for("claude-code", &environment);
-        let state = claude.iter().find(|f| f.path == ".claude.json").expect("state");
-        assert!(state.content.contains("http://mcp-hub:8080/mcp") && state.content.contains("${NESTBOX_MCP_TOKEN}"));
+        let state = claude
+            .iter()
+            .find(|f| f.path == ".claude.json")
+            .expect("state");
+        assert!(
+            state.content.contains("http://mcp-hub:8080/mcp")
+                && state.content.contains("${NESTBOX_MCP_TOKEN}")
+        );
         assert!(!state.content.contains("tok-secret"));
         let code = files_for("opencode", &environment);
-        assert!(code[0].content.contains("{env:NESTBOX_MCP_TOKEN}") && !code[0].content.contains("tok-secret"));
+        assert!(
+            code[0].content.contains("{env:NESTBOX_MCP_TOKEN}")
+                && !code[0].content.contains("tok-secret")
+        );
     }
 
     fn servers() -> Vec<McpServerConfig> {
@@ -457,7 +591,11 @@ mod tests {
                 transport: "stdio".into(),
                 endpoint: None,
                 command: Some("graphify".into()),
-                args: vec!["--mcp".into(), "--graph".into(), "/home/nestbox/brain/graphify-out/graph.json".into()],
+                args: vec![
+                    "--mcp".into(),
+                    "--graph".into(),
+                    "/home/nestbox/brain/graphify-out/graph.json".into(),
+                ],
                 token_env: None,
                 sandbox: Some("nest".into()),
             },
@@ -476,7 +614,10 @@ mod tests {
     #[test]
     fn an_attached_graphify_server_is_written_as_a_stdio_entry() {
         let files = files_for_with_servers("claude-code", &env(), &servers());
-        let state = files.iter().find(|f| f.path == ".claude.json").expect("state");
+        let state = files
+            .iter()
+            .find(|f| f.path == ".claude.json")
+            .expect("state");
         let parsed: serde_json::Value = serde_json::from_str(&state.content).expect("valid json");
         assert_eq!(parsed["mcpServers"]["graphify"]["command"], "graphify");
         assert_eq!(parsed["mcpServers"]["graphify"]["args"][0], "--mcp");
@@ -485,10 +626,14 @@ mod tests {
     #[test]
     fn the_media_server_carries_the_sandbox_name_and_a_token_reference_only() {
         let files = files_for_with_servers("opencode", &env(), &servers());
-        let parsed: serde_json::Value = serde_json::from_str(&files[0].content).expect("valid json");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&files[0].content).expect("valid json");
         let media = &parsed["mcp"]["nestbox-media"];
         assert_eq!(media["url"], "http://media-mcp:8080/mcp/nest");
-        assert_eq!(media["headers"]["Authorization"], "Bearer {env:NESTBOX_MEDIA_TOKEN}");
+        assert_eq!(
+            media["headers"]["Authorization"],
+            "Bearer {env:NESTBOX_MEDIA_TOKEN}"
+        );
         assert_eq!(media["headers"]["X-Nestbox-Sandbox"], "nest");
         assert!(!files[0].content.contains("tok-secret"));
     }
@@ -496,7 +641,8 @@ mod tests {
     #[test]
     fn a_detached_server_is_absent_from_the_next_config() {
         let files = files_for_with_servers("opencode", &env(), &[]);
-        let parsed: serde_json::Value = serde_json::from_str(&files[0].content).expect("valid json");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&files[0].content).expect("valid json");
         assert!(parsed.get("mcp").is_none());
     }
 
@@ -513,7 +659,8 @@ mod tests {
         let files = files_for("opencode", &BTreeMap::new());
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].path, ".config/opencode/opencode.json");
-        let parsed: serde_json::Value = serde_json::from_str(&files[0].content).expect("valid json");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&files[0].content).expect("valid json");
         assert!(parsed.get("provider").is_none());
         assert!(parsed.get("model").is_none());
         assert!(parsed.get("small_model").is_none());
@@ -527,7 +674,8 @@ mod tests {
         environment.insert("NESTBOX_MODEL_LIST".into(), "a,b".into());
         environment.insert("NESTBOX_MODEL_DEFAULT".into(), "b".into());
         let files = files_for("opencode", &environment);
-        let parsed: serde_json::Value = serde_json::from_str(&files[0].content).expect("valid json");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&files[0].content).expect("valid json");
         assert_eq!(parsed["model"], "nestbox/b");
         assert_eq!(parsed["small_model"], "nestbox/b");
         assert!(parsed["provider"]["nestbox"]["models"].get("a").is_some());
@@ -539,7 +687,8 @@ mod tests {
         let mut environment = env();
         environment.insert("NESTBOX_MODEL_LIST".into(), "a,b".into());
         let parsed: serde_json::Value =
-            serde_json::from_str(&files_for("opencode", &environment)[0].content).expect("valid json");
+            serde_json::from_str(&files_for("opencode", &environment)[0].content)
+                .expect("valid json");
         assert_eq!(parsed["model"], "nestbox/a");
     }
 
@@ -548,16 +697,32 @@ mod tests {
         let mut environment = gateway_environment("http://10.90.92.30:20128/v1", Some("m"), "k");
         environment.insert("NESTBOX_MODEL_ROUTER".into(), "1".into());
         route_through_accounting(&mut environment, "http://accounting-proxy:8099/", "x");
-        assert_eq!(environment["OPENAI_BASE_URL"], "http://accounting-proxy:8099/s/x/r/v1");
-        assert_eq!(environment["OPENAI_API_BASE"], "http://accounting-proxy:8099/s/x/r/v1");
-        assert_eq!(environment["ANTHROPIC_BASE_URL"], "http://accounting-proxy:8099/s/x/r");
-        assert_eq!(environment["OPENAI_API_KEY"], "k", "the credential is untouched");
+        assert_eq!(
+            environment["OPENAI_BASE_URL"],
+            "http://accounting-proxy:8099/s/x/r/v1"
+        );
+        assert_eq!(
+            environment["OPENAI_API_BASE"],
+            "http://accounting-proxy:8099/s/x/r/v1"
+        );
+        assert_eq!(
+            environment["ANTHROPIC_BASE_URL"],
+            "http://accounting-proxy:8099/s/x/r"
+        );
+        assert_eq!(
+            environment["OPENAI_API_KEY"], "k",
+            "the credential is untouched"
+        );
     }
 
     #[test]
     fn model_base_urls_are_routed_through_the_accounting_proxy_by_path() {
         let mut environment = gateway_environment("http://10.90.92.30:20128/v1", Some("m"), "k");
-        route_through_accounting(&mut environment, "http://host.openshell.internal:18099/", "claude-01");
+        route_through_accounting(
+            &mut environment,
+            "http://host.openshell.internal:18099/",
+            "claude-01",
+        );
         assert_eq!(
             environment["ANTHROPIC_BASE_URL"],
             "http://host.openshell.internal:18099/s/claude-01/u/http/10.90.92.30:20128"
@@ -566,9 +731,100 @@ mod tests {
             environment["OPENAI_BASE_URL"],
             "http://host.openshell.internal:18099/s/claude-01/u/http/10.90.92.30:20128/v1"
         );
-        assert_eq!(environment["OPENAI_API_KEY"], "k", "the credential is untouched");
+        assert_eq!(
+            environment["OPENAI_API_KEY"], "k",
+            "the credential is untouched"
+        );
         let once = environment.clone();
-        route_through_accounting(&mut environment, "http://host.openshell.internal:18099", "claude-01");
+        route_through_accounting(
+            &mut environment,
+            "http://host.openshell.internal:18099",
+            "claude-01",
+        );
         assert_eq!(environment, once, "routing twice changes nothing");
+    }
+
+    #[test]
+    fn the_mac_is_written_into_the_segment_that_names_the_sandbox() {
+        let mut environment = gateway_environment("http://10.90.92.30:20128/v1", Some("m"), "k");
+        route_through_accounting(
+            &mut environment,
+            "http://host.openshell.internal:18099/",
+            "claude-01",
+        );
+        assert!(with_sandbox_mac(
+            &mut environment,
+            "claude-01",
+            "0123456789abcdef"
+        ));
+        assert_eq!(
+            environment["ANTHROPIC_BASE_URL"],
+            "http://host.openshell.internal:18099/s/claude-01.0123456789abcdef/u/http/10.90.92.30:20128"
+        );
+        assert_eq!(
+            environment["OPENAI_BASE_URL"],
+            "http://host.openshell.internal:18099/s/claude-01.0123456789abcdef/u/http/10.90.92.30:20128/v1"
+        );
+        assert_eq!(
+            environment["OPENAI_API_KEY"], "k",
+            "the credential stays as it was"
+        );
+        assert!(
+            !with_sandbox_mac(&mut environment, "claude-01", "0123456789abcdef"),
+            "a second call changes nothing"
+        );
+    }
+
+    #[test]
+    fn the_router_form_gets_the_mac_and_no_one_elses_name_does() {
+        let mut environment = gateway_environment("http://10.90.92.30:20128/v1", Some("m"), "k");
+        environment.insert("NESTBOX_MODEL_ROUTER".into(), "1".into());
+        route_through_accounting(
+            &mut environment,
+            "http://accounting-proxy:8099/",
+            "claude-01",
+        );
+        assert!(with_sandbox_mac(
+            &mut environment,
+            "claude-01",
+            "0123456789abcdef"
+        ));
+        assert_eq!(
+            environment["OPENAI_BASE_URL"],
+            "http://accounting-proxy:8099/s/claude-01.0123456789abcdef/r/v1"
+        );
+        // Another sandbox's name is not rewritten, so a name that is a prefix of
+        // another one cannot be mistaken for it either.
+        let untouched = environment.clone();
+        assert!(!with_sandbox_mac(
+            &mut environment,
+            "claude-02",
+            "0123456789abcdef"
+        ));
+        assert_eq!(environment, untouched);
+    }
+
+    #[test]
+    fn a_mac_that_is_not_sixteen_lowercase_hex_chars_is_never_written() {
+        assert!(is_sandbox_mac("0123456789abcdef"));
+        for bad in [
+            "",
+            "0123456789ABCDEF",
+            "0123456789abcde",
+            "0123456789abcdef00",
+            "zzzzzzzzzzzzzzzz",
+        ] {
+            assert!(!is_sandbox_mac(bad), "{bad:?} must not pass");
+            let mut environment =
+                gateway_environment("http://10.90.92.30:20128/v1", Some("m"), "k");
+            route_through_accounting(
+                &mut environment,
+                "http://accounting-proxy:8099/",
+                "claude-01",
+            );
+            let plain = environment.clone();
+            assert!(!with_sandbox_mac(&mut environment, "claude-01", bad));
+            assert_eq!(environment, plain, "a malformed mac leaves the path alone");
+        }
     }
 }
