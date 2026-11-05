@@ -47,7 +47,11 @@ WORKDIR /home/nestbox
 # A user-level prefix: no root needed at run time, and `docker exec` and the SSH
 # door find the command without a login shell reading ~/.bashrc.
 ENV NPM_CONFIG_PREFIX=/home/nestbox/.local
-ENV PATH=/home/nestbox/.local/bin:${PATH}
+# The launcher is written into the home at run time (ADR 0054). Keeping its
+# directory first means a non-login shell, the supervisor and `docker exec` start
+# the agent through it, so the chosen sign-in mode is true for every process and
+# not only for a login shell that sourced env.sh (R04).
+ENV PATH=/home/nestbox/.nestbox/bin:/home/nestbox/.local/bin:${PATH}
 
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
     && claude --version

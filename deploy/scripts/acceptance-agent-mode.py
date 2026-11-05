@@ -10,13 +10,17 @@ Proves on the live box what a unit test cannot: that switching an agent between
 the gateway and the user's own subscription really reaches the launcher, that the
 credential ends up only in the mode that may use it and is routed through the
 accounting proxy, that the OpenShell policy is pushed again, that the console's
-control summary names the new mode, and that a completion in gateway mode leaves
-an accounting row behind. That completion starts the way the agent does: through
-the launcher, which carries the model endpoint this runtime can reach. Where the
-sandbox runs on Docker that is the accounting proxy's compose address, because the
+control summary names the new mode, and that a tiny prompt answers in each mode.
+The gateway prompt starts the way the agent does: through the launcher, which
+carries the model endpoint this runtime can reach. Where the sandbox runs on
+Docker that is the accounting proxy's compose address, because the
 deployment-wide address names the gateway and does not resolve there (ADR 0069).
 The endpoint is the launcher's, not ``env.sh``'s: a file every login shell sources
-cannot follow the sign-in mode (ADR 0055).
+cannot follow the sign-in mode (ADR 0055). In subscription mode the real agent
+answers, because only its own stored login can; a sandbox without that login says
+``not signed in`` and names the command that signs it in (``claude auth login``,
+``codex login``, ``opencode auth login``), and the prompt is a SKIP, never a
+silent success.
 
 Every assertion prints exactly one line, ``PASS <name>: <what was found>`` or
 ``FAIL <name>: <what was expected>``; ``SKIP <name>: <why>`` marks a check this
@@ -89,6 +93,22 @@ INFERENCE_PACKS = {"claude-code", "opencode", "hermes", "openchamber"}
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 MODES = ("gateway", "subscription")
+# The command that starts an agent's own login. A "not signed in" subscription
+# must offer the real one: `claude login` is not a command any more, it is
+# `claude auth login`, and the wrong hint is the silent failure a person hits next.
+LOGIN_COMMAND = {
+    "claude": "claude auth login",
+    "codex": "codex login",
+    "opencode": "opencode auth login",
+}
+# The non-interactive form of one tiny question, per agent. Used in subscription
+# mode, where the user's own account answers and the gateway credential is absent.
+PROMPT_ARGUMENTS = {
+    "claude": ["-p", "Reply with exactly OK"],
+    "codex": ["exec", "--skip-git-repo-check", "Reply with exactly OK"],
+    "opencode": ["run", "Reply with exactly OK"],
+    "hermes": ["-z", "Reply with exactly OK"],
+}
 
 BASE = DEFAULT_BASE
 TOKEN = ""
@@ -533,8 +553,13 @@ def scene_basics(asked: str) -> tuple[str, str, str]:
           f"{name} is {detail.get('status')!r}; a switch only reaches a running sandbox")
 
     modes, modes_status = modes_of(sandbox_id)
-    check("modes", bool(modes), f"{name} reports {sorted(modes.items())}",
-          f"HTTP {modes_status} with no switchable agent: {describe(modes)}")
+    if modes:
+        check("modes", True, f"{name} reports {sorted(modes.items())}")
+    else:
+        skip("modes", f"{name} (pack {pack}) reports no switchable agent (HTTP {modes_status}); "
+                       "only claude, codex and opencode have a sign-in mode to switch")
+        skip("models offered", "no switchable agent, so there is no gateway completion to route")
+        return sandbox_id, name, pack
 
     rows, offered_status = offered_models(sandbox_id)
     omniroute = [row for row in rows if "omniroute" in str(row.get("profile_name") or "").lower()]
@@ -555,6 +580,45 @@ def pick_agent(modes: dict[str, str], asked: str) -> str:
         if candidate in modes and GATEWAY_KEYS.get(candidate):
             return candidate
     return next(iter(modes), "")
+
+
+def login_path(agent: str) -> str:
+    """The command that signs one agent in, as a person would type it."""
+    return LOGIN_COMMAND.get(agent, f"{agent} auth login")
+
+
+def prompt_script(agent: str) -> str:
+    """A shell script that asks the real agent one tiny question through its launcher.
+
+    A subscription agent has no gateway credential to send to a stub: its answer
+    comes from the account stored in the sandbox. The launcher is used on purpose,
+    so the mode that is being asserted is the mode that runs.
+    """
+    arguments = PROMPT_ARGUMENTS.get(agent)
+    quoted = " ".join(shlex.quote(argument) for argument in arguments or [])
+    return "\n".join([
+        "set -u",
+        f'agent={shlex.quote(agent)}',
+        'if [ ! -x "$HOME/.nestbox/bin/$agent" ]; then echo "prompt=no-launcher"; exit 2; fi',
+        'cd "$HOME" || exit 1',
+        f'out=$("$HOME/.nestbox/bin/$agent" {quoted} 2>&1)',
+        'status=$?',
+        'printf "prompt-exit=%s\\n" "$status"',
+        'printf "%s\\n" "$out" | tail -c 1600',
+        'exit "$status"',
+        "",
+    ])
+
+
+def agent_login_state(sandbox_id: str, agent: str) -> tuple[bool | None, str | None, str]:
+    """(signed_in, account, failure) for one agent of the control summary."""
+    summary, status = control_summary(sandbox_id)
+    agents = summary.get("agents") if isinstance(summary.get("agents"), list) else []
+    named = next((entry for entry in agents if isinstance(entry, dict) and entry.get("agent") == agent), None)
+    if not isinstance(named, dict):
+        return None, None, f"the control summary names no {agent} (HTTP {status})"
+    signed = named.get("signed_in")
+    return (signed if isinstance(signed, bool) else None), named.get("account"), ""
 
 
 # ---------------------------------------------------------------------------
@@ -606,6 +670,61 @@ def assert_mode(sandbox_id: str, name: str, agent: str, mode: str) -> None:
           f"HTTP {summary_status}; the control summary names {agent} = "
           f"{named.get('mode') if isinstance(named, dict) else 'nothing'}, expected {mode} "
           f"(errors: {describe(summary.get('errors'))[:120]})")
+
+
+def assert_subscription_login(sandbox_id: str, agent: str) -> None:
+    """Say whether the subscription mode has a login, and name the way to get one.
+
+    A subscription without a login is not a bug in the switch: it is a state the
+    console must name, with the command that ends it. A silent "switched" here is
+    what makes the next prompt look like a network failure.
+    """
+    signed, account, failure = agent_login_state(sandbox_id, agent)
+    path = login_path(agent)
+    inside = " (or `/login` inside Claude Code)" if agent == "claude" else ""
+    if signed is False:
+        check("subscription login", False, "",
+              f"not signed in; sign in with `{path}` in the sandbox{inside} and rerun. "
+              "The switch itself worked, but a subscription cannot answer without its own login")
+    elif signed is True:
+        check("subscription login", True, f"signed in as {account or 'an account'}", "")
+    else:
+        skip("subscription login",
+             f"the login probe did not answer ({failure or 'no signed_in value'}), so this run cannot say "
+             f"whether {agent} is signed in; sign in with `{path}` if the next prompt is refused")
+
+
+def assert_subscription_prompt(sandbox_id: str, agent: str) -> None:
+    """Ask the real agent one tiny question in subscription mode.
+
+    The gateway mode's completion goes through the launcher with a stub and the
+    gateway credential; a subscription has no such credential, so only the agent
+    itself can answer. Missing login is a SKIP with the login path, never a FAIL
+    that leaves the reader guessing.
+    """
+    signed, _, failure = agent_login_state(sandbox_id, agent)
+    path = login_path(agent)
+    if signed is False:
+        skip("prompt (subscription)",
+             f"not signed in; sign in with `{path}` in the sandbox, then rerun (the mode is kept)")
+        return
+    if signed is None:
+        skip("prompt (subscription)",
+             f"the login probe did not answer ({failure or 'no signed_in value'}); sign in with `{path}` if needed")
+        return
+    if agent not in PROMPT_ARGUMENTS:
+        skip("prompt (subscription)", f"this script has no non-interactive prompt for {agent}")
+        return
+    code, output = exec_in(sandbox_id, prompt_script(agent), timeout_seconds=180)
+    answered = code == 0 and "prompt-exit=0" in (output or "")
+    answer = ""
+    for line in (output or "").splitlines():
+        if line.strip() and not line.startswith("prompt-exit="):
+            answer = line.strip()[:120]
+            break
+    check("prompt (subscription)", answered,
+          f"{agent} answered a tiny prompt{(': ' + answer) if answer else ''}",
+          f"the {agent} prompt exited {code}: {(output or '')[:200]}; a signed-in subscription must answer")
 
 
 def assert_policy_push(name: str, container_name: str, mode: str, since: int) -> None:
@@ -741,7 +860,11 @@ def main() -> int:
     parser.add_argument("--token", required=True, help="Admin bearer token.")
     parser.add_argument("--environment", default="", help="Data center uuid; sent as x-nestbox-environment.")
     parser.add_argument("--sandbox", required=True, help="Sandbox name or uuid with a switchable agent.")
-    parser.add_argument("--agent", default="", help="claude, codex or opencode; default is the sandbox's claude.")
+    parser.add_argument(
+        "--agent",
+        default="",
+        help="claude, codex or opencode; run once per agent. Default is the sandbox's claude.",
+    )
     parser.add_argument(
         "--docker",
         default="docker",
@@ -763,6 +886,13 @@ def main() -> int:
     modes, _ = modes_of(sandbox_id)
     agent = pick_agent(modes, arguments.agent)
     if not agent:
+        if not modes and not arguments.agent:
+            # A tool image such as hermes has no agent whose sign-in can be
+            # switched. That is a clean skip, not a quiet pass: the run says what
+            # it could not grade, and the other sandboxes are graded normally.
+            skip("agent", f"{name} (pack {pack}) has no switchable agent; nothing to switch")
+            print("\nstopped: no switchable agent on this sandbox, the mode assertions do not apply")
+            return verdict()
         check("agent", False, "",
               f"{arguments.agent or 'claude'} is not a switchable agent of {name} (it reports {sorted(modes)})")
         print("\nstopped: no agent to switch")
@@ -785,10 +915,16 @@ def main() -> int:
                 continue
             listed = next((entry for entry in payload if isinstance(entry, dict) and entry.get("agent") == agent),
                           None)
-            check(f"answer ({mode})", isinstance(listed, dict) and listed.get("mode") == mode,
-                  f"the answer names {agent} = {mode}",
-                  f"the answer names {agent} = {listed.get('mode') if isinstance(listed, dict) else 'nothing'}")
+            # This is the answer the AgentsCard re-renders after the segmented
+            # control is clicked: the same PUT, the same list body. A stale mode
+            # here is a switch that looks clicked but changed nothing.
+            check(f"switch smoke ({mode})", isinstance(listed, dict) and listed.get("mode") == mode,
+                  f"the switch answer names {agent} = {mode}",
+                  f"the switch answer names {agent} = {listed.get('mode') if isinstance(listed, dict) else 'nothing'}")
             assert_mode(sandbox_id, name, agent, mode)
+            if mode == "subscription":
+                assert_subscription_login(sandbox_id, agent)
+                assert_subscription_prompt(sandbox_id, agent)
             now_container, now_name = container_ids(sandbox_id)
             check(f"container kept ({mode})", not container or now_container == container,
                   f"{name} kept container {container[:12] if container else 'unknown'}",

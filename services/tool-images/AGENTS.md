@@ -22,6 +22,16 @@ Every image whose final `USER` is `nestbox` must create that account with
 `--uid 10001 --gid 10001` and own its `WORKDIR` with it. `test_sandbox_identity.py`
 checks this for every `Dockerfile` here; it runs without Docker.
 
+## The launcher comes first on PATH
+
+The agent images put `/home/nestbox/.nestbox/bin` before `~/.local/bin`. The
+control plane writes that directory at run time (ADR 0054); when it comes first, a
+non-login shell, a supervisor child and `docker exec` start the agent through the
+launcher, so the chosen sign-in mode is true for every process. Without it only a
+login shell that sourced `env.sh` sees the launcher, and a mode switch silently
+does nothing for the supervisor (R04). The directory is absent until the first
+install, and PATH lookup skips it harmlessly.
+
 ## Files
 
 | Path | Responsibility |

@@ -41,7 +41,11 @@ RUN curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
 # which a non-login shell never reads. Baked into the image PATH so that
 # `docker exec <sandbox> hermes ...` works without a shell in between — which is
 # exactly how the control plane and an operator call it.
-ENV PATH=/home/nestbox/.local/bin:${PATH}
+#
+# The launcher directory comes first for the same reason: once a sign-in mode is
+# installed (ADR 0054), every process must start the agent through it, not only a
+# login shell that sourced env.sh (R04).
+ENV PATH=/home/nestbox/.nestbox/bin:/home/nestbox/.local/bin:${PATH}
 
 # Pin the inference provider and model to what the appliance serves. A bare
 # `hermes -z` otherwise falls back to the vendor's default model, which the local

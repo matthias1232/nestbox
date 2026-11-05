@@ -6,18 +6,29 @@
 //! the hook in `.bashrc` / `.profile`. `write_mode` flips one agent's mode file.
 //! Nothing restarts, nothing rebuilds: the next process of that agent reads it.
 //!
+//! `backfill_launchers` gives a running sandbox the launcher it missed before this
+//! feature existed, or when an install failed after the container had started. It
+//! runs from the reconcile loop, so every running sandbox is checked at most every
+//! ten minutes without a restart of the control plane (R04).
+//!
 //! A mode change is therefore cheap and reversible: the gateway credential never
 //! leaves the container environment, the launcher only decides whether the agent
 //! process inherits it, and a user who signs in with their own account still has
 //! the same files on the same persistent home.
 
 use std::collections::BTreeMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use base64::Engine;
+use uuid::Uuid;
 
-use super::ServiceContext;
+use super::{ServiceContext, agent_auth_service, sandbox_service};
 use crate::domain::agent_auth::{AgentAuthMode, AgentKind};
+use crate::domain::pagination::{Cursor, ListParams};
 use crate::error::{ApiError, ErrorCode};
+use crate::store::TenantScope;
+use crate::store::postgres::{login_rules, sandboxes as sandbox_store};
 
 /// The script behind `$HOME/.nestbox/bin/claude`, `.../codex` and `.../opencode`.
 ///
@@ -120,6 +131,17 @@ for rc in "$HOME/.bashrc" "$HOME/.profile"; do
     printf '\n# >>> nestbox >>>\n[ -f "$HOME/.nestbox/env.sh" ] && . "$HOME/.nestbox/env.sh"\n# <<< nestbox <<<\n' >> "$rc"
   fi
 done
+# A shell that was already open when the launcher arrived has its own PATH, and a
+# new pane inherits the tmux server's. Put the launcher first there too, once:
+# without this the terminal keeps starting the vendor binary and the mode switch
+# silently does nothing in that pane (R04).
+if command -v tmux >/dev/null 2>&1 && tmux ls >/dev/null 2>&1; then
+  old_path="$(tmux show-environment -g PATH 2>/dev/null | sed 's/^PATH=//' || true)"
+  case "${old_path:-$PATH}" in
+    *"$HOME/.nestbox/bin"*) ;;
+    *) tmux set-environment -g PATH "$HOME/.nestbox/bin:${old_path:-$PATH}" ;;
+  esac
+fi
 "#;
 
 /// The one-line script that flips a single agent's mode. Small on purpose: it runs
@@ -330,6 +352,134 @@ pub async fn write_mode(
             error.to_string(),
         )),
     }
+}
+
+/// How long a sandbox is trusted to have a launcher before it is checked again.
+///
+/// The reconcile loop runs every 30 s. A check reaches a running container, so a
+/// sandbox that is healthy should not pay for one on every pass; ten minutes is
+/// short enough that a failed install is repaired while an operator is still
+/// looking at the console (R04).
+const LAUNCHER_RECHECK: Duration = Duration::from_secs(10 * 60);
+
+/// Sandboxes already checked in this process, with the time of the check.
+///
+/// Process-wide because the reconcile loop is one task and every sandbox is
+/// checked independently; a restart costs one extra check per sandbox, nothing
+/// more.
+fn launcher_checks() -> &'static Mutex<std::collections::HashMap<Uuid, Instant>> {
+    static CHECKED: OnceLock<Mutex<std::collections::HashMap<Uuid, Instant>>> = OnceLock::new();
+    CHECKED.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// True when this sandbox is due for a launcher check; marks it checked.
+fn due_for_launcher_check(sandbox_id: Uuid) -> bool {
+    let mut checked = launcher_checks()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let now = Instant::now();
+    if let Some(previous) = checked.get(&sandbox_id)
+        && now.duration_since(*previous) < LAUNCHER_RECHECK
+    {
+        return false;
+    }
+    checked.insert(sandbox_id, now);
+    true
+}
+
+/// True when every switchable agent has an executable launcher in the sandbox.
+///
+/// A missing launcher is not an error here: it is the condition this function
+/// repairs. A runner that does not answer also counts as missing, so the next
+/// pass tries the install rather than assuming the old container is fine.
+async fn launcher_present(
+    ctx: &ServiceContext,
+    sandbox_name: &str,
+    modes: &[(AgentKind, AgentAuthMode)],
+) -> bool {
+    for (agent, _) in modes {
+        let command = vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            format!("test -x \"$HOME/.nestbox/bin/{}\"", agent.as_str()),
+        ];
+        match ctx.runtime.exec(sandbox_name, &command, 5).await {
+            Ok(result) if result.exit_code == Some(0) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Give every running sandbox with a switchable agent the launcher it lacks.
+///
+/// A sandbox created before the launcher existed, or one whose install failed
+/// after the container had started, would otherwise report a mode it cannot
+/// apply. Unlike a mode change this is not a request: it walks every data center
+/// on the reconcile tick and returns how many sandboxes it repaired. The caller
+/// logs the count; a single broken sandbox must not stop the others (R04).
+pub async fn backfill_launchers(ctx: &ServiceContext) -> Result<u64, ApiError> {
+    let environments = login_rules::environment_ids(&ctx.pool)
+        .await
+        .map_err(ApiError::from)?;
+    let mut installed = 0;
+    for environment_id in environments {
+        let mut cursor: Option<Cursor> = None;
+        loop {
+            let mut params = ListParams {
+                limit: ListParams::MAX_LIMIT,
+                ..ListParams::default()
+            };
+            params
+                .filters
+                .insert("status".to_string(), "running".to_string());
+            params.cursor = cursor.clone();
+            // `params` is reused for the next page; only the cursor moves.
+            let page = {
+                let mut scope = TenantScope::begin(&ctx.pool, environment_id)
+                    .await
+                    .map_err(ApiError::from)?;
+                let page = sandbox_store::list(&mut scope, &params)
+                    .await
+                    .map_err(ApiError::from)?;
+                scope.commit().await.map_err(ApiError::from)?;
+                page
+            };
+            for sandbox in &page.items {
+                if !due_for_launcher_check(sandbox.id) {
+                    continue;
+                }
+                let modes =
+                    match agent_auth_service::modes_for(ctx, environment_id, sandbox.id).await {
+                        Ok(modes) => modes,
+                        Err(error) => {
+                            tracing::warn!(
+                                sandbox = %sandbox.name,
+                                code = error.code.0,
+                                "launcher backfill could not read the modes"
+                            );
+                            continue;
+                        }
+                    };
+                if modes.is_empty() || launcher_present(ctx, &sandbox.name, &modes).await {
+                    continue;
+                }
+                match sandbox_service::write_agent_files(ctx, environment_id, sandbox.id).await {
+                    Ok(_) => installed += 1,
+                    Err(error) => tracing::warn!(
+                        sandbox = %sandbox.name,
+                        code = error.code.0,
+                        "launcher backfill could not write the agent files"
+                    ),
+                }
+            }
+            cursor = page.next_cursor.as_deref().and_then(Cursor::decode);
+            if cursor.is_none() {
+                break;
+            }
+        }
+    }
+    Ok(installed)
 }
 
 #[cfg(test)]
