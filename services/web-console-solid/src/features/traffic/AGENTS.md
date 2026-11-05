@@ -77,7 +77,7 @@ Three answers, and only three:
 
 ## Rules
 
-- A rule is never created from a click. A click creates a **draft**.
+- A rule is never created from a click. A click opens the request preview; **Send draft** creates a **draft**.
 - A rendering error must not close the stream. It cannot: the connection belongs
   to `state/live.jsx`, and this page only unsubscribes when it unmounts.
 - Every row names its sandbox. The question is "what is happening, and where"; an
@@ -93,8 +93,8 @@ Three answers, and only three:
 | `TrafficPopout.jsx` | The `/pop/traffic` window: the same view without the shell |
 | `useWindows.js` | The master switches: read the windows in force, open one, revoke one |
 | `MasterSwitches.jsx` | The switch panel (markup only): one card per channel, name and state, description, durations |
-| `useDecisions.js` | Denied targets, hide/show, allow-for-a-time, draft |
-| `DecisionsPanel.jsx` | The decisions table (markup only) |
+| `useDecisions.js` | Denied targets, hide/show, allow-for-a-time, draft, and the request preview |
+| `DecisionsPanel.jsx` | The decisions table and the draft preview (markup only) |
 
 ## Control Center layout (F17)
 

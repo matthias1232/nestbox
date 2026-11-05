@@ -63,11 +63,25 @@ export function denyDestination(sandboxId, body) {
   return request(`sandboxes/${sandboxId}/deny`, { method: 'POST', body });
 }
 
-export function draftFromEvent(event, sandboxId) {
-  return request('rule-drafts', {
+// The collection a rule draft is posted to (contract C9).
+const draftPath = 'rule-drafts';
+
+/** The exact body a rule draft from one observed network event carries. */
+export function draftRequestBody(event, sandboxId) {
+  return { source_kind: 'network', event, sandbox_id: sandboxId ?? null };
+}
+
+/** The request as the console sends it, so a preview can show it before it is sent. */
+export function draftRequest(event, sandboxId) {
+  return {
     method: 'POST',
-    body: { source_kind: 'network', event, sandbox_id: sandboxId },
-  });
+    path: `/api/v1/${draftPath}`,
+    body: draftRequestBody(event, sandboxId),
+  };
+}
+
+export function draftFromEvent(event, sandboxId) {
+  return request(draftPath, { method: 'POST', body: draftRequestBody(event, sandboxId) });
 }
 
 export function decideDraft(id, approve, reason) {

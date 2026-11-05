@@ -89,16 +89,21 @@ export function useDecisions() {
     }
   }
 
+  /** The network event a draft is made from, taken from one grouped denial. */
+  const eventOf = (item) => ({ host: item.host, port: item.port, protocol: item.protocol });
+
+  /** The exact request "Send draft" makes, shown before the draft is created. */
+  function preview(item) {
+    return policies.draftRequest(eventOf(item), item.sandbox_id || null);
+  }
+
   /** Draft a rule: the permanent answer, which is reviewed before it applies. */
   async function draft(item) {
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      await policies.draftFromEvent(
-        { host: item.host, port: item.port, protocol: item.protocol },
-        item.sandbox_id || null,
-      );
+      await policies.draftFromEvent(eventOf(item), item.sandbox_id || null);
       setNotice(
         `A rule draft for ${item.host} is waiting under Policies → Pending drafts. It is not enforced yet.`,
       );
@@ -113,6 +118,6 @@ export function useDecisions() {
     items, visible, hiddenCount, showHidden, setShowHidden,
     windowSpan, setWindowSpan,
     loading, busy, error, notice,
-    load, hide, unhide, allowFor, draft, setError,
+    load, hide, unhide, allowFor, draft, preview, setError,
   };
 }
