@@ -2,7 +2,9 @@
 //
 // The head line names the pop-up state (on / muted until 15:40 / muted) with a toggle, because
 // the tab is what is left when the pop-ups are silent: the rows keep listing every open alert,
-// muted or not, and the bell keeps its count.
+// muted or not, and the bell keeps its count. A row stands for one sandbox and destination with
+// its attempts on it (alertCards.js), and "Show pop-ups again" undoes "Hide all" — the
+// destinations that were hidden, ignored or allowed come back before their ten minutes are up.
 import { For, Show } from 'solid-js';
 import AlertPopup from '../../components/AlertPopup.jsx';
 import { navigate, paths } from '../../routing.js';
@@ -28,25 +30,36 @@ export default function AlertsTab() {
     <>
       <div class="dock-tools alert-popup-state">
         <span class="muted small">Pop-ups: <span class="mono">{state()}</span></span>
-        <button
-          class="ghost tiny"
-          onClick={() => ui.alerts.setPopups(muted() ? { until: Date.now() + 60 * 60 * 1000 } : 'off')}
-        >
-          {muted() ? 'Pop-ups on for an hour' : 'Pop-ups off'}
-        </button>
+        <span class="alert-actions">
+          <Show when={ui.alerts.quietCount() > 0}>
+            <button
+              class="ghost tiny"
+              title="Bring back the destinations you hid, ignored or allowed"
+              onClick={() => alerts.showAll()}
+            >
+              Show pop-ups again · {ui.alerts.quietCount()}
+            </button>
+          </Show>
+          <button
+            class="ghost tiny"
+            onClick={() => ui.alerts.setPopups(muted() ? { until: Date.now() + 60 * 60 * 1000 } : 'off')}
+          >
+            {muted() ? 'Pop-ups on for an hour' : 'Pop-ups off'}
+          </button>
+        </span>
       </div>
       <Show
-        when={alerts.open().length}
+        when={alerts.cards().length}
         fallback={<p class="muted">No refused connections are waiting. Blocked destinations appear here; the bell counts them, and pop-ups are opt-in.</p>}
       >
         <div class="dock-tools">
-          <span class="muted small">{alerts.open().length} open</span>
+          <span class="muted small">{alerts.cards().length} open</span>
           <button class="ghost tiny" onClick={() => alerts.ignoreAll()}>Ignore all for this session</button>
         </div>
         <table class="dock-table">
           <thead><tr><th>Destination</th><th>Sandbox</th><th>Channel</th><th>Seen</th><th>Answer</th></tr></thead>
           <tbody>
-            <For each={alerts.open()}>
+            <For each={alerts.cards()}>
               {(alert) => (
                 <AlertPopup
                   inline
