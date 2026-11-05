@@ -55,7 +55,12 @@ to cloud models rather than refusing to start.
 
 M1 builds the foundation: the control store, the API, the console, the policy
 and telemetry model, model management, and the operational jobs. Multi-gateway
-routing, ACME renewal, and sandbox migration are modelled but not executed.
+routing and ACME renewal are modelled but not executed. A sandbox **migrate** is
+the existing **move**: the sandbox is recreated from its record as a snapshot on
+another node (ADR 0049), and there is no separate migrate. A create is planned
+before it runs — `POST /deployments/plan` validates images, digests, ports and
+bindings without writing anything, and `POST /deployments` runs that plan as one
+job: gateway sandbox, its health, agent sandbox, gateway binding (ADR 0071).
 See `../architecture/scope.md` for the honest list.
 
 ## Current state
