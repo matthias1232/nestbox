@@ -1086,6 +1086,25 @@ def proxy_decisions(host: str, minutes: int = 10) -> list[dict]:
 
 def check_page() -> str:
     """Step 9: Chrome loads the page through the debugging port and the proxy sees it."""
+    # The user's own flow: the page is refused, and "allow 15 min" is what makes it load.
+    # Open that window here (teardown closes it), then drive the real browser at it.
+    channel = str((alert_rows(PAGE_HOST) or [{}])[0].get("channel") or "proxy")
+    status, window = api(
+        "/traffic-windows",
+        "POST",
+        {
+            "sandbox_id": SANDBOX_ID,
+            "minutes": 15,
+            "unlimited": False,
+            "mode": "bypass",
+            "channel": channel,
+            "reason": f"acceptance egress: 15 min for {PAGE_HOST}",
+        },
+    )
+    expect(status, {201}, window)
+    window_id = str((window or {}).get("id") or "")
+    assert window_id, f"the window answer has no id: {short(window)}"
+    WINDOWS.append(window_id)
     code, out, err = exec_py(CDP_PAGE, f"https://{PAGE_HOST}/", timeout=120)
     assert code == 0, (
         f"the DevTools client did not run: {(err.strip().splitlines() or ['no output'])[-1][:160]}"
