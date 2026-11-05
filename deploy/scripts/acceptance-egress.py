@@ -14,8 +14,9 @@ container and in the running Chrome, and it resolves; (2) Chrome was started wit
 host is refused, or the mode's own answer says it allows everything; (5) the
 refusal becomes an alert within 20 s; (6) a 15-minute window allows it and the
 alert leaves, and closing the window refuses it again; (7) the same for
-"allow everything" on a second host; (8) a DNS deny answers as channel ``dns``;
-(9) Chrome loads the page through its debugging port without ``net::ERR_*``.
+"allow everything" on a second host; (8) a DNS deny answers as channel ``dns`` on a
+runtime that resolves names and at the proxy, on channel ``tunnel``, on a runtime that
+does not; (9) Chrome loads the page through its debugging port without ``net::ERR_*``.
 
 Every step prints ``ok <name>: <message>``, ``WARN <name>: <message>`` or
 ``FAIL <name>: <message>``, and the exit code is 1 when a step failed. A step
@@ -57,6 +58,7 @@ SANDBOX_NAME = ""
 SANDBOX_ID = ""
 CONTAINER = ""
 MODE = ""
+RUNTIME = ""
 PROXY_URL = ""
 PROXY_CONTAINER = "nestbox-egress-proxy-1"
 HOST = "example.com"
@@ -392,8 +394,8 @@ def check_environment() -> str:
 
 
 def resolve_sandbox() -> str:
-    """Setup: find the sandbox by name and take its container and egress mode."""
-    global SANDBOX_ID, CONTAINER, MODE, PROXY_URL
+    """Setup: find the sandbox by name and take its container, runtime and egress mode."""
+    global SANDBOX_ID, CONTAINER, MODE, RUNTIME, PROXY_URL
     status, payload = api("/sandboxes?limit=200")
     expect(status, {200}, payload)
     rows = [row for row in items_of(payload) if str(row.get("name")) == SANDBOX_NAME]
@@ -404,6 +406,13 @@ def resolve_sandbox() -> str:
     assert SANDBOX_ID, f"the sandbox row has no id: {short(row)}"
     assert str(row.get("status")) == "running", f"{SANDBOX_NAME} is {row.get('status')!r}, wanted running"
     assert CONTAINER, f"{SANDBOX_NAME} has no container_name (runtime {row.get('runtime_kind')!r})"
+    # `docker` is a container on the internal `runtime` network with no resolver;
+    # `openshell` is a gateway sandbox whose own policy answers DNS. Step 8 needs
+    # to know which of the two it is proving.
+    RUNTIME = str(row.get("runtime_kind") or "")
+    assert RUNTIME in {"docker", "openshell"}, (
+        f"{SANDBOX_NAME} reports runtime_kind {RUNTIME!r}, wanted docker or openshell"
+    )
 
     status, setting = api(f"/sandboxes/{SANDBOX_ID}/egress-mode")
     expect(status, {200}, setting)
@@ -665,12 +674,27 @@ def check_allow_all() -> str:
 
 
 # ---------------------------------------------------------------------------
-# Step 8: a DNS deny answers on the dns channel
+# Step 8: a DNS deny refuses the name, at the resolver or at the proxy
 # ---------------------------------------------------------------------------
 
 
 def check_dns_deny() -> str:
-    """Step 8: a DNS deny rule produces an alert whose channel is dns."""
+    """Step 8: a DNS deny rule blocks the name on the channel this runtime has.
+
+    Both runtimes honour the same rule and the same decision; only the place where
+    the name is denied differs. A gateway sandbox resolves names itself, so the
+    lookup is refused and the event is a DNS event on channel `dns`. A Docker
+    sandbox has no resolver at all (the `runtime` network is internal), so a
+    lookup cannot be observed there and the proof belongs at the proxy: the rule
+    turns a request the network rules allow into a 403.
+    """
+    if RUNTIME == "docker":
+        return dns_deny_at_proxy()
+    return dns_deny_at_resolver()
+
+
+def dns_deny_at_resolver() -> str:
+    """Step 8 on a runtime that resolves names: the lookup is refused, alert on dns."""
     resolve = (
         "import socket, sys\n"
         "try:\n"
@@ -687,6 +711,30 @@ def check_dns_deny() -> str:
         "cannot be observed; only the egress proxy resolves destinations"
     )
 
+    create_dns_deny_rule()
+
+    code, out, err = exec_py(resolve, DNS_HOST, timeout=30)
+    lines = out.strip().splitlines()
+    if not lines and err.strip():
+        lines = err.strip().splitlines()[-1:]
+    resolver = (lines[0] if lines else "no answer")[:120]
+
+    row, seconds = wait_alert(DNS_HOST, channel="dns")
+    if row is None:
+        rows = alert_rows(DNS_HOST)
+        raise AssertionError(
+            f"the DNS deny for {DNS_HOST} produced no alert on channel dns within {ALERT_SETTLE} s; "
+            f"the resolver answered {resolver!r} and the alert list has {len(rows)} row(s) for it"
+            + (f" on channel {rows[0].get('channel')}" if rows else "")
+        )
+    return (
+        f"a DNS deny for {DNS_HOST} is an alert on channel dns after {seconds:.0f} s "
+        f"(reason {row.get('reason')}); the resolver answered {resolver!r}"
+    )
+
+
+def create_dns_deny_rule() -> str:
+    """Create the deny rule step 8 proves; returns its id. Cleanup deletes it again."""
     status, created = api(
         "/dns-rules",
         "POST",
@@ -706,24 +754,186 @@ def check_dns_deny() -> str:
     rule_id = str((created or {}).get("id") or "")
     assert rule_id, f"the dns rule answer has no id: {short(created)}"
     DNS_RULES.append(rule_id)
+    return rule_id
 
-    code, out, err = exec_py(resolve, DNS_HOST, timeout=30)
-    lines = out.strip().splitlines()
-    if not lines and err.strip():
-        lines = err.strip().splitlines()[-1:]
-    resolver = (lines[0] if lines else "no answer")[:120]
 
-    row, seconds = wait_alert(DNS_HOST, channel="dns")
-    if row is None:
-        rows = alert_rows(DNS_HOST)
-        raise AssertionError(
-            f"the DNS deny for {DNS_HOST} produced no alert on channel dns within {ALERT_SETTLE} s; "
-            f"the resolver answered {resolver!r} and the alert list has {len(rows)} row(s) for it"
-            + (f" on channel {rows[0].get('channel')}" if rows else "")
-        )
+def probe_tls(host: str) -> dict:
+    """One HTTPS request to `host` through the proxy, the way a browser makes it.
+
+    The proxy decides the CONNECT, before a single byte is tunnelled, so the
+    CONNECT's own status is the decision: `%{http_connect}` is 403 for a refusal
+    and 200 when the request may proceed (the page's status is then separate).
+    """
+    assert PROXY_URL, "no proxy address: step 1 did not find one"
+    url = f"https://{host}/"
+    script = (
+        f"curl -sS --max-time 25 -o /dev/null -w '%{{http_connect}}' "
+        f"-x {shlex.quote(PROXY_URL)} {shlex.quote(url)}"
+    )
+    code, out, err = exec_sh(script, timeout=45)
+    connect = out.strip()
+    error = err.strip().splitlines()[-1] if err.strip() else ""
+    return {
+        "host": host,
+        "status": connect,
+        "error": error[:120],
+        "refused": connect == "403",
+        "allowed": connect == "200",
+        "code": code,
+    }
+
+
+def probe_tls_until(want: str, host: str, seconds: int = POLICY_SETTLE) -> tuple[bool, float, dict]:
+    """Probe `host` over HTTPS until the CONNECT verdict is `want`; returns (met, seconds, last)."""
+    started = time.monotonic()
+    last: dict = {}
+    while True:
+        last = probe_tls(host)
+        if last["refused" if want == "refused" else "allowed"]:
+            return True, time.monotonic() - started, last
+        if time.monotonic() - started >= seconds:
+            return False, time.monotonic() - started, last
+        time.sleep(2)
+
+
+def wait_decision(host: str, reason: str, seconds: int = ALERT_SETTLE) -> tuple[dict | None, float]:
+    """Poll the decisions view until this run's newest row for `host` carries `reason`.
+
+    The view groups by host, port, protocol and channel and keeps rows from the
+    last five minutes, so only rows refreshed after this probe started count: a
+    run a minute ago left its own rows behind.
+    """
+    since = datetime.fromtimestamp(time.time() - 5, timezone.utc)
+    started = time.monotonic()
+    while True:
+        status, payload = api(f"/traffic/decisions?window=5m&sandbox={SANDBOX_ID}")
+        expect(status, {200}, payload)
+        rows: list[dict] = []
+        for row in items_of(payload):
+            if str(row.get("host", "")).lower() != host.lower():
+                continue
+            if str(row.get("protocol", "")).lower() != "https":
+                continue
+            try:
+                stamp = datetime.fromisoformat(str(row.get("last_seen") or "").replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if stamp >= since:
+                rows.append(row)
+        rows.sort(key=lambda row: str(row.get("last_seen") or ""))
+        if rows and str(rows[-1].get("reason")) == reason:
+            return rows[-1], time.monotonic() - started
+        if time.monotonic() - started >= seconds:
+            return (rows[-1] if rows else None), time.monotonic() - started
+        time.sleep(2)
+
+
+def wait_channel_alert(host: str, channel: str, seconds: int = ALERT_SETTLE) -> tuple[dict | None, float]:
+    """Poll the alert list until this run has a row for `host` on `channel`.
+
+    One host can have two rows, one per channel, so the row itself is compared
+    and not only the newest one: the point of the step is which channel the
+    refusal really was logged on.
+    """
+    start = datetime.fromisoformat(RUN_START.replace("Z", "+00:00"))
+    started = time.monotonic()
+    while True:
+        for row in alert_rows(host):
+            if str(row.get("channel")) != channel:
+                continue
+            try:
+                stamp = datetime.fromisoformat(str(row.get("last_at") or "").replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if stamp >= start:
+                return row, time.monotonic() - started
+        if time.monotonic() - started >= seconds:
+            return None, time.monotonic() - started
+        time.sleep(1)
+
+
+def dns_deny_at_proxy() -> str:
+    """Step 8 on a runtime with no resolver: the proxy refuses the name it now forbids.
+
+    The control API only consults the DNS rules for a request the network rules
+    would let through (`response.decision != Deny` in `policy_service`), so the
+    rule is proved in the only shape it can show: a proxy window allows the host,
+    the DNS rule is added, and the same request is refused with `reason: rule`.
+    """
+    before = probe_tls(DNS_HOST)
+    assert before["refused"], (
+        f"{DNS_HOST} answered CONNECT {before['status'] or before['error']} through the proxy "
+        f"before any DNS rule, wanted 403: the step needs a name the proxy refuses by default, "
+        "so that the rule is the only thing that can allow or deny it"
+    )
+    default_row, _ = wait_decision(DNS_HOST, "default_deny")
+    assert default_row is not None and str(default_row.get("reason")) == "default_deny", (
+        f"the refusal of {DNS_HOST} is not recorded as default_deny before the rule: "
+        f"{short(default_row)}"
+    )
+
+    status, window = api(
+        "/traffic-windows",
+        "POST",
+        {
+            "sandbox_id": SANDBOX_ID,
+            "minutes": 5,
+            "unlimited": False,
+            "mode": "bypass",
+            "channel": "proxy",
+            "reason": f"acceptance egress: prove the DNS deny for {DNS_HOST} at the proxy",
+        },
+    )
+    expect(status, {201}, window)
+    window_id = str((window or {}).get("id") or "")
+    assert window_id, f"the window answer has no id: {short(window)}"
+    WINDOWS.append(window_id)
+
+    met, allowed_after, last = probe_tls_until("allowed", DNS_HOST)
+    assert met, (
+        f"{DNS_HOST} still answered CONNECT {last['status'] or last['error']} "
+        f"{allowed_after:.0f} s after a proxy window opened; without an allowed request the "
+        "DNS rule has nothing to deny"
+    )
+
+    create_dns_deny_rule()
+
+    met, refused_after, last = probe_tls_until("refused", DNS_HOST)
+    assert met, (
+        f"{DNS_HOST} answered CONNECT {last['status'] or last['error']} {refused_after:.0f} s "
+        f"after the DNS deny rule was created, wanted 403"
+    )
+    row, _ = wait_decision(DNS_HOST, "rule")
+    assert row is not None and str(row.get("reason")) == "rule", (
+        f"the refusal of {DNS_HOST} is not recorded as decided by a rule: {short(row)} — the DNS "
+        "rule only relabels a request the rules would have allowed, and this is that record"
+    )
+    channel = str(row.get("channel") or "")
+    assert channel == "tunnel", (
+        f"the decision for {DNS_HOST} names channel {channel!r}; a denied HTTPS request is a "
+        "CONNECT the proxy answered itself, which it logs as `tunnel` (`proxy` is the plain-HTTP "
+        "channel, `inspected` a decrypted request, `dns` a resolver event this runtime has none of)"
+    )
+
+    alert, alert_after = wait_channel_alert(DNS_HOST, channel)
+    assert alert is not None, (
+        f"the DNS deny for {DNS_HOST} produced no alert on channel {channel} within "
+        f"{ALERT_SETTLE} s: {newest_row(DNS_HOST)}"
+    )
+    assert str(alert.get("reason")) == "rule", (
+        f"the alert for {DNS_HOST} says reason {alert.get('reason')!r}, wanted rule: the decision "
+        "that produced it was taken by the DNS rule and not by the default"
+    )
+
+    status, _ = api(f"/traffic-windows/{window_id}", "DELETE")
+    assert status in {200, 204, 404}, f"closing the window answered HTTP {status}"
+    if window_id in WINDOWS:
+        WINDOWS.remove(window_id)
     return (
-        f"a DNS deny for {DNS_HOST} is an alert on channel dns after {seconds:.0f} s "
-        f"(reason {row.get('reason')}); the resolver answered {resolver!r}"
+        f"a DNS deny for {DNS_HOST} refuses it at the proxy: 403 by default, allowed after "
+        f"{allowed_after:.0f} s under a proxy window, refused again {refused_after:.0f} s after the "
+        f"rule with reason rule (channel {channel}, alert after {alert_after:.0f} s); the sandbox "
+        "has no resolver, so the name is denied in the tunnel, not in a lookup"
     )
 
 

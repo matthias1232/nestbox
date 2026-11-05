@@ -38,11 +38,42 @@ before it was written down (ADR 0069).
    then a covering window; then the first matching rule by priority; otherwise
    default deny. `deny` → 403, `allow` → the request proceeds, and in an inspecting
    mode the broker terminates and re-encrypts.
+   The DNS rules are consulted only when the answer so far is not a deny
+   (`policy_service::check`, `response.decision != Deny`): a deny cannot be
+   sharpened, and the request is refused either way. So a DNS deny is visible as a
+   request that *would have been allowed* — a window or a network rule let it
+   through — and is refused with `reason: "rule"` and the explanation "The name
+   … is blocked by the DNS rule …".
 6. **The answer.** A stored rule answers the alert when it matches the host exactly
    or through its `*.site` pattern and was created after the first refusal; a
    window answers it when its channel is `all`, the alert's channel, or the
    `proxy`/`tunnel`/`inspected` family. A `CONNECT` is logged as `tunnel`, which is
    why a window opened on `proxy` alone used to leave the alert standing.
+
+## Where a DNS deny is visible
+
+The rule is one rule on both runtimes; the place where the name is denied is not.
+
+- **A gateway sandbox (`openshell`) resolves names itself.** OpenShell's policy
+  DNS answers the lookup, the refusal is a DNS event, and the alert is on channel
+  `dns`. A working resolver is the precondition, so a lookup that fails for a
+  reason of its own proves nothing.
+- **A Docker sandbox has no resolver.** Its network is the internal `runtime`
+  network, which has no DNS server beyond Docker's own container names, so
+  `socket.gethostbyname` fails for every external name — with or without a rule.
+  Nothing can be learnt from a lookup there, and the proxy is the only party that
+  sees the destination: it resolves the name itself after the decision. The deny
+  is therefore proved at the proxy, by a request that a window allows and the
+  rule then refuses (`reason: "rule"`).
+- **The alert lands on the channel the proxy logged.** A refused HTTPS request is
+  a `CONNECT` the proxy answered with 403 before any TLS, so the channel is
+  `tunnel` — a refused `CONNECT` never reaches the terminator and is never
+  `inspected`. A refused plain-HTTP request is `proxy`. `dns` is the channel of a
+  resolver event and cannot appear on this runtime.
+
+`deploy/scripts/acceptance-egress.py` branches on `runtime_kind` for this reason:
+step 8 reads the resolver on a gateway sandbox and drives the proxy on Docker, and
+asserts the channel the decision really recorded rather than any channel.
 
 ## What a release covers
 
