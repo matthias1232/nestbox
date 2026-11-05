@@ -13,20 +13,32 @@ before it was written down (ADR 0069).
    file on every agent start, and a start rewrites it. A container told about the
    gateway address resolves nothing: Chrome says "proxy error", no request reaches
    Envoy, no decision exists, no alert exists.
-2. **Chrome's own configuration.** `nestbox-desktop` passes `--proxy-server` from
+   In a gateway sandbox the name is not in `/etc/hosts` and the sandbox has no
+   interface: OpenShell's policy DNS answers it with a synthetic address and the
+   supervisor connects from the host's own network namespace to the loopback
+   publish. `docker exec <sandbox> getent hosts` is therefore not the sandbox's
+   view; ask `openshell sandbox exec` instead.
+2. **The gateway policy hop.** Before the sandbox's bytes reach Envoy, OpenShell
+   checks the connection against the sandbox policy. The hop must be there and
+   must be a relay: `tls: skip` without a request protocol. A `protocol: tcp`
+   entry is still read as an HTTP request to `host.openshell.internal`, and the
+   proxy's absolute-form target and `CONNECT` fail as
+   `request_authority_mismatch` with a 403 that never reaches the proxy. That is
+   the shape a compiled policy had (ADR 0069, amendment 2026-11-05).
+3. **Chrome's own configuration.** `nestbox-desktop` passes `--proxy-server` from
    that environment plus a loopback bypass list, so a Chrome that ignores the
    variables does not go direct.
-3. **The CA in Chrome's store.** In `transparent` and `hybrid` the broker re-signs
+4. **The CA in Chrome's store.** In `transparent` and `hybrid` the broker re-signs
    every connection. Chrome ignores `SSL_CERT_FILE`, so `nestbox-desktop` imports
    `/run/secrets/egress-ca.crt` into `~/.pki/nssdb` and verifies it; the outcome is
    in `~/.nestbox/ca-state` (`trusted` / `failed` / `missing`). An untrusted CA
    looks like a block but the proxy logged `allow`, so no alert appears.
-4. **The decision.** Envoy asks `GET /api/v1/internal/policy/check/` with the
+5. **The decision.** Envoy asks `GET /api/v1/internal/policy/check/` with the
    sandbox's source IP. Order: a DNS deny beats everything except `off_allow_all`;
    then a covering window; then the first matching rule by priority; otherwise
    default deny. `deny` → 403, `allow` → the request proceeds, and in an inspecting
    mode the broker terminates and re-encrypts.
-5. **The answer.** A stored rule answers the alert when it matches the host exactly
+6. **The answer.** A stored rule answers the alert when it matches the host exactly
    or through its `*.site` pattern and was created after the first refusal; a
    window answers it when its channel is `all`, the alert's channel, or the
    `proxy`/`tunnel`/`inspected` family. A `CONNECT` is logged as `tunnel`, which is
@@ -41,9 +53,12 @@ caller that wants the narrow rule sends `cover: "host"`.
 
 ## Known limits
 
-- `desktop-os` on the OpenShell runtime cannot hold `transparent`: OpenShell 0.1.6
-  rejects `CONNECT` to an upstream proxy (ADR 0052). Its forward-proxy denies name
-  the proxy host itself and are noise, not destinations to allow.
+- `desktop-os` on the OpenShell runtime is created in `forward_proxy`; the inspecting
+  modes are routed to Docker (ADR 0052). The gateway used to refuse `CONNECT` to the
+  proxy at the policy boundary, and the relay in step 2 removes that refusal, so the
+  runtime choice deserves a re-test before the limit is kept. Until then: a refusal in
+  the policy for `host.openshell.internal` itself is a missing or non-relaying hop,
+  not a destination to release.
 - The inspected hop upgrades WebSockets. `egress_terminated` carries an
   `upgrade_configs` entry for `websocket` and runs the filters that decide a
   request (`mcp.lua`, `ext_authz`, `router`), so a `wss://` connection in

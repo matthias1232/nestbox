@@ -243,8 +243,10 @@ pub struct CreateSandbox {
     /// The container always starts in `forward_proxy` and a later change is applied
     /// live, so this is not the mode the proxy reads. It is the one the person asked
     /// for, and only it can choose the runtime: reading TLS needs Docker, because the
-    /// gateway parses every connection to another proxy as HTTP and refuses a
-    /// `CONNECT`. Absent means `forward_proxy`, which is the gateway's own mode.
+    /// gateway used to parse every connection to another proxy as HTTP and refuse a
+    /// `CONNECT`. The policy relay in ADR 0069 removed that refusal, so this runtime
+    /// choice is due for a re-test; it stays as it is until one runs.
+    /// Absent means `forward_proxy`, which is the gateway's own mode.
     pub egress_mode: Option<String>,
 }
 
@@ -531,8 +533,14 @@ pub const DEFAULT_OPENSHELL_PROXY: &str = "http://host.openshell.internal:18087"
 /// A sandbox cannot open a connection to the proxy unless the gateway policy
 /// allows it, so this is derived from the same URL the environment uses: two
 /// spellings of one address is how a proxy becomes unreachable after a deploy.
+///
+/// It asks [`openshell_proxy_url`], not [`egress_proxy_url`]: the latter follows
+/// the deploy-wide *default* runtime, so on a box whose default is Docker but
+/// whose gateway sandboxes are still running it would grant the policy a hop
+/// (`egress-proxy:3128`) that the gateway sandbox never uses. The gateway policy
+/// is about gateway sandboxes, so it names the gateway's address.
 pub fn openshell_proxy_endpoint() -> (String, u16) {
-    let url = egress_proxy_url();
+    let url = openshell_proxy_url();
     let without_scheme = url.split("://").nth(1).unwrap_or(&url);
     let authority = without_scheme.split('/').next().unwrap_or(without_scheme);
     match authority.rsplit_once(':') {
@@ -1581,6 +1589,29 @@ mod tests {
     fn a_locally_built_image_is_allowed() {
         // It has no registry digest by construction; the tag is the marker.
         assert!(reject_unpinned_image("nestbox-hermes:local", None).is_ok());
+    }
+
+    #[test]
+    fn the_gateway_policy_hop_is_the_gateway_address_when_the_runtime_is_unset() {
+        // The deploy-wide default runtime may be Docker while gateway sandboxes
+        // keep running. The old code asked `egress_proxy_url()`, so on such a box
+        // the policy granted `egress-proxy:3128`, a hop the gateway never uses.
+        let saved_runtime = std::env::var("NESTBOX_SANDBOX_RUNTIME").ok();
+        let saved_proxy = std::env::var("NESTBOX_OPENSHELL_PROXY_URL").ok();
+        unsafe {
+            std::env::remove_var("NESTBOX_SANDBOX_RUNTIME");
+            std::env::remove_var("NESTBOX_OPENSHELL_PROXY_URL");
+        }
+        let endpoint = openshell_proxy_endpoint();
+        unsafe {
+            if let Some(value) = saved_runtime {
+                std::env::set_var("NESTBOX_SANDBOX_RUNTIME", value);
+            }
+            if let Some(value) = saved_proxy {
+                std::env::set_var("NESTBOX_OPENSHELL_PROXY_URL", value);
+            }
+        }
+        assert_eq!(endpoint, ("host.openshell.internal".to_string(), 18087));
     }
 
     #[test]

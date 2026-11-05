@@ -1941,6 +1941,90 @@ fn gateway_proxy_rules(sandbox_id: Uuid, environment_id: Uuid) -> Vec<NetworkRul
     crate::domain::policy::rules_for_egress_proxy(&host, port, sandbox_id, environment_id)
 }
 
+/// Turn the compiled proxy hop into a blind relay.
+///
+/// The egress proxy is the one endpoint in a gateway policy that is not an API:
+/// the sandbox's client speaks to it as a forward proxy, so every request on it
+/// names *another* host — an absolute-form request target for plain HTTP, an
+/// authority-form `CONNECT` for TLS. A compiled rule carries `protocol: tcp`,
+/// and OpenShell still reads those bytes as an HTTP request to the endpoint
+/// itself: it refuses them as `request_authority_mismatch` and answers 403
+/// before a single byte reaches Envoy, so no decision is recorded and no alert
+/// can exist. The documented relay is `tls: skip` without a request protocol:
+/// the destination stays allowed, the request is not inspected a second time,
+/// and the decision remains where it belongs, in the proxy (ADR 0058, ADR 0069).
+fn relay_proxy_hop(document: &mut serde_json::Value, host: &str, port: u16) {
+    let Some(policies) = document
+        .get_mut("network_policies")
+        .and_then(|value| value.as_object_mut())
+    else {
+        return;
+    };
+    for rule in policies.values_mut() {
+        let Some(endpoints) = rule.get_mut("endpoints").and_then(|value| value.as_array_mut())
+        else {
+            continue;
+        };
+        for endpoint in endpoints {
+            let is_proxy = endpoint.get("host").and_then(|value| value.as_str()) == Some(host)
+                && endpoint.get("port").and_then(|value| value.as_u64()) == Some(u64::from(port));
+            let Some(fields) = endpoint.as_object_mut() else {
+                continue;
+            };
+            if is_proxy {
+                fields.remove("protocol");
+                fields.remove("access");
+                fields.remove("enforcement");
+                fields.remove("rules");
+                fields.insert("tls".into(), serde_json::json!("skip"));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod relay_tests {
+    use super::relay_proxy_hop;
+
+    #[test]
+    fn the_proxy_hop_is_relayed_without_inspection() {
+        let mut document = serde_json::json!({
+            "network_policies": {
+                "nb_egress_proxy": {
+                    "endpoints": [
+                        { "host": "host.openshell.internal", "port": 18087, "protocol": "tcp" }
+                    ]
+                },
+                "nb_inference": {
+                    "endpoints": [{ "host": "10.90.92.30", "port": 20128, "tls": "skip" }]
+                }
+            }
+        });
+        relay_proxy_hop(&mut document, "host.openshell.internal", 18087);
+        let proxy = &document["network_policies"]["nb_egress_proxy"]["endpoints"][0];
+        assert_eq!(proxy.get("protocol"), None);
+        assert_eq!(proxy["tls"], "skip");
+        let inference = &document["network_policies"]["nb_inference"]["endpoints"][0];
+        assert_eq!(inference["host"], "10.90.92.30");
+    }
+
+    #[test]
+    fn another_port_on_the_same_host_keeps_its_protocol() {
+        let mut document = serde_json::json!({
+            "network_policies": {
+                "nb_accounting_proxy": {
+                    "endpoints": [
+                        { "host": "host.openshell.internal", "port": 18099, "protocol": "tcp" }
+                    ]
+                }
+            }
+        });
+        relay_proxy_hop(&mut document, "host.openshell.internal", 18087);
+        let accounting = &document["network_policies"]["nb_accounting_proxy"]["endpoints"][0];
+        assert_eq!(accounting["protocol"], "tcp");
+    }
+}
+
 /// Allow rules for the MCP servers attached (and enabled) on one sandbox.
 async fn attached_mcp_rules(
     scope: &mut TenantScope<'_>,
@@ -1999,6 +2083,9 @@ pub async fn sync_openshell_policies(ctx: &ServiceContext) -> Result<u64, ApiErr
         for (id, name) in rows.into_iter().filter(|(_, name)| on_gateway.contains(name)) {
             let rules = effective_rules(&mut scope, id, environment_id).await?;
             let mut compiled = crate::domain::openshell_policy::compile(&rules);
+            let (proxy_host, proxy_port) =
+                crate::services::sandbox_service::openshell_proxy_endpoint();
+            relay_proxy_hop(&mut compiled.document, &proxy_host, proxy_port);
             // A sandbox whose rules are suspended gets the destinations it has
             // been seen reaching, in audit mode, on top of its own entries. The
             // fingerprint covers that addition, so switching in and out of the

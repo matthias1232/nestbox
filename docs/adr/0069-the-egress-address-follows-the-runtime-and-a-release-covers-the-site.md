@@ -46,6 +46,27 @@ not even dismiss. A single click looked like it did nothing.
   first refusal, and whether it belongs to the sandbox or to the whole environment. A
   window answers an alert if its channel is `all`, the alert's own channel, or the
   `proxy`/`tunnel`/`inspected` family that is one hop wearing three names.
+* **The gateway policy hop names the gateway address.** `openshell_proxy_endpoint()`
+  parses `openshell_proxy_url()`, not `egress_proxy_url()`. The latter follows the
+  deploy-wide default runtime, so on a box whose default is Docker while gateway
+  sandboxes keep running it granted `egress-proxy:3128` — a hop no gateway sandbox uses.
+  The gateway policy is about gateway sandboxes, so it names their address. (Amendment
+  2026-11-05, found on the appliance.)
+* **The proxy hop is a relay, not an inspected endpoint.** The egress proxy is the one
+  destination in a gateway policy that is not an API: its client sends absolute-form
+  requests and `CONNECT` for other hosts. A compiled `protocol: tcp` entry still has its
+  bytes read as an HTTP request to the endpoint, which OpenShell refuses as
+  `request_authority_mismatch` with a 403 before any byte reaches Envoy: no decision, no
+  alert, and the sandbox looks offline. Every compiled entry for
+  `host.openshell.internal:18087` is therefore written as `tls: skip` without a request
+  protocol — OpenShell's documented relay. The destination stays allowed, the request is
+  not inspected twice, and the decision stays in the proxy (ADR 0058).
+* **The publish stays loopback.** `127.0.0.1:18087:3128` is correct even though the
+  sandbox is on no network: OpenShell's policy DNS resolves `host.openshell.internal`
+  inside the sandbox to a synthetic address the supervisor connects from the host's own
+  network namespace, so the loopback listener answers. Moving the publish to the bridge
+  address would expose the proxy to every LAN host and answer a question nobody asked
+  (ADR 0058: loopback only, never a LAN interface).
 
 ## Why not the alternatives
 
@@ -70,3 +91,6 @@ label-count rule used here.
 
 Revisit the alert exclusion for the proxy host once the OpenShell gateway forwards
 `CONNECT`: the leak disappears with the defect, and the exclusion is then dead code.
+Amendment 2026-11-05: the relay above forwards it, so the denial that exclusion was meant
+for should no longer appear — drop the exclusion wherever the alert filter still has it,
+with the next change there, not as part of this fix.
