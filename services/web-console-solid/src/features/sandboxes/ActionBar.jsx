@@ -83,6 +83,12 @@ export default function ActionBar(props) {
   }
 
   const busyCount = () => busySessions(props.control).length;
+  // The detail body nests runtime facts, the list row does not; the action belongs
+  // where the flag is true either way. Only a recipe sandbox has an image to move
+  // to; a pack sandbox is recreated from its reference instead.
+  const updateAvailable = () =>
+    Boolean(props.sandbox?.image_update_available ?? props.sandbox?.runtime?.image_update_available) &&
+    String(props.sandbox?.image || '').startsWith('nestbox-recipe/');
 
   return (
     <div class="ac-actionbar" role="toolbar" aria-label="Sandbox actions">
@@ -91,6 +97,14 @@ export default function ActionBar(props) {
       </Show>
       <button class={live() ? 'primary tiny' : 'secondary tiny'} disabled={busy() || !live()} onClick={askStop}>Stop</button>
       <button class="secondary tiny" disabled={busy() || !live()} onClick={() => lifecycle('restart', 'restarted')}>Restart</button>
+      <Show when={updateAvailable()}>
+        <button
+          class="primary tiny"
+          title="Recreate the container on the image the recipe built now"
+          disabled={busy()}
+          onClick={() => run(() => api.updateImage(id()), 'updated to the recipe image')}
+        >Update image</button>
+      </Show>
       <button class="secondary tiny" disabled={busy()} onClick={() => setConfirm('recreate')}>Recreate</button>
       <button class="secondary tiny" disabled={busy()} onClick={() => setMoving(true)}>Move…</button>
 

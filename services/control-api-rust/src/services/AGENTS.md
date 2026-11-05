@@ -68,7 +68,7 @@ that push (ADR 0053).
 |---|---|
 | `auth_service.rs` | Login, logout, session validation, principal building |
 | `access_control.rs` | Permission evaluation and the refusal message |
-| `sandbox_service.rs` | Lifecycle, placement, bulk actions, and the proxy environment every sandbox receives; the list carries the runtime's image-update flag so the console can say "restart to update" |
+| `sandbox_service.rs` | Lifecycle, placement, bulk actions, and the proxy environment every sandbox receives; the list and detail compare a recipe sandbox's stored image with the recipe's current reference and report `image_update_available`, and `update_image` stores that reference and recreates the container in place |
 | `provider_service.rs` | Provider profiles with their probe status, the pending profile an install creates (by container name locally, by overlay address on a joined node), the in-use check on delete, and the reachable-only inference environment a sandbox receives |
 | `agent_service.rs` | Agents inside a sandbox: which packs may join, homes and their persistence, the supervisor command |
 | `policy_service.rs` | Validation, diff, scope rules, global override, and the egress decider (`check`: windows, rules, one evidence row; `authenticate_node`; `deployment`) |

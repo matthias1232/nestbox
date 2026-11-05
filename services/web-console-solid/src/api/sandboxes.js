@@ -18,6 +18,12 @@ export function act(id, action) {
   return request(`sandboxes/${id}/actions`, { method: 'POST', body: { action } });
 }
 
+// Move a recipe-backed sandbox to the image its recipe built and recreate the
+// container. A plain restart keeps the old image, so this is its own action.
+export function updateImage(id) {
+  return request(`sandboxes/${id}/actions`, { method: 'POST', body: { action: 'update_image' } });
+}
+
 // Put a sandbox into a stack (parentId = its lead) or take it out (null).
 export function setStack(id, parentId) {
   return request(`sandboxes/${id}/stack`, { method: 'PUT', body: { parent_id: parentId } });

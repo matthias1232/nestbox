@@ -119,9 +119,11 @@ export default function SandboxDetail(props) {
             <Show when={sandbox().runtime?.image_update_available}>
               <dt>Update</dt>
               <dd>
-                <span class="badge warn"><i />restart to update</span>{' '}
-                <span class="muted small mono">
-                  {sandbox().runtime?.image_id || 'unknown'} → {sandbox().runtime?.current_image_id || 'unknown'}
+                <span class="badge warn"><i />update available</span>{' '}
+                <span class="muted small">
+                  {String(sandbox().image || '').startsWith('nestbox-recipe/')
+                    ? 'The recipe built a newer image. Open the sandbox and choose Update image; a restart keeps the old one.'
+                    : 'This node has a newer image. Recreate the sandbox to pick it up; a restart keeps the old one.'}
                 </span>
               </dd>
             </Show>

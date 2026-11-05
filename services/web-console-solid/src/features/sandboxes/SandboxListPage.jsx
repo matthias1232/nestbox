@@ -175,9 +175,9 @@ export default function SandboxListPage(props) {
                       <Show when={sandbox.image_update_available}>
                         <span
                           class="badge warn"
-                          title="The running container predates the image this node serves for the pack. Restart the sandbox to update it."
+                          title="A newer image exists than the one this container was created with. Open the sandbox and update it: a restart keeps the old image."
                         >
-                          <i />restart to update
+                          <i />update available
                         </span>
                       </Show>
                     </td>

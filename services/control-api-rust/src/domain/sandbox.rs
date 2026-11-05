@@ -159,6 +159,20 @@ impl Sandbox {
     }
 }
 
+/// Whether a sandbox's stored image differs from the image its recipe points at now.
+///
+/// A container keeps the reference it was created with, so the recipe's current
+/// `image_ref` is the only honest comparison for a recipe sandbox: asking Docker
+/// to resolve the old reference again returns the old image and reports "current"
+/// while a newer build exists. `None` means the sandbox has no recipe image, and
+/// an update cannot be claimed.
+pub fn image_update_available(stored: &str, current: Option<&str>) -> bool {
+    match current {
+        Some(current) if !current.is_empty() => current != stored,
+        _ => false,
+    }
+}
+
 /// The tenant-scoped fields needed to place a new sandbox.
 #[derive(Debug, Clone)]
 pub struct SandboxPlacementRequest {
@@ -266,6 +280,13 @@ mod tests {
     #[test]
     fn an_agent_never_joins_a_stack_on_its_own() {
         assert_eq!(auto_stack_lead("agent", &[Uuid::new_v4()]), None);
+    }
+
+    #[test]
+    fn a_stored_image_is_updated_only_when_the_recipe_moved() {
+        assert!(image_update_available("nestbox-recipe/dev:old", Some("nestbox-recipe/dev:new")));
+        assert!(!image_update_available("nestbox-recipe/dev:new", Some("nestbox-recipe/dev:new")));
+        assert!(!image_update_available("ubuntu:24.04", None));
     }
 
     #[test]

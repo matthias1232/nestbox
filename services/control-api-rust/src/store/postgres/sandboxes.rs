@@ -272,6 +272,113 @@ pub async fn get(
     Ok(sandbox)
 }
 
+/// A recipe's current image, as the sandbox that was built from it needs to see it.
+#[derive(Debug, Clone)]
+pub struct RecipeImage {
+    /// The recipe the sandbox points at.
+    pub recipe_id: Uuid,
+    /// Its name, for the audit line.
+    pub name: String,
+    /// The image reference the latest build wrote; `None` before the first build.
+    pub image_ref: Option<String>,
+    /// The content hash of that build, recorded on the sandbox's spec.
+    pub content_hash: Option<String>,
+    /// The recipe revision at the time of the build.
+    pub revision: i64,
+}
+
+/// The recipe a sandbox was built from, with the image it points at now.
+///
+/// `None` means the sandbox has no recipe link (a pack sandbox, or a recipe that
+/// was deleted). The join is the authority rather than the spec document: the
+/// row is what the move and the image update both need.
+pub async fn recipe_image_for_sandbox(
+    scope: &mut TenantScope<'_>,
+    sandbox_id: Uuid,
+) -> Result<Option<RecipeImage>, StoreError> {
+    let row = sqlx::query(
+        "SELECT r.id, r.name, r.image_ref, r.content_hash, r.revision
+           FROM sandboxes s JOIN recipes r ON r.id = s.recipe_id
+          WHERE s.environment_id = $1 AND s.id = $2",
+    )
+    .bind(scope.environment_id())
+    .bind(sandbox_id)
+    .fetch_optional(scope.connection())
+    .await?;
+    match row {
+        Some(row) => Ok(Some(RecipeImage {
+            recipe_id: row.try_get("id")?,
+            name: row.try_get("name")?,
+            image_ref: row.try_get("image_ref")?,
+            content_hash: row.try_get("content_hash")?,
+            revision: row.try_get("revision")?,
+        })),
+        None => Ok(None),
+    }
+}
+
+/// The image reference each recipe-backed sandbox in `ids` would run after a rebuild.
+///
+/// One query for a page, so the list does not join per row. Sandboxes without a
+/// recipe, or whose recipe has no image yet, are absent from the map.
+pub async fn recipe_images(
+    scope: &mut TenantScope<'_>,
+    ids: &[Uuid],
+) -> Result<std::collections::HashMap<Uuid, String>, StoreError> {
+    let rows = sqlx::query(
+        "SELECT s.id, r.image_ref
+           FROM sandboxes s JOIN recipes r ON r.id = s.recipe_id
+          WHERE s.environment_id = $1 AND s.id = ANY($2) AND r.image_ref IS NOT NULL",
+    )
+    .bind(scope.environment_id())
+    .bind(ids)
+    .fetch_all(scope.connection())
+    .await?;
+    let mut out = std::collections::HashMap::with_capacity(rows.len());
+    for row in rows {
+        out.insert(row.try_get("id")?, row.try_get("image_ref")?);
+    }
+    Ok(out)
+}
+
+/// Point a sandbox at the image its recipe built, keeping its identity.
+///
+/// Only the reference, the digest and the two spec fields that describe the image
+/// change. Mounts, mode, agents, and the supervisor stay as they are: the
+/// container is replaced from the same stored inputs.
+pub async fn set_image(
+    scope: &mut TenantScope<'_>,
+    id: Uuid,
+    image: &str,
+    content_hash: Option<&str>,
+    revision: i64,
+) -> Result<(), StoreError> {
+    let result = sqlx::query(
+        "UPDATE sandboxes
+            SET image = $3,
+                image_digest = NULL,
+                spec = spec
+                    || jsonb_build_object('recipe_revision', $5::bigint)
+                    || CASE WHEN $4::text IS NULL
+                            THEN '{}'::jsonb
+                            ELSE jsonb_build_object('image_content_hash', $4::text)
+                       END,
+                updated_at = now()
+          WHERE environment_id = $1 AND id = $2",
+    )
+    .bind(scope.environment_id())
+    .bind(id)
+    .bind(image)
+    .bind(content_hash)
+    .bind(revision)
+    .execute(scope.connection())
+    .await?;
+    if result.rows_affected() == 0 {
+        return Err(StoreError::NotFound);
+    }
+    Ok(())
+}
+
 /// A sandbox to insert.
 pub struct NewSandbox<'a> {
     pub cluster_id: Uuid,
