@@ -1,10 +1,12 @@
 // AlertStack: mounted once by the Shell. Starts the shared alert polling, shows up to three
 // pop-ups top-right (older ones live only in the dock's Alerts tab).
 //
-// Pop-ups are presentation only (U05): muting them renders nothing, and hiding one card removes
-// it from this stack alone. Neither touches `alerts.open()`, so the bell keeps counting the
-// refusals that are still waiting. Each card also leaves by itself after 12 s.
-import { For, createSignal, createEffect, on, onCleanup, onMount } from 'solid-js';
+// Pop-ups are presentation only (U05): muting them renders nothing, and a hidden card goes quiet
+// for ten minutes (ui.alerts.isQuiet) — in this window and after a reload. Neither touches
+// `alerts.open()`, so the bell keeps counting the refusals that are still waiting. One card stands
+// for one sandbox and destination, with the number of attempts on it (alertCards.js), and "Hide
+// all" clears the whole stack in one click. Each card also leaves by itself after 12 s.
+import { For, Show, createSignal, createEffect, on, onCleanup, onMount } from 'solid-js';
 import '../../styles/dock.css';
 import AlertPopup from '../../components/AlertPopup.jsx';
 import { navigate, parsePath, paths } from '../../routing.js';
@@ -33,7 +35,7 @@ export default function AlertStack() {
   const shown = () =>
     ui.alerts.popups() === 'off' || WORK_SURFACES.has(kind())
       ? []
-      : alerts.open().filter((alert) => !ui.alerts.isHidden(alert.id)).slice(0, 3);
+      : alerts.cards().filter((alert) => !ui.alerts.isQuiet(alert)).slice(0, 3);
 
   // A newly seen alert plays the 600 ms flash once.
   let seen = new Set();
@@ -46,7 +48,9 @@ export default function AlertStack() {
     }
   }));
 
-  // Every visible card hides itself after 12 s; the timer dies with the card or the component.
+  // Every visible card hides itself after 12 s, and a card hidden that way stays quiet for ten
+  // minutes: without the quiet mark the next poll would put it straight back, all evening.
+  // The timer dies with the card or the component.
   const hideTimers = new Map();
   createEffect(on(shown, (list) => {
     const visible = new Set(list.map((alert) => alert.id));
@@ -60,7 +64,7 @@ export default function AlertStack() {
       if (hideTimers.has(alert.id)) continue;
       const timer = setTimeout(() => {
         hideTimers.delete(alert.id);
-        ui.alerts.hide(alert.id);
+        ui.alerts.quietOne(alert);
       }, HIDE_AFTER_MS);
       hideTimers.set(alert.id, timer);
     }
@@ -72,6 +76,15 @@ export default function AlertStack() {
 
   return (
     <div class="alert-stack" aria-live="polite">
+      <Show when={shown().length > 0}>
+        <button
+          class="secondary tiny"
+          title="Hide every pop-up for ten minutes; the bell keeps counting"
+          onClick={() => alerts.hideAll()}
+        >
+          Hide all
+        </button>
+      </Show>
       <For each={shown()}>
         {(alert) => (
           <div classList={{ 'alert-flash': fresh().has(alert.id) }}>
@@ -84,7 +97,7 @@ export default function AlertStack() {
               onDraft={() => alerts.answer(alert, 'draft')}
               onIgnore={() => alerts.answer(alert, 'ignore')}
               onOpenSandbox={() => navigate(paths.sandbox(alert.sandbox_id))}
-              onHide={() => ui.alerts.hide(alert.id)}
+              onHide={() => ui.alerts.quietOne(alert)}
             />
           </div>
         )}

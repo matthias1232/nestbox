@@ -1,7 +1,7 @@
 // The open alerts, shared by the bell, the pop-up stack and the Alerts tab.
 // One module-level state; `useAlerts({ run: true })` (AlertStack only) starts the polling
 // and the live subscription, everything else just reads.
-import { createEffect, createSignal, on, onCleanup } from 'solid-js';
+import { createEffect, createMemo, createSignal, on, onCleanup } from 'solid-js';
 import { usePolling } from '../../components/Poll.js';
 import { useLive } from '../../state/live.jsx';
 import { useUi } from '../../state/ui.jsx';
@@ -10,6 +10,7 @@ import * as alertsApi from '../../api/alerts.js';
 import * as policies from '../../api/policies.js';
 import { navigate, paths } from '../../routing.js';
 import { allowBody, denyBody, windowBody, draftEvent } from '../../components/alertAnswers.js';
+import { groupAlerts } from './alertCards.js';
 
 const [all, setAll] = createSignal([]);
 const [busy, setBusy] = createSignal({});
@@ -31,6 +32,10 @@ export function useAlerts({ run = false } = {}) {
   const live = useLive();
 
   const open = () => all().filter((alert) => !ui.alerts.isIgnored(alert.id));
+  // One card per sandbox and destination, with the number of attempts on it (alertCards.js). The
+  // bell counts `open()`, so grouping never changes it. The memo keeps one array identity while
+  // nothing changed, so a card is not rebuilt on every unrelated render.
+  const cards = createMemo(() => groupAlerts(open()));
   const sync = () => ui.alerts.setCount(open().length);
 
   if (run) {
@@ -64,7 +69,14 @@ export function useAlerts({ run = false } = {}) {
 
   // Answer one alert with an id from alertAnswers.answers().
   async function answer(alert, choice) {
-    if (choice === 'ignore') { ui.alerts.ignore(alert.id); sync(); return; }
+    if (choice === 'ignore') {
+      ui.alerts.ignore(alert.id);
+      // An ignored destination is quiet as well: a retry that arrives under a fresh id must not
+      // put the same refusal back on the screen.
+      ui.alerts.quietOne(alert);
+      sync();
+      return;
+    }
     if (choice === 'open') { navigate(paths.sandbox(alert.sandbox_id)); return; }
     setBusy((map) => ({ ...map, [alert.id]: true }));
     try {
@@ -91,6 +103,8 @@ export function useAlerts({ run = false } = {}) {
         setDone((map) => ({ ...map, [alert.id]: 'Draft rule saved' }));
         ui.toast.show({ tone: 'info', text: `Draft rule for ${alert.host} saved`, undo: null });
       }
+      // Allowed, denied or drafted: the destination is answered, so its pop-up stays quiet.
+      ui.alerts.quietOne(alert);
       leave(alert);
     } catch (failure) {
       ui.toast.show({ tone: 'bad', text: failure.message || 'The answer failed', undo: null });
@@ -102,8 +116,22 @@ export function useAlerts({ run = false } = {}) {
   // Ignore every open alert until the page reloads.
   function ignoreAll() {
     for (const alert of open()) ui.alerts.ignore(alert.id);
+    // Ignored is also answered: every one of those destinations stays quiet for ten minutes.
+    ui.alerts.quietAll(open());
     sync();
   }
 
-  return { open, answer, ignoreAll, busy, done };
+  // Hide every card on the stack at once, for ten minutes: the one click that clears a flood.
+  // Nothing to hide means nothing to change — an empty call must not bring quiet cards back.
+  function hideAll() {
+    const list = cards();
+    if (list.length) ui.alerts.quietAll(list);
+  }
+
+  // Bring the quiet pop-ups back now.
+  function showAll() {
+    ui.alerts.showAll();
+  }
+
+  return { open, cards, answer, ignoreAll, hideAll, showAll, busy, done };
 }

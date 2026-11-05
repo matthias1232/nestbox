@@ -2,11 +2,24 @@
 //
 // Persisted under localStorage['nestbox:ui'], and only presentation: sidebar, dock, tree view,
 // last console choice per sandbox, log panes, palette recents, dismissed tours, the alert pop-up
-// mute. Ignored alerts, hidden pop-up cards, selections and toasts live in memory only.
+// mute. The quiet destinations (a refusal hidden, ignored or allowed, for ten minutes) are the
+// second persisted piece, in localStorage['nestbox:alert-quiet']: a view preference that expires
+// by itself. Ignored alerts, selections and toasts live in memory only.
 
 import { createContext, createEffect, createSignal, onCleanup, useContext } from 'solid-js';
 import { STORAGE_KEY, parse, serialize } from './uiPrefs.js';
-import { resolvePopups, popupsUntil } from './alertMute.js';
+import {
+  destinationKey,
+  isQuiet,
+  nextQuietExpiry,
+  popupsUntil,
+  pruneQuiet,
+  QUIET_KEY,
+  quietFor,
+  readQuiet,
+  resolvePopups,
+  writeQuiet,
+} from './alertMute.js';
 import { createMatcher, isTypingTarget } from './shortcuts.js';
 
 const UiContext = createContext();
@@ -54,6 +67,16 @@ function readStored() {
   }
 }
 
+// The quiet destinations from the last visit. A blocked storage answers nothing, which is the same
+// as nothing being quiet: an unreadable preference never silences a refusal.
+function readStoredQuiet() {
+  try {
+    return readQuiet(typeof localStorage === 'undefined' ? null : localStorage.getItem(QUIET_KEY));
+  } catch {
+    return readQuiet(null);
+  }
+}
+
 // Provide `useUi()` to the tree.
 export function UiProvider(props) {
   const initial = readStored();
@@ -80,7 +103,7 @@ export function UiProvider(props) {
   const [shortcutsOpen, setShortcutsOpen] = createSignal(false);
   const [alertCount, setAlertCount] = createSignal(0);
   const [ignored, setIgnored] = createSignal(new Set());
-  const [hidden, setHidden] = createSignal(new Set());
+  const [quiet, setQuiet] = createSignal(readStoredQuiet());
 
   // Write the preferences whenever one of them changes.
   createEffect(() => {
@@ -130,6 +153,43 @@ export function UiProvider(props) {
       timers.add(popupTimer);
     }
   }
+
+  let quietTimer = null;
+
+  // Wake the console at the first moment a quiet destination stops being quiet, so a card can
+  // come back on time instead of waiting for the next poll to notice.
+  function armQuiet(map) {
+    if (quietTimer !== null) {
+      timers.delete(quietTimer);
+      clearTimeout(quietTimer);
+      quietTimer = null;
+    }
+    const at = nextQuietExpiry(map, Date.now());
+    if (at === null) return;
+    quietTimer = setTimeout(() => {
+      timers.delete(quietTimer);
+      quietTimer = null;
+      rememberQuiet(pruneQuiet(quiet(), Date.now()));
+    }, Math.max(0, at - Date.now()) + 50);
+    timers.add(quietTimer);
+  }
+
+  // Remember which destinations are quiet, and that they are quiet: the map is a view preference,
+  // so a reload keeps the operator's choice. The bell count is never part of it.
+  function rememberQuiet(map) {
+    setQuiet(map);
+    try {
+      const text = writeQuiet(map, Date.now());
+      if (text === null) localStorage.removeItem(QUIET_KEY);
+      else localStorage.setItem(QUIET_KEY, text);
+    } catch {
+      // A full or blocked storage must not break the console.
+    }
+    armQuiet(map);
+  }
+
+  // A quiet destination restored from the last visit ends on time too, not at the next poll.
+  armQuiet(quiet());
 
   const ui = {
     sidebar: {
@@ -229,11 +289,32 @@ export function UiProvider(props) {
       popupEnds: () => popupsUntil(alertPopups(), Date.now()),
       // Mute or unmute the pop-ups. The count (`count`) is never part of this.
       setPopups: choosePopups,
-      // Hide one pop-up card until the page reloads; the alert stays open, so the count keeps it.
-      hide(id) {
-        setHidden((set) => new Set(set).add(id));
+      // A destination that was hidden, ignored or allowed stays quiet for ten minutes: its card
+      // does not come back on the next poll, and a reload does not undo it. The alert stays open,
+      // so the count above keeps it; only the pop-up is quiet.
+      isQuiet: (alert) => isQuiet(quiet(), destinationKey(alert), Date.now()),
+      // How many destinations are quiet now, for "Show pop-ups again · 3".
+      quietCount: () => Object.keys(quiet()).length,
+      // Hide one pop-up card for ten minutes.
+      quietOne(alert) {
+        const key = destinationKey(alert);
+        if (!key) return;
+        rememberQuiet(quietFor(quiet(), key, Date.now()));
       },
-      isHidden: (id) => hidden().has(id),
+      // Hide every card of `list` in one write.
+      quietAll(list) {
+        const now = Date.now();
+        let map = pruneQuiet(quiet(), now);
+        for (const alert of Array.isArray(list) ? list : []) {
+          const key = destinationKey(alert);
+          if (key) map = quietFor(map, key, now);
+        }
+        rememberQuiet(map);
+      },
+      // Bring the quiet pop-ups back now, without touching the mute or the count.
+      showAll() {
+        rememberQuiet({});
+      },
     },
     console: {
       mode: (sandboxId) => consoleModes()[sandboxId] || null,
