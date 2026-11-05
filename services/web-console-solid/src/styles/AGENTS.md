@@ -11,6 +11,7 @@ a new colour asks for a token; it does not invent a hex value.
 |---|---|
 | `tokens.css` | Colour, spacing, radius, and type scale |
 | `contrast.test.js` | AA guard: `--fg-faint` against `--bg`, `--bg-raised`, `--bg-inset` and `--bg-hover`, read from `tokens.css` (P5) |
+| `tokens.test.js` | A guard (`node --test src/styles/tokens.test.js`): fails on any hex colour in a `.css`, `.js` or `.jsx` under `src/` outside `tokens.css`, and checks that the token file defines the chart, terminal, scrim and shadow colours |
 | `app.css` | Reset, shell layout, tables, forms, drawer, graph |
 | `nodes.css` | The node table's fixed columns, the budget bars and the node drawer; imported by `features/nodes/NodesPage.jsx` |
 | `policies.css` | The policies page: the column that keeps the table and its empty state together (V27); imported by `features/policies/PoliciesPage.jsx` |
@@ -42,7 +43,8 @@ uses it, not from `main.jsx`.
 
 Every stylesheet except `tokens.css` reads colours only through tokens: square corners
 (`--radius`), 1 px olive lines, lime accent, tinted state backgrounds written as
-`color-mix(in srgb, var(--bad) 14%, transparent)`. No hex or rgb colour outside `tokens.css`.
+`color-mix(in srgb, var(--bad) 14%, transparent)`. No hex or rgb colour outside `tokens.css`;
+`tokens.test.js` fails the build on one, so a new colour is a new token, not a literal.
 The one exception to square corners: status dots (`.status-dot`, `.dot`, a badge's `<i>`) are
 7 px circles, so "round" always means "this is a state, not a control" (V03).
 `app.css` also defines `.eyebrow`, `.figure` and `.num`.

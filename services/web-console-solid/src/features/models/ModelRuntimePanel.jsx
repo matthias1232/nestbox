@@ -760,14 +760,14 @@ export default function ModelRuntimePanel(props) {
             <figure>
               <figcaption class="muted small">Output tokens per second</figcaption>
               <svg viewBox="0 0 320 72" preserveAspectRatio="none" class="spark">
-                <polyline fill="none" stroke="var(--accent, #d97706)" stroke-width="2"
+                <polyline fill="none" stroke="var(--accent)" stroke-width="2"
                           points={sparkline(outputTokensPerSecond())} />
               </svg>
             </figure>
             <figure>
               <figcaption class="muted small">KV cache use</figcaption>
               <svg viewBox="0 0 320 72" preserveAspectRatio="none" class="spark">
-                <polyline fill="none" stroke="var(--accent, #2563eb)" stroke-width="2"
+                <polyline fill="none" stroke="var(--accent)" stroke-width="2"
                           points={sparkline(cacheRatios())} />
               </svg>
             </figure>
