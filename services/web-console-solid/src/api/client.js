@@ -150,7 +150,9 @@ function safeJson(text) {
 // into the URL, which would otherwise send the literal string "undefined".
 export function query(params) {
   const search = new URLSearchParams();
-  for (const [key, value] of Object.entries(params)) {
+  // A caller with no filters passes nothing; an absent object is "no filters",
+  // not a crash (Object.entries(undefined) throws).
+  for (const [key, value] of Object.entries(params || {})) {
     if (value === undefined || value === null || value === '') continue;
     search.set(key, value);
   }
