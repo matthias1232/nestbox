@@ -221,10 +221,10 @@ pub async fn ingest(ctx: &ServiceContext, event: TelemetryEvent) -> Result<Uuid,
 
     if !muted {
         // An inference row is content: a mute still drops it.
-        if let TelemetryEvent::Inference(inference) = &event {
-            if let Err(error) = store::insert_inference(&ctx.pool, inference).await {
-                tracing::warn!(error = %error, "inference row insert failed");
-            }
+        if let TelemetryEvent::Inference(inference) = &event
+            && let Err(error) = store::insert_inference(&ctx.pool, inference).await
+        {
+            tracing::warn!(error = %error, "inference row insert failed");
         }
     }
 
@@ -492,12 +492,11 @@ pub async fn ingest_batch(
     // stored and best effort: a failure here is logged and must not turn into a
     // refused batch (the proxy would retry it and the traffic is already in).
     for (entry, item) in batch.traffic.iter().zip(prepared.iter()) {
-        if let Some(call) = observed_call(entry, item.id, batch.environment_id) {
-            if let Err(error) =
+        if let Some(call) = observed_call(entry, item.id, batch.environment_id)
+            && let Err(error) =
                 crate::services::accounting_service::record_observed(ctx, call).await
-            {
-                tracing::warn!(code = error.code.0, "could not record observed model usage");
-            }
+        {
+            tracing::warn!(code = error.code.0, "could not record observed model usage");
         }
     }
 
@@ -684,10 +683,10 @@ fn refusal_kept(kind: EventKind, detail: &serde_json::Value) -> bool {
 /// make the refusal answerable.
 fn without_bodies(detail: &serde_json::Value) -> serde_json::Value {
     let mut detail = detail.clone();
-    if let serde_json::Value::Object(map) = &mut detail {
-        if map.contains_key("has_body") {
-            map.insert("has_body".into(), serde_json::json!(false));
-        }
+    if let serde_json::Value::Object(map) = &mut detail
+        && map.contains_key("has_body")
+    {
+        map.insert("has_body".into(), serde_json::json!(false));
     }
     detail
 }

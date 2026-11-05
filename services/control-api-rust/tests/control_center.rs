@@ -402,7 +402,7 @@ async fn tree_shows_a_sandbox_under_its_node() {
         seen_node
             .extra
             .get("budget")
-            .map_or(true, |budget| budget.is_null())
+            .is_none_or(|budget| budget.is_null())
     );
 }
 

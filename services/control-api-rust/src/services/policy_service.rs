@@ -563,10 +563,10 @@ pub async fn deny_destination(
             "A destination needs a plain host name.",
         ));
     }
-    if let Some(port) = port {
-        if !(1..=65535).contains(&port) {
-            return Err(ApiError::validation("A port is between 1 and 65535."));
-        }
+    if let Some(port) = port
+        && !(1..=65535).contains(&port)
+    {
+        return Err(ApiError::validation("A port is between 1 and 65535."));
     }
 
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
@@ -668,10 +668,10 @@ pub async fn allow_destination(
             "A release names one host, not a pattern.",
         ));
     }
-    if let Some(port) = port {
-        if !(1..=65535).contains(&port) {
-            return Err(ApiError::validation("A port is between 1 and 65535."));
-        }
+    if let Some(port) = port
+        && !(1..=65535).contains(&port)
+    {
+        return Err(ApiError::validation("A port is between 1 and 65535."));
     }
     let site = !matches!(cover, Some("host"));
     let patterns = if site {
@@ -898,12 +898,12 @@ pub async fn open_window(
     channel: &str,
     reason: &str,
 ) -> Result<serde_json::Value, ApiError> {
-    if let Some(minutes) = minutes {
-        if !(1..=525_600).contains(&minutes) {
-            return Err(ApiError::validation(
-                "A window lasts 1 to 525600 minutes, or is unlimited.",
-            ));
-        }
+    if let Some(minutes) = minutes
+        && !(1..=525_600).contains(&minutes)
+    {
+        return Err(ApiError::validation(
+            "A window lasts 1 to 525600 minutes, or is unlimited.",
+        ));
     }
     // An environment may bound how long its rules can be suspended (ADR 0053);
     // the bound is read in its own short transaction, before anything is written.
@@ -915,12 +915,12 @@ pub async fn open_window(
             .await
             .map_err(ApiError::from)?;
         probe.commit().await.map_err(ApiError::from)?;
-        if let Some(bound) = bound {
-            if minutes.map(|minutes| minutes > bound).unwrap_or(true) {
-                return Err(ApiError::validation(format!(
-                    "This environment allows windows of at most {bound} minutes."
-                )));
-            }
+        if let Some(bound) = bound
+            && minutes.map(|minutes| minutes > bound).unwrap_or(true)
+        {
+            return Err(ApiError::validation(format!(
+                "This environment allows windows of at most {bound} minutes."
+            )));
         }
     }
     let mode = WindowMode::parse(mode)
@@ -1265,16 +1265,15 @@ pub(crate) async fn set_egress_mode_rebuilding(
     // created, so a running sandbox is recreated — the same operation a mount
     // change uses, with the same visible consequence (its non-persistent files
     // are gone, its persistent roots survive).
-    if sandbox.status == crate::domain::sandbox::SandboxStatus::Running {
-        if let Err(error) =
+    if sandbox.status == crate::domain::sandbox::SandboxStatus::Running
+        && let Err(error) =
             crate::services::sandbox_service::recreate(ctx, principal, sandbox.id).await
-        {
-            tracing::warn!(
-                sandbox = %sandbox.name,
-                code = error.code.0,
-                "egress mode saved, but the sandbox could not be recreated to apply it"
-            );
-        }
+    {
+        tracing::warn!(
+            sandbox = %sandbox.name,
+            code = error.code.0,
+            "egress mode saved, but the sandbox could not be recreated to apply it"
+        );
     }
     Ok(setting)
 }

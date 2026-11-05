@@ -256,23 +256,21 @@ pub fn plan(input: &PlanInput) -> Result<DeploymentPlan, Vec<PlanError>> {
         for port in &sandbox.ports {
             let Some(host) = port.host else { continue };
             let protocol = port.protocol.to_ascii_lowercase();
-            if let Some(other) = claimed.insert((protocol.clone(), host), name.as_str()) {
-                if other != name.as_str() {
-                    errors.push(problem(
-                        "port_clash",
-                        format!(
-                            "Host port {host}/{protocol} is fixed by both '{other}' and '{name}'."
-                        ),
-                        Some(name.clone()),
-                    ));
-                }
+            if let Some(other) = claimed.insert((protocol.clone(), host), name.as_str())
+                && other != name.as_str()
+            {
+                errors.push(problem(
+                    "port_clash",
+                    format!("Host port {host}/{protocol} is fixed by both '{other}' and '{name}'."),
+                    Some(name.clone()),
+                ));
             }
         }
     }
 
     for binding in &input.bindings {
-        let from_known = named.iter().any(|(name, _)| name == &binding.from.trim());
-        let to_known = named.iter().any(|(name, _)| name == &binding.to.trim());
+        let from_known = named.iter().any(|(name, _)| name == binding.from.trim());
+        let to_known = named.iter().any(|(name, _)| name == binding.to.trim());
         if !from_known || !to_known {
             let missing = if !from_known {
                 binding.from.as_str()
@@ -424,14 +422,14 @@ fn validate_ports(name: &str, sandbox: &PlanSandboxInput, errors: &mut Vec<PlanE
                 Some(name.to_string()),
             ));
         }
-        if let Some(host) = port.host {
-            if !valid(host) {
-                errors.push(problem(
-                    "invalid_port",
-                    format!("Sandbox '{name}' fixes host port {host} which is out of range."),
-                    Some(name.to_string()),
-                ));
-            }
+        if let Some(host) = port.host
+            && !valid(host)
+        {
+            errors.push(problem(
+                "invalid_port",
+                format!("Sandbox '{name}' fixes host port {host} which is out of range."),
+                Some(name.to_string()),
+            ));
         }
         if !seen.insert(port.container) {
             errors.push(problem(

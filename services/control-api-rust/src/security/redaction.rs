@@ -209,10 +209,10 @@ fn mask_prefixed_tokens(input: &str) -> String {
         // of the list above.
         let mut best: Option<(usize, &str)> = None;
         for prefix in PREFIXES {
-            if let Some(index) = rest.find(prefix) {
-                if best.is_none_or(|(current, _)| index < current) {
-                    best = Some((index, prefix));
-                }
+            if let Some(index) = rest.find(prefix)
+                && best.is_none_or(|(current, _)| index < current)
+            {
+                best = Some((index, prefix));
             }
         }
 

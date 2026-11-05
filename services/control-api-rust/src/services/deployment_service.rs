@@ -762,7 +762,9 @@ async fn wait_for_healthy(
     interval: Duration,
 ) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + timeout;
-    let mut last: Option<String> = None;
+    // Every path through the body assigns before the deadline check reads it, so
+    // there is no initial value to give.
+    let mut last;
     loop {
         match ctx.runtime.inspect(name).await {
             Ok(facts) => {
@@ -776,17 +778,14 @@ async fn wait_for_healthy(
                 {
                     return Err(format!("last state: {seen}"));
                 }
-                last = Some(seen);
+                last = seen;
             }
             Err(error) => {
-                last = Some(format!("the runtime could not be asked: {error}"));
+                last = format!("the runtime could not be asked: {error}");
             }
         }
         if tokio::time::Instant::now() >= deadline {
-            return Err(format!(
-                "last state: {}",
-                last.as_deref().unwrap_or("it was never asked")
-            ));
+            return Err(format!("last state: {last}"));
         }
         tokio::time::sleep(interval).await;
     }
