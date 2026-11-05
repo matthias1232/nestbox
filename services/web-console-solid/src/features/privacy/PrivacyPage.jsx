@@ -10,6 +10,8 @@ import { usePrivacy } from './usePrivacy.js';
 import * as sandboxApi from '../../api/sandboxes.js';
 import PageHeader from '../shell/PageHeader.jsx';
 import HelpTip from '../../components/HelpTip.jsx';
+import PrivacyDlpSection from './PrivacyDlpSection.jsx';
+import PrivacyExtraSettings from './PrivacyExtraSettings.jsx';
 
 // Noise-level severity to a colour that means the same thing as elsewhere in the
 // console; an unknown value stays neutral instead of looking healthy.
