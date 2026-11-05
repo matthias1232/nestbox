@@ -397,7 +397,8 @@ seen reaching, in audit mode: OpenShell logs them instead of blocking.
 | `chat_service.rs` | Chat turns: storing, querying, grouping, and who may read the text |
 | `chat_live.rs` | The live report of a running model request; nothing stored |
 | `privacy_exceptions.rs` | DLP exceptions: create, list, delete, and the check the filter asks |
-| `quick_allow.rs` | Allow one destination for a while, from the live view |
+| `quick_allow.rs` | Allow one destination for a while, from the live view: a normal allow rule with `expires_at` (`create`, `list`), and `expire_due` for the reconcile loop, which deletes the rules whose time is up and records `rule.expired` (A15) |
+| `preference_service.rs` | `get`/`put`: the caller's own UI preferences (`alertPopups`: `on`, `off`, or a timed mute), one `user_preferences` row per person, not tenant data (A15) |
 
 Control Center services (Wave 0 stubs returning `ApiError::internal("not built: <package>")`; a package replaces the body in place):
 
@@ -418,7 +419,7 @@ Control Center services (Wave 0 stubs returning `ApiError::internal("not built: 
 | `node_ops_service.rs` | `summary drain quick` (B07) |
 | `alert_service.rs` | `list`, `publish_if_refused` (B08; the latter is a no-op until then) |
 | `node_ops_service.rs` | `summary drain quick` (B07); `quick` needs `EnvironmentManage` (admin) because the join, SSH-connect and rent services it chains require it, and refuses an unknown site (`site.not_found`), an unknown model (`model.not_found`) and a taken node name (`node.name_taken`) each with its own code and sentence; `drain` needs `NodeManage`; the `connect` source passes `ssh_port` and `wg_port` (the connect body's `wg_listen_port`) through to `node_connect_service::connect` and leaves both to that request's defaults when absent |
-| `alert_service.rs` | `list` (open alerts), `publish_if_refused` (live `alert` event per refused network or DNS event; no DB read) (B08) |
+| `alert_service.rs` | `list` (open alerts), `publish_if_refused` (live `alert` event per refused network or DNS event; the sandbox name comes from a one-minute cache, one scoped read per sandbox in a batch, so the card names the sandbox and not its id — A15) (B08) |
 | `mount_service.rs` | `effective set` (B09) |
 | `mount_service.rs` | `effective set`: C10 mount view; `set` diffs, calls `persist_service` mount/dismount, audits `sandbox.mounts_changed`, recreates on `apply=now` (B09) |
 | `policy_preview_service.rs` | `preview compiled` (B10) |

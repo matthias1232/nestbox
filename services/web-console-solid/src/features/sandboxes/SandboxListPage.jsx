@@ -18,7 +18,8 @@ import Countdown from '../../components/Countdown.jsx';
 import PresenceDots from '../../components/PresenceDots.jsx';
 import * as deck from '../../api/deck.js';
 import * as control from '../../api/control.js';
-import { navigate } from '../../routing.js';
+import { navigate, paths } from '../../routing.js';
+import { useAlerts } from '../dock/useAlerts.js';
 import { createMemo, createSignal } from 'solid-js';
 import { groupStacks, possibleLeads, worstStatus } from './stacks.js';
 import { indexById, modeLabel } from './overview.js';
@@ -30,6 +31,10 @@ export default function SandboxListPage(props) {
   const state = useSandboxes();
   // The bulk selection is shared with the tree and the bulk bar (BulkHost).
   const ui = useUi();
+  // The open refusals, read from the shared alert state the shell already polls: a row that is
+  // being blocked says so without opening anything (A15).
+  const alerts = useAlerts();
+  const blockedCount = (id) => alerts.open().filter((alert) => alert.sandbox_id === id).length;
   const isSelected = (id) => ui.selection.kind() === 'sandbox' && ui.selection.ids().has(id);
   const allSelected = () => state.items().length > 0 && state.items().every((item) => isSelected(item.id));
   const [openId, setOpenId] = createSignal(null);
@@ -152,6 +157,17 @@ export default function SandboxListPage(props) {
                       >
                         {sandbox.name}
                       </button>
+                      {/* A sandbox that is being refused something says so in the list: the
+                          operator scanning the inventory should not have to open each one. */}
+                      <Show when={blockedCount(sandbox.id) > 0}>
+                        <button
+                          class="badge bad"
+                          title={`${blockedCount(sandbox.id)} refused destination(s) in the last 15 minutes`}
+                          onClick={() => navigate(paths.sandbox(sandbox.id, 'traffic'))}
+                        >
+                          <i />blocked {blockedCount(sandbox.id)}
+                        </button>
+                      </Show>
                       <Show when={row.role === 'lead'}>
                         <span class="stack-summary">
                           <b>Stack</b> · {row.members.length} member{row.members.length === 1 ? '' : 's'}

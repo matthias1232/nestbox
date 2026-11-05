@@ -1,7 +1,9 @@
 // One refused destination with its answers: a card, or a table row when `inline` is set.
 // Props (contract C15): alert, onAllowNow, onAllowFor(minutes), onDraft, onIgnore, onOpenSandbox;
 // plus optional `busy` (disable buttons), `result` (text shown instead of the buttons) and
-// `onHide` (the card's × button, which hides this pop-up and leaves the alert open);
+// `onHide` (the card's × button, which hides this pop-up and leaves the alert open). A caller
+// that can offer them passes `onAllowExact` and `onOpenPolicy` too, and the list then carries
+// "Allow exactly" and "Open policy" (A15).
 //
 // The card is the refusal the operator must answer (V11): an eyebrow "REFUSED · 3 min ago" in
 // --bad, one line "<sandbox> → <host>:<port> (<channel>, N×)", and four answers in the order
@@ -22,13 +24,23 @@ const CARD_ANSWERS = [
 export default function AlertPopup(props) {
   function pick(id) {
     if (id === 'now') props.onAllowNow?.();
+    else if (id === 'exact') props.onAllowExact?.();
     else if (id === '15') props.onAllowFor?.(15);
     else if (id === '60') props.onAllowFor?.(60);
     else if (id === 'draft') props.onDraft?.();
+    else if (id === 'policy') props.onOpenPolicy?.();
     else if (id === 'ignore') props.onIgnore?.();
     else if (id === 'open') props.onOpenSandbox?.();
   }
-  const buttons = () => (props.inline ? answers(props.alert).filter((a) => a.id !== 'open') : CARD_ANSWERS);
+  // The answers a caller can actually act on: the two wider ones appear only when it handed over
+  // a handler for them, so a card in the stack does not offer a button that does nothing.
+  const cardButtons = () => {
+    const wider = [];
+    if (props.onAllowExact) wider.push({ id: 'exact', label: 'Allow exactly' });
+    const policy = props.onOpenPolicy ? [{ id: 'policy', label: 'Open policy' }] : [];
+    return [CARD_ANSWERS[0], CARD_ANSWERS[1], ...wider, CARD_ANSWERS[2], ...policy, CARD_ANSWERS[3]];
+  };
+  const buttons = () => (props.inline ? answers(props.alert).filter((a) => a.id !== 'open') : cardButtons());
   const primaryId = () => (props.inline ? 'now' : '15');
   const actions = () => (
     <Show when={!props.result} fallback={<span class="badge ok"><i />{props.result}</span>}>

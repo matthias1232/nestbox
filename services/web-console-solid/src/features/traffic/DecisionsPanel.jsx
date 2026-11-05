@@ -1,12 +1,30 @@
 // The decisions view: markup only. State and calls live in `useDecisions`.
 //
 // This is the "what must I decide" screen, not the "what happened" screen. It
-// lists only denials, grouped by destination, and offers the three answers a
-// denial has: open it for a while, draft a rule, or leave it and hide the row.
+// lists only denials, grouped by destination, and offers the answers a denial has:
+// allow it for a while (a quick allow: a normal allow rule with an end, which the
+// expiry job deletes), allow it for good, draft a rule, open the policy wizard on
+// this destination, or leave it and hide the row (A15).
 
 import { For, Show, createSignal } from 'solid-js';
-import { DURATIONS } from './useWindows.js';
+import QuickAllow from '../../components/QuickAllow.jsx';
+import { navigate } from '../../routing.js';
 import { channelFor } from './useDecisions.js';
+
+/**
+ * Open the policy wizard on one refused destination, with its allow entry prefilled.
+ *
+ * The wizard is a page of its own and this panel is not always open, so it is loaded when the
+ * button is pressed; the address itself is built by the wizard (A15).
+ */
+export async function openPolicyWizard(item) {
+  const { policyWizardPath } = await import('../policies/PolicyWizard.jsx');
+  navigate(policyWizardPath(item.sandbox_id, {
+    host: item.host,
+    port: item.port,
+    protocol: item.protocol,
+  }));
+}
 
 function age(ts) {
   const ms = Date.now() - new Date(ts).getTime();
@@ -106,18 +124,14 @@ export default function DecisionsPanel(props) {
                     <td class="small muted">{item.reason || '—'}</td>
                     <td>
                       <div class="actions">
-                        <For each={DURATIONS}>
-                          {(minutes) => (
-                            <button
-                              class="tiny"
-                              disabled={decisions.busy()}
-                              title={`Allow for ${minutes} minutes, then revert`}
-                              onClick={() => decisions.allowFor(item, minutes)}
-                            >
-                              {minutes} min
-                            </button>
-                          )}
-                        </For>
+                        {/* A rule with an end: the same answer as the bell's "15 min", and the
+                            expiry job deletes it when its time is up (A15). */}
+                        <QuickAllow
+                          sandboxId={item.sandbox_id}
+                          host={item.host}
+                          port={item.port}
+                          onDone={() => decisions.load()}
+                        />
                         <button
                           class="tiny secondary"
                           disabled={decisions.busy()}
@@ -125,6 +139,13 @@ export default function DecisionsPanel(props) {
                           onClick={() => setPreview(item)}
                         >
                           Draft rule
+                        </button>
+                        <button
+                          class="tiny secondary"
+                          title="Open the policy wizard with this destination in the allow list"
+                          onClick={() => openPolicyWizard(item)}
+                        >
+                          Create policy
                         </button>
                       </div>
                     </td>
