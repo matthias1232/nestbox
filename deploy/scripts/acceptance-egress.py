@@ -14,9 +14,22 @@ container and in the running Chrome, and it resolves; (2) Chrome was started wit
 host is refused, or the mode's own answer says it allows everything; (5) the
 refusal becomes an alert within 20 s; (6) a 15-minute window allows it and the
 alert leaves, and closing the window refuses it again; (7) the same for
-"allow everything" on a second host; (8) a DNS deny answers as channel ``dns`` on a
-runtime that resolves names and at the proxy, on channel ``tunnel``, on a runtime that
-does not; (9) Chrome loads the page through its debugging port without ``net::ERR_*``.
+"allow everything" on a second host; (8) a DNS deny stops the name, on the channel
+the runtime really has: a lookup that worked before the rule and fails after it,
+with the event on channel ``dns``, where the sandbox resolves names, and a proxy
+request refused with ``reason: rule`` on channel ``tunnel`` where it does not;
+(9) Chrome loads the page through its debugging port without ``net::ERR_*``.
+
+How a command reaches the inside of the sandbox follows the sandbox's runtime,
+which ``setup-sandbox`` reads from its row: a ``docker`` sandbox runs it through
+the ``--docker`` prefix (``docker exec``); a gateway sandbox (``openshell``) runs
+it through the platform's own route, ``openshell sandbox exec <name> -- sh -s``
+(or ``python3 -``) on the box. ``docker exec`` is the wrong transport for a
+gateway sandbox: measured on 2026-11-05, it lands in a namespace with
+``network=none``, where ``host.openshell.internal`` does not resolve and no
+policy exists, so every proxy step fails for a reason the sandbox does not have.
+For an ``openshell`` sandbox the ``--docker`` flag therefore only names the box
+and how to reach it.
 
 Every step prints ``ok <name>: <message>``, ``WARN <name>: <message>`` or
 ``FAIL <name>: <message>``, and the exit code is 1 when a step failed. A step
@@ -135,13 +148,12 @@ def expect(status: int, good: set[int], payload: object) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Commands inside the sandbox container, over the --docker prefix
+# Commands inside the sandbox, over the route its runtime has
 # ---------------------------------------------------------------------------
 
 
-def docker(args: list[str], stdin: str | None = None, timeout: int = 90) -> tuple[int, str, str]:
-    """Run one command through the --docker prefix; returns (code, stdout, stderr)."""
-    command = DOCKER + args
+def run_command(command: list[str], stdin: str | None, timeout: int) -> tuple[int, str, str]:
+    """Start one command; a missing binary or a hung call is a failure, not a traceback."""
     try:
         finished = subprocess.run(
             command,
@@ -154,31 +166,84 @@ def docker(args: list[str], stdin: str | None = None, timeout: int = 90) -> tupl
         raise AssertionError(f"cannot start {command[0]!r}: {error}") from error
     except subprocess.TimeoutExpired as error:
         raise AssertionError(f"{command[:3]}... did not answer within {timeout} s") from error
-    assert finished.returncode != 125, (
-        f"docker itself refused ({finished.stderr.strip()[:120]}); is --docker right, "
-        "and does it need sudo?"
-    )
     return finished.returncode, finished.stdout, finished.stderr
 
 
+def openshell_prefix() -> list[str]:
+    """The box's own openshell CLI, taken from the host part of the --docker prefix.
+
+    ``--docker`` names how to reach the box and its Docker CLI
+    (``ssh … nestbox@box sudo -n docker``). A command inside the sandbox needs no
+    docker, and openshell has to run as the box user that registered its gateway
+    (root has no gateway configured), so a trailing ``sudo -n`` goes with the
+    ``docker`` argument it was only needed for.
+    """
+    prefix = list(DOCKER)
+    if prefix and prefix[-1] == "docker":
+        prefix.pop()
+    if prefix[-2:] == ["sudo", "-n"]:
+        del prefix[-2:]
+    return prefix + [
+        "openshell",
+        "sandbox",
+        "exec",
+        SANDBOX_NAME,
+        "--no-tty",
+        "--no-login-shell",
+        "--",
+    ]
+
+
+def docker(args: list[str], stdin: str | None = None, timeout: int = 90) -> tuple[int, str, str]:
+    """Run one command through the --docker prefix; returns (code, stdout, stderr)."""
+    command = DOCKER + args
+    code, out, err = run_command(command, stdin, timeout)
+    assert code != 125, (
+        f"docker itself refused ({err.strip()[:120]}); is --docker right, "
+        "and does it need sudo?"
+    )
+    return code, out, err
+
+
+def openshell(args: list[str], stdin: str | None = None, timeout: int = 90) -> tuple[int, str, str]:
+    """Run one command inside a gateway sandbox through the platform's own route.
+
+    ``docker exec`` cannot stand in for this: the desktop-os sandbox runs with
+    ``network=none``, so the caller has no resolver, and the proxy name does not
+    resolve there while it does through the supervisor. This route runs in the
+    sandbox and keeps its policy DNS, and it exits with the remote command's own
+    code.
+    """
+    assert SANDBOX_NAME, "no sandbox name: the sandbox was not resolved"
+    return run_command(openshell_prefix() + args, stdin, timeout)
+
+
 def exec_sh(script: str, timeout: int = 60) -> tuple[int, str, str]:
-    """Run a shell script inside the sandbox container.
+    """Run a shell script inside the sandbox, on the route its runtime has.
 
     The script travels on stdin (`sh -s`), so no quoting has to survive the ssh
-    hop of the --docker prefix: ssh joins its arguments into one remote command
-    line, and a `;` inside an argument would be read as a second command there.
+    hop of the --docker prefix or the platform's exec route: both join their
+    arguments into one command line, and a `;` inside an argument would be read
+    as a second command there.
     """
+    if RUNTIME == "openshell":
+        return openshell(["sh", "-s"], stdin=script, timeout=timeout)
     assert CONTAINER, "no container: the sandbox was not resolved"
     return docker(["exec", "-i", CONTAINER, "sh", "-s"], stdin=script, timeout=timeout)
 
 
 def exec_py(program: str, argument: str = "", timeout: int = 120) -> tuple[int, str, str]:
-    """Run a Python program inside the container, read from stdin."""
+    """Run a Python program inside the sandbox, read from stdin.
+
+    ``argument`` is a list of words for the program; it is split so that a local
+    docker call passes the same argv as one behind ssh, which splits the command
+    line itself.
+    """
+    args = ["python3", "-"] + argument.split()
+    if RUNTIME == "openshell":
+        return openshell(args, stdin=program, timeout=timeout)
     assert CONTAINER, "no container: the sandbox was not resolved"
-    args = ["exec", "-i", CONTAINER, "python3", "-"]
-    if argument:
-        args.append(argument)
-    return docker(args, stdin=program, timeout=timeout)
+    return docker(["exec", "-i", CONTAINER] + args, stdin=program, timeout=timeout)
 
 
 def read_file(path: str) -> str:
@@ -210,14 +275,21 @@ def parse_env_output(text: str) -> dict[str, str]:
 
 
 def chrome_pid() -> str:
-    """The process id of the running Chrome that holds the debugging port."""
+    """The process id of the running Chrome that holds the debugging port.
+
+    Chrome is found by its command line, not by `/proc/<pid>/exe`: in a gateway
+    sandbox the exec session belongs to no sandbox process, so the exe link and
+    the environment of every one of them answer `Permission denied`, while the
+    command line is readable.
+    """
     script = (
         'for p in /proc/[0-9]*; do '
-        'exe=$(readlink "$p/exe" 2>/dev/null) || continue; '
-        'case "$exe" in */chrome|*/google-chrome|*/chrome-stable) ;; *) continue ;; esac; '
-        'cmd=$(tr "\\0" " " < "$p/cmdline" 2>/dev/null) || continue; '
-        'case "$cmd" in *--type=*) continue ;; esac; '
-        'case "$cmd" in *--remote-debugging-port=9222*) basename "$p"; break ;; esac; '
+        'args=$(tr "\\0" "\\n" < "$p/cmdline" 2>/dev/null) || continue; '
+        'first=$(printf "%s\\n" "$args" | head -n 1); '
+        'case "$first" in */chrome|*/google-chrome|*/chrome-stable) ;; *) continue ;; esac; '
+        'printf "%s\\n" "$args" | grep -qx -- "--remote-debugging-port=9222" || continue; '
+        'printf "%s\\n" "$args" | grep -q "^--type=" && continue; '
+        'basename "$p"; break; '
         'done'
     )
     code, out, _ = exec_sh(script)
@@ -436,8 +508,15 @@ def check_proxy_address() -> str:
 
     pid = chrome_pid()
     assert pid, "no Chrome process with --remote-debugging-port=9222 is running"
-    chrome_code, chrome_out, _ = exec_sh(f"tr '\\0' '\\n' < /proc/{pid}/environ")
-    chrome = parse_env_output(chrome_out) if chrome_code == 0 else {}
+    chrome_code, chrome_out, chrome_err = exec_sh(f"tr '\\0' '\\n' < /proc/{pid}/environ")
+    if chrome_code != 0:
+        reason = (chrome_err.strip().splitlines() or ["no output"])[-1][:120]
+        raise AssertionError(
+            f"the environment of the Chrome process ({pid}) cannot be read inside the sandbox "
+            f"({reason}); without it there is no evidence that Chrome runs with the proxy "
+            "env.sh names, and an unreadable environment is not agreement"
+        )
+    chrome = parse_env_output(chrome_out)
 
     def proxy_in(values: dict[str, str]) -> str:
         return values.get("HTTPS_PROXY") or values.get("https_proxy") or ""
@@ -460,7 +539,7 @@ def check_proxy_address() -> str:
     )
     code, out, err = exec_py(resolve, f"{host} {port}", timeout=30)
     assert code == 0, (
-        f"{host}:{port} does not resolve or accept a connection inside the container: "
+        f"{host}:{port} does not resolve or accept a connection inside the sandbox: "
         f"{(err.strip().splitlines() or ['no output'])[-1][:160]}"
     )
     address = out.strip().splitlines()[0] if out.strip() else "?"
@@ -718,6 +797,17 @@ def dns_deny_at_resolver() -> str:
     if not lines and err.strip():
         lines = err.strip().splitlines()[-1:]
     resolver = (lines[0] if lines else "no answer")[:120]
+
+    # The refusal itself is the evidence, not the alert: a gateway sandbox's
+    # policy DNS answers names from its own compiled policy, and an alert about
+    # the name can exist without any Nestbox rule. Only a lookup that worked
+    # before the rule and fails after it is the rule's doing.
+    assert "refused:" in resolver, (
+        f"{DNS_HOST} still resolves to {resolver!r} after the DNS deny rule was created; a "
+        "gateway sandbox resolves through the platform's policy DNS, and that resolver does "
+        "not read the control API's DNS rules (they feed the proxy's decision only), so an "
+        "alert about this name is not evidence that the rule denied anything"
+    )
 
     row, seconds = wait_alert(DNS_HOST, channel="dns")
     if row is None:
@@ -1201,7 +1291,9 @@ def main() -> int:
         default="docker",
         help=(
             "How to reach the Docker CLI, e.g. 'sudo -n docker' or "
-            "'ssh -i ~/.ssh/nestbox_builder nestbox@192.168.55.50 sudo -n docker'."
+            "'ssh -i ~/.ssh/nestbox_builder nestbox@192.168.55.50 sudo -n docker'. "
+            "For an openshell sandbox it only names the box and how to reach it: "
+            "in-sandbox commands go through `openshell sandbox exec` there."
         ),
     )
     parser.add_argument("--proxy-container", default=PROXY_CONTAINER, help="Container whose log carries the decisions.")

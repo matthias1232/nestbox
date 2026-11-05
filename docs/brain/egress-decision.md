@@ -34,7 +34,9 @@ before it was written down (ADR 0069).
    in `~/.nestbox/ca-state` (`trusted` / `failed` / `missing`). An untrusted CA
    looks like a block but the proxy logged `allow`, so no alert appears.
 5. **The decision.** Envoy asks `GET /api/v1/internal/policy/check/` with the
-   sandbox's source IP. Order: a DNS deny beats everything except `off_allow_all`;
+   sandbox's source IP (a gateway sandbox's hop comes from the box's loopback and
+   carries no such IP — see "Checking a gateway sandbox"). Order: a DNS deny beats
+   everything except `off_allow_all`;
    then a covering window; then the first matching rule by priority; otherwise
    default deny. `deny` → 403, `allow` → the request proceeds, and in an inspecting
    mode the broker terminates and re-encrypts.
@@ -73,7 +75,42 @@ The rule is one rule on both runtimes; the place where the name is denied is not
 
 `deploy/scripts/acceptance-egress.py` branches on `runtime_kind` for this reason:
 step 8 reads the resolver on a gateway sandbox and drives the proxy on Docker, and
-asserts the channel the decision really recorded rather than any channel.
+asserts the channel the decision really recorded rather than any channel. On a
+gateway sandbox it also requires the lookup to fail *after* the rule was created:
+the resolver there is OpenShell's policy DNS, and a name it refuses on its own
+(e.g. `policy_dns_ineligible`) produces an alert that proves nothing about a
+Nestbox rule.
+
+## Checking a gateway sandbox
+
+The sandbox's own commands must go through the platform's route,
+`openshell sandbox exec <name> --no-tty --no-login-shell -- sh -s`, never through
+`docker exec`: a gateway sandbox runs with `network=none`, so `docker exec` sees a
+namespace where `host.openshell.internal` does not resolve, no policy DNS exists,
+and every proxy step fails for a reason the sandbox does not have. Measured on
+`desktop-os` on 2026-11-05: `docker exec … getent hosts host.openshell.internal`
+fails, the platform route answers `198.18.0.9` and connects to 18087.
+
+Three limits of that route are open (R2-19):
+
+- **The proxy cannot tell which sandbox is calling.** The supervisor dials the
+  loopback publish from the box's own network namespace, so Envoy has no sandbox
+  source IP to send; the decision is logged with `"sandbox": null` and the
+  explanation "The proxy did not identify a sandbox, so no window or rule
+  applies." No alert is created for the refusal and a window or allow-everything
+  does not change it, so steps 5–7 cannot pass on `desktop-os` until the gateway
+  hop carries the sandbox's identity.
+- **A process's environment cannot be read.** `/proc/<pid>/exe` and
+  `/proc/<pid>/environ` of every sandbox process are `Permission denied` from the
+  exec session (a sibling started by another exec is denied too), while
+  `/proc/<pid>/cmdline` is readable. Step 1 therefore cannot see Chrome's
+  environment through this route and says so; it does not treat that as
+  agreement.
+- **Policy DNS does not read the control API's DNS rules.** A lookup of a denied
+  name still resolves to a `198.18.0.x` synthetic address, and the only `dns`
+  alert is OpenShell's own `policy_dns_ineligible`, which appears without any
+  Nestbox rule. A DNS deny is enforced at the proxy for a Docker sandbox, but a
+  gateway sandbox's resolver does not enforce it.
 
 ## What a release covers
 
