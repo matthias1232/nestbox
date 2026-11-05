@@ -5,6 +5,8 @@
 //! ships. The batch path is the one that carries bodies, MCP frames, and DNS
 //! answers, so it is also the one where the limits live.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use base64::Engine;
 use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
@@ -1645,10 +1647,28 @@ pub async fn pull_openshell_events(ctx: &ServiceContext) -> Result<u64, ApiError
     // at debug and simply tries again in 30 s; the warning it used to produce
     // ("OpenShell event pull failed") appeared at every restart for a runtime
     // that answered a second later, which is noise an operator cannot act on.
+    // A runner that stays down is a different matter: after a few quiet tries the
+    // failure is worth one warning, because nothing else would ever say so.
     let raw = match ctx.runtime.openshell_events(90).await {
-        Ok(raw) => raw,
+        Ok(raw) => {
+            EVENT_PULL_FAILURES.record_success();
+            raw
+        }
         Err(error) => {
-            tracing::debug!(error = %error, "OpenShell events are not readable yet");
+            let failures = EVENT_PULL_FAILURES.record_failure();
+            if event_pull_warns(failures) {
+                tracing::warn!(
+                    error = %error,
+                    failures,
+                    "OpenShell events are still not readable"
+                );
+            } else {
+                tracing::debug!(
+                    error = %error,
+                    failures,
+                    "OpenShell events are not readable yet"
+                );
+            }
             return Ok(0);
         }
     };
@@ -1822,6 +1842,76 @@ pub async fn pull_openshell_events(ctx: &ServiceContext) -> Result<u64, ApiError
     Ok(stored_total)
 }
 
+/// The consecutive failed OpenShell event pulls of this process.
+///
+/// The pull runs on the reconcile loop every 30 s, so a runtime that has not
+/// finished starting is quiet after one try. A runtime that stays down is not:
+/// the fourth failure in a row warns once with the error, because otherwise
+/// nothing an operator can see would ever mention it.
+static EVENT_PULL_FAILURES: EventPullFailures = EventPullFailures::new();
+
+/// How many consecutive failures stay at debug before the pull warns.
+const QUIET_EVENT_PULL_FAILURES: u32 = 3;
+
+/// A run of consecutive failed event pulls.
+struct EventPullFailures {
+    /// How many attempts in a row failed.
+    consecutive: AtomicU32,
+}
+
+impl EventPullFailures {
+    /// A counter at zero.
+    const fn new() -> Self {
+        Self {
+            consecutive: AtomicU32::new(0),
+        }
+    }
+
+    /// Counts one failed pull and returns the length of the run.
+    fn record_failure(&self) -> u32 {
+        self.consecutive.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Starts a fresh run after a pull that worked.
+    fn record_success(&self) {
+        self.consecutive.store(0, Ordering::Relaxed);
+    }
+}
+
+/// Whether a run of this length is worth a warning.
+///
+/// One warning per outage: the attempt just past the quiet ones names the error,
+/// later ones go back to debug, and a success starts a fresh run.
+fn event_pull_warns(failures: u32) -> bool {
+    failures == QUIET_EVENT_PULL_FAILURES + 1
+}
+
+#[cfg(test)]
+mod event_pull_tests {
+    use super::*;
+
+    #[test]
+    fn a_staying_failure_warns_once_and_a_success_starts_over() {
+        let failures = EventPullFailures::new();
+        for expected in 1..=QUIET_EVENT_PULL_FAILURES {
+            assert_eq!(failures.record_failure(), expected);
+            assert!(!event_pull_warns(expected), "the first three stay at debug");
+        }
+        let fourth = failures.record_failure();
+        assert_eq!(fourth, 4);
+        assert!(event_pull_warns(fourth), "the fourth failure warns");
+        assert!(
+            !event_pull_warns(failures.record_failure()),
+            "a longer run does not repeat the warning"
+        );
+
+        failures.record_success();
+        for expected in 1..=QUIET_EVENT_PULL_FAILURES {
+            assert_eq!(failures.record_failure(), expected, "a success starts over");
+            assert!(!event_pull_warns(expected), "the new run is quiet again");
+        }
+    }
+}
 
 /// The model call an access-log line describes, when it carries usage counters.
 fn observed_call(
