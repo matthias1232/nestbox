@@ -15,8 +15,9 @@
 //   { "eval": "<js>" }          the expression returns true (a promise is awaited)
 //
 // Tests find bugs, so this runner never repairs a page: a FAIL is reported, a screenshot is
-// written to /tmp/cc-smoke/<name>.png, and the process exits 1. Console errors are listed; an
-// uncaught exception in a scenario fails it, because a page that throws is not a working page.
+// written to /tmp/cc-smoke/<name>.png, and the process exits 1. Console errors are listed with
+// their stack, one line each, in the scenario they appeared in; an uncaught exception in a
+// scenario fails it, because a page that throws is not a working page.
 //
 // Signing in as a second user (scenario 20) needs MEMBER_EMAIL/MEMBER_PASSWORD; a scenario with
 // `"login": "member"` gets that session and does not give the first one back.
@@ -391,8 +392,19 @@ async function attemptScenario(scenario) {
     rows.push({ index: rows.length + 1, step: { exception: '' }, ok: false, reason: exception });
     console.log(`FAIL ${name} exception — ${String(exception).split('\n')[0]}`);
   }
-  const consoleErrors = events.slice(mark)
-    .filter((event) => event.method === 'Runtime.consoleAPICalled' && event.params.type === 'error')
+  // A console message alone rarely says which line raised it, so each one is printed with its
+  // stack in the scenario it belongs to: the count in the summary is only useful next to the
+  // text, and a page that logs an error is a finding even when every step passed.
+  const consoleEvents = events.slice(mark)
+    .filter((event) => event.method === 'Runtime.consoleAPICalled' && event.params.type === 'error');
+  for (const event of consoleEvents) {
+    const text = event.params.args.map((arg) => arg.value ?? arg.description ?? '').join(' ');
+    const frames = (event.params.stackTrace?.callFrames || [])
+      .map((frame) => `${frame.functionName || '?'} ${String(frame.url || '').replace(ORIGIN, '')}:${frame.lineNumber + 1}:${frame.columnNumber + 1}`);
+    const stack = frames.length ? ` << ${frames.join(' <- ')}` : '';
+    console.log(`CONSOLE ${name} — ${String(text).replace(/\s*\n\s*/g, ' | ')}${stack}`);
+  }
+  const consoleErrors = consoleEvents
     .map((event) => event.params.args.map((arg) => arg.value ?? arg.description ?? '').join(' '));
   const badResponses = events.slice(mark)
     .filter((event) => event.method === 'Network.responseReceived' && event.params.response.status >= 400)
