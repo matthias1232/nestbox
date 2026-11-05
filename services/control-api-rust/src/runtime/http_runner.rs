@@ -102,6 +102,15 @@ const CLIENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(660);
 /// job starts, so a long wait here holds no request open, only the job.
 const BUILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3600);
 
+/// The bound of the image listing, the one read that is slower than the rest.
+///
+/// The runner answers it with one Docker call per image (about five seconds for
+/// fifty images on the appliance), so it can outlast any request that wants a
+/// digest. Ten seconds is what the image sync already allows it; a node that
+/// needs longer is reported as "did not answer", and a plan then says the digest
+/// is unknown instead of holding a worker for [`CLIENT_TIMEOUT`].
+const IMAGE_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Adapter, der einen HTTP-fähigen Runtime-Dienst anspricht.
 pub struct HttpRunner {
     base_url: String,
@@ -867,7 +876,11 @@ impl RuntimeAdapter for HttpRunner {
         struct Listing {
             items: Vec<crate::domain::runtime::NodeImageFact>,
         }
-        let listing: Listing = self.send(reqwest::Method::GET, "/v1/images", None).await?;
+        // One Docker call per image on the runner side, so this read gets its own
+        // bound instead of the client-wide one (see [`IMAGE_LIST_TIMEOUT`]).
+        let listing: Listing = self
+            .send_with_timeout(reqwest::Method::GET, "/v1/images", None, IMAGE_LIST_TIMEOUT)
+            .await?;
         Ok(listing.items)
     }
 
