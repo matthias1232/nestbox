@@ -92,6 +92,22 @@ Live logs come from the gateway's OCSF JSONL output and its metrics endpoint,
 not from a log file on disk. That is what makes them work for a remote gateway
 as well as a local one.
 
+## What a sandbox image must satisfy
+
+The workload runs as **uid 10001**, and the gateway rejects an image whose working
+directory belongs to another user. The message is `OCI WorkingDir is not usable by
+the sandbox identity` (driver log); the create only says "sandbox boundary
+received SIGTERM before supervisor confirmation", after the boundary has restarted
+a few times, and the boundary log shows repeated `Applying Landlock filesystem
+sandbox` lines and no `PROC:LAUNCH`. Nothing in that output names the image, so
+the rule is checked at build time: `services/tool-images/test_sandbox_identity.py`
+fails when an image creates its sandbox account with a uid other than 10001.
+
+A second trap is the account created twice: an early `useradd` (the installs run
+as that user) followed by `id -u nestbox >/dev/null || useradd -u 10001`, which
+skips and leaves the early uid in place. Create the account once, with
+`--uid 10001 --gid 10001`, and *check* the uid afterwards.
+
 ## Where this lives in the code
 
 | Concern | File |
@@ -100,4 +116,5 @@ as well as a local one.
 | Registry and health | `services/control-api-rust/src/services/gateway_registry.rs` |
 | Settings and drift | `services/control-api-rust/src/services/gateway_settings.rs` |
 | Sync | `services/control-api-rust/src/services/gateway_sync.rs` |
+| Images a workload may start from | `services/tool-images/`, checked by `test_sandbox_identity.py` |
 | Console | `services/web-console-solid/src/features/gateways/`, `supervisors/` |

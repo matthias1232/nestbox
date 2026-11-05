@@ -11,6 +11,7 @@ the installer reported.
 
 | Decision | Why |
 |---|---|
+| The `nestbox` account is created as uid 10001 before the installer runs | A gateway sandbox runs the workload as 10001 and refuses a working directory owned by another user. A bare `useradd` gives 1001, and no sandbox of this image starts: OpenShell reports `OCI WorkingDir is not usable by the sandbox identity` and the create ends as a boundary that received SIGTERM before supervisor confirmation. The check after the installs fails the build if the uid is wrong, so the guard cannot hide it again |
 | `model.default` / `model.provider` are set at build | A fresh sandbox answers `hermes -z "..."` without `hermes setup`; the failure mode without it is a vendor model the local key may not use, which looks like a broken agent |
 | The endpoint and the key are **not** baked | They arrive as environment variables from the provider profile, so a rotated key needs no rebuild (ADR 0005) |
 | `mcp==2.3.0` is installed into Hermes' own interpreter | Hermes' MCP client imports `mcp.client.streamable_http`. The standalone installer does not install its `mcp` extra, so without this step a remote HTTP server can be configured and is then unusable at connect time |
