@@ -30,12 +30,13 @@ fi
 
 DOCKER=${DOCKER:-docker}
 # The container runs as root and writes its target directory into the repository;
-# the registry and git caches live in named volumes so a second run is not a
-# fresh download of the whole dependency tree.
+# the registry, the git cache and the toolchain live in named volumes so a second
+# run is not a fresh download of the whole dependency tree or of `rustfmt`.
 exec $DOCKER run --rm \
     -v "$ROOT/services":/app \
     -v nestbox-rust-lint-registry:/usr/local/cargo/registry \
     -v nestbox-rust-lint-git:/usr/local/cargo/git \
+    -v nestbox-rust-lint-rustup:/usr/local/rustup \
     -w /app/control-api-rust \
     -e CARGO_TERM_COLOR=never \
     "$IMAGE" sh -c '
