@@ -1146,6 +1146,353 @@ class ClusterFailoverTest(unittest.TestCase):
         finally:
             front.shutdown()
             good.shutdown()
+class LiveUpstreamHandler(UpstreamHandler):
+    """A provider that streams OpenAI-shaped deltas, as the broker sees them."""
+
+    def _stream(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        for event in (
+            b'data: {"choices":[{"index":0,"delta":{"content":"Hel"}}]}\n\n',
+            b'data: {"choices":[{"index":0,"delta":{"content":"lo"}}]}\n\n',
+            b'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2}}\n\n',
+            b"data: [DONE]\n\n",
+        ):
+            self.wfile.write(event)
+            self.wfile.flush()
+        self.close_connection = True
+
+
+SANDBOX_ID = "11111111-2222-3333-4444-555555555555"
+
+
+class FakeControl:
+    """A mocked control API client: it records every call and answers locally.
+
+    The live reports run on their own threads, so every read of `calls` goes
+    through the lock and every assertion waits for the report it needs.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict]] = []
+        self.lock = threading.Lock()
+        self.sandbox_id: str | None = SANDBOX_ID
+        self.fail_live = False
+
+    def __call__(self, config, path, payload=None):
+        payload = payload or {}
+        if path == proxy.LIVE_PATH and self.fail_live:
+            raise proxy.ControlError("live unreachable: timeout")
+        with self.lock:
+            self.calls.append((path, payload))
+        if path == proxy.INSPECT_PATH:
+            content = payload.get("content", "")
+            return {
+                "permitted": True,
+                "action": "allowed",
+                "transformed_content": content,
+                "findings": [],
+            }
+        if path == proxy.ACCOUNT_PATH:
+            if self.sandbox_id is None:
+                return {}
+            return {"sandbox_id": self.sandbox_id}
+        return {}
+
+    def paths(self) -> list[str]:
+        with self.lock:
+            return [path for path, _ in self.calls]
+
+    def live(self) -> list[dict]:
+        """Every live report so far, in the order the fake received it."""
+        with self.lock:
+            return [
+                payload for path, payload in self.calls if path == proxy.LIVE_PATH
+            ]
+
+
+class LiveEventsTest(unittest.TestCase):
+    """What the proxy reports while a request is still running.
+
+    The control API is a mocked client here, because the point under test is
+    which reports leave the proxy, in which shape, and how often — not what the
+    control API does with them.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.upstream = Stub(LiveUpstreamHandler)
+        cls.saved_config = proxy.CONFIG
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), proxy.Handler)
+        cls.server.daemon_threads = True
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def config(cls) -> proxy.Config:
+        return proxy.Config(
+            anthropic_upstream=cls.upstream.base,
+            openai_upstream=cls.upstream.base,
+            default_upstream=cls.upstream.base,
+            control_api="http://127.0.0.1:1",
+            accounting_token=ACCOUNTING_TOKEN,
+            sandbox=SANDBOX,
+            agent_instance=AGENT,
+            privacy_fail_closed=False,
+            port=0,
+            upstream_timeout=10.0,
+            control_timeout=5.0,
+            live_events=True,
+        )
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.server.shutdown()
+        cls.server.server_close()
+        proxy.CONFIG = cls.saved_config
+        cls.upstream.stop()
+
+    def setUp(self) -> None:
+        self.upstream.requests.clear()
+        proxy._SANDBOX_IDS.clear()
+        proxy.CONFIG = self.config()
+        self.control = FakeControl()
+        patcher = mock.patch.object(proxy, "control_post", self.control)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    # -- helpers ------------------------------------------------------------
+
+    def post(self, payload: object) -> tuple[int, bytes]:
+        body = json.dumps(payload).encode()
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+        connection.request(
+            "POST", "/v1/chat/completions", body=body,
+            headers={"Content-Type": "application/json"},
+        )
+        response = connection.getresponse()
+        data = response.read()
+        connection.close()
+        return response.status, data
+
+    def wait_live(self, predicate, timeout: float = 5.0) -> list[dict]:
+        """Wait until the live reports satisfy `predicate`, then return them."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            reports = self.control.live()
+            if predicate(reports):
+                return reports
+            time.sleep(0.01)
+        self.fail(f"live reports never satisfied the predicate: {self.control.live()}")
+
+    def wait_path(self, path: str, timeout: float = 5.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if path in self.control.paths():
+                return
+            time.sleep(0.01)
+        self.fail(f"no call to {path}; calls: {self.control.paths()}")
+
+    def known(self) -> None:
+        """Let the proxy know its sandbox id, as an earlier ingest answer would."""
+        proxy.remember_sandbox_id(SANDBOX, {"sandbox_id": SANDBOX_ID})
+
+    def ask(self, model: str = "gpt-live", content: str = "say hello") -> None:
+        status, _ = self.post(
+            {"model": model, "messages": [{"role": "user", "content": content}]}
+        )
+        self.assertEqual(status, 200)
+
+    def streamed(self, model: str = "gpt-live") -> None:
+        status, _ = self.post(
+            {
+                "model": model,
+                "stream": True,
+                "messages": [{"role": "user", "content": "say hello"}],
+            }
+        )
+        self.assertEqual(status, 200)
+
+    # -- the stream ---------------------------------------------------------
+
+    def test_a_stream_reports_a_start_deltas_and_exactly_one_done(self) -> None:
+        self.known()
+        self.streamed()
+        reports = self.wait_live(lambda rs: any(r["done"] for r in rs))
+
+        starts = [r for r in reports if "started" in r]
+        deltas = [r for r in reports if "started" not in r and not r["done"]]
+        dones = [r for r in reports if r["done"]]
+        self.assertEqual(len(starts), 1, f"one start expected: {reports}")
+        self.assertGreaterEqual(len(deltas), 1, f"a delta is expected: {reports}")
+        self.assertEqual(len(dones), 1, f"exactly one done expected: {reports}")
+
+        start = starts[0]
+        self.assertEqual(start["sandbox_id"], SANDBOX_ID)
+        self.assertEqual(start["started"]["model"], "gpt-live")
+        self.assertEqual(start["started"]["host"], "127.0.0.1")
+        self.assertEqual(start["started"]["account_kind"], "subscription")
+        self.assertEqual(start["started"]["user_text"], "say hello")
+
+        self.assertTrue(all(r["request_ref"] == start["request_ref"] for r in reports))
+        self.assertTrue(deltas[0]["text_so_far"])
+        done = dones[0]
+        self.assertEqual(done["text_so_far"], "Hello")
+        self.assertEqual(done["input_tokens"], 3)
+        self.assertEqual(done["output_tokens"], 2)
+
+    def test_the_stream_still_reaches_the_client_unchanged(self) -> None:
+        self.known()
+        status, body = self.post(
+            {
+                "model": "gpt-live",
+                "stream": True,
+                "messages": [{"role": "user", "content": "say hello"}],
+            }
+        )
+        self.assertEqual(status, 200)
+        self.assertIn(b'"content":"Hel"', body)
+        self.assertIn(b"[DONE]", body)
+
+    def test_a_whole_answer_reports_one_done_and_no_delta(self) -> None:
+        self.known()
+        self.ask(model="gpt-whole")
+        reports = self.wait_live(lambda rs: any(r["done"] for r in rs))
+
+        dones = [r for r in reports if r["done"]]
+        self.assertEqual(len(dones), 1, f"exactly one done expected: {reports}")
+        self.assertEqual(
+            len([r for r in reports if "started" not in r and not r["done"]]),
+            0,
+            f"a whole answer has no delta: {reports}",
+        )
+        self.assertEqual(len([r for r in reports if "started" in r]), 1)
+        self.assertEqual(dones[0]["text_so_far"], "hi")
+        self.assertEqual(dones[0]["output_tokens"], 7)
+
+    # -- the switch ---------------------------------------------------------
+
+    def test_nothing_is_reported_when_the_switch_is_off(self) -> None:
+        self.known()
+        proxy.CONFIG = replace(self.config(), live_events=False)
+        self.ask(model="gpt-quiet")
+        self.wait_path(proxy.ACCOUNT_PATH)
+        time.sleep(0.1)
+        self.assertEqual(self.control.live(), [], "the switch is off")
+
+    def test_the_first_request_of_a_sandbox_is_silent_and_the_next_is_live(self) -> None:
+        """The id is learned from the ingest answer, so request one has none."""
+        self.ask(model="gpt-first")
+        self.wait_path(proxy.ACCOUNT_PATH)
+        time.sleep(0.1)
+        self.assertEqual(self.control.live(), [], "no id was known yet")
+
+        self.streamed(model="gpt-second")
+        reports = self.wait_live(lambda rs: any(r["done"] for r in rs))
+        self.assertTrue(any("started" in r for r in reports))
+
+    def test_the_id_is_learned_from_the_ingest_answer(self) -> None:
+        config = replace(self.config(), sandbox="sbx-learning")
+        proxy.record_row(
+            config,
+            provider="openai",
+            model="gpt-learn",
+            endpoint="/v1/chat/completions",
+            status=200,
+            latency_ms=1,
+            usage=None,
+            content_digest="0" * 64,
+            privacy_action="allowed",
+            privacy_detector=None,
+        )
+        self.assertEqual(proxy.known_sandbox_id("sbx-learning"), SANDBOX_ID)
+
+    def test_an_ingest_answer_without_an_id_learns_nothing(self) -> None:
+        self.control.sandbox_id = None
+        config = replace(self.config(), sandbox="sbx-nothing")
+        proxy.record_row(
+            config,
+            provider="openai",
+            model="gpt-none",
+            endpoint="/v1/chat/completions",
+            status=200,
+            latency_ms=1,
+            usage=None,
+            content_digest="0" * 64,
+            privacy_action="allowed",
+            privacy_detector=None,
+        )
+        self.assertIsNone(proxy.known_sandbox_id("sbx-nothing"))
+
+    # -- never in the way ---------------------------------------------------
+
+    def test_a_failing_live_report_does_not_change_the_answer(self) -> None:
+        self.known()
+        self.control.fail_live = True
+        status, body = self.post(
+            {
+                "model": "gpt-live-fail",
+                "messages": [{"role": "user", "content": "say hello"}],
+            }
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["choices"][0]["message"]["content"], "hi")
+        self.wait_path(proxy.ACCOUNT_PATH)
+        self.assertEqual(
+            [path for path in self.control.paths() if path == proxy.LIVE_PATH],
+            [],
+            "the failing report is dropped, not recorded",
+        )
+
+    # -- what a report says -------------------------------------------------
+
+    def test_the_user_text_is_the_last_user_message(self) -> None:
+        body = {
+            "messages": [
+                {"role": "user", "content": "first"},
+                {"role": "assistant", "content": "answer"},
+                {"role": "user", "content": [{"type": "text", "text": "last"}]},
+            ]
+        }
+        self.assertEqual(proxy.user_text_of(body), "last")
+        self.assertEqual(proxy.user_text_of({"prompt": "legacy"}), "legacy")
+        self.assertEqual(proxy.user_text_of(None), "")
+
+    def test_the_user_text_is_capped(self) -> None:
+        body = {"messages": [{"role": "user", "content": "x" * 5000}]}
+        self.assertEqual(len(proxy.user_text_of(body)), proxy.LIVE_USER_MAX)
+
+    def test_the_answer_text_is_capped(self) -> None:
+        answer = {"content": [{"type": "text", "text": "y" * 20000}]}
+        self.assertEqual(len(proxy.answer_text_of(answer)), proxy.LIVE_TEXT_MAX)
+
+    def test_the_stream_text_is_read_from_both_dialects(self) -> None:
+        anthropic = {
+            "type": "content_block_delta",
+            "delta": {"type": "text_delta", "text": "abc"},
+        }
+        openai = {"choices": [{"index": 0, "delta": {"content": "def"}}]}
+        self.assertEqual(proxy.stream_event_parts(anthropic)[0], "abc")
+        self.assertEqual(proxy.stream_event_parts(openai)[0], "def")
+
+    def test_the_stream_counters_are_read_from_each_shape(self) -> None:
+        start = {"type": "message_start", "message": {"usage": {"input_tokens": 11}}}
+        later = {"type": "message_delta", "usage": {"output_tokens": 4}}
+        self.assertEqual(proxy.stream_event_parts(start)[1:], (11, None))
+        self.assertEqual(proxy.stream_event_parts(later)[1:], (None, 4))
+        gemini = {
+            "candidates": [{"content": {"parts": [{"text": "g"}]}}],
+            "usageMetadata": {"promptTokenCount": 2, "candidatesTokenCount": 1},
+        }
+        self.assertEqual(proxy.stream_event_parts(gemini), ("g", 2, 1))
+
+    def test_the_account_kind_follows_the_path_shape(self) -> None:
+        self.assertEqual(proxy.account_kind_of(True, None), "gateway")
+        self.assertEqual(proxy.account_kind_of(False, "https://gw"), "gateway")
+        self.assertEqual(proxy.account_kind_of(False, None), "subscription")
 
 
 if __name__ == "__main__":

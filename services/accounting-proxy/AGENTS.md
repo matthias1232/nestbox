@@ -103,13 +103,15 @@ bytes, unless inspection rewrote it.
 | `NESTBOX_ACCOUNTING_PROXY_PORT` | `8099` | listen port |
 | `NESTBOX_UPSTREAM_TIMEOUT` | `120` | seconds for the upstream call |
 | `NESTBOX_CONTROL_TIMEOUT` | `5` | seconds for one control API call |
+| `NESTBOX_LIVE_EVENTS` | `0` | `1` = report requests live (see “Live events”); needs a known sandbox id |
 
 All configuration is environment. There is no config file and no state on disk,
 so a restart loses nothing and a container can be replaced freely.
 
 ## What the control API is asked, and what it answers
 
-All three calls use `Authorization: Bearer $NESTBOX_ACCOUNTING_TOKEN`. That is a
+All four calls (inspect, record, model grants and the live report) use
+`Authorization: Bearer $NESTBOX_ACCOUNTING_TOKEN`. That is a
 node token for the internal endpoints, not a provider credential.
 
 **Inspect, before forwarding** — `POST /api/v1/internal/privacy/inspect`:
@@ -158,6 +160,62 @@ counters are normalised: OpenAI `prompt_tokens`/`completion_tokens`/
 `null`. This document is cached for 10 s per sandbox and is never logged, because
 it carries credentials.
 
+## Live events
+
+With `NESTBOX_LIVE_EVENTS=1` a request is also reported while it runs, so the
+console can show an agent that points its base URL at this proxy — an
+OpenShell sandbox through OmniRoute, for instance — and not only the ones the
+egress broker sees. Off by default, because a report carries text.
+
+The live endpoint takes a sandbox **id**, and the path names only the sandbox.
+The id is therefore learned from the ingest answer: when
+`POST /api/v1/internal/accounting/record` answers with `sandbox_id`, that value is
+kept per sandbox name in memory (`remember_sandbox_id`). Consequence, and it is
+deliberate: **the first request of a sandbox is not live** — there is no id yet —
+and a process restart forgets every id until the next row is written. A name
+without a known id keeps accounting exactly as before.
+
+One request, at most three kinds of report (`POST /api/v1/internal/chats/live`,
+same `Authorization: Bearer $NESTBOX_ACCOUNTING_TOKEN`):
+
+```json
+{"request_ref": "<uuid4 hex>", "sandbox_id": "...", "text_so_far": "", "input_tokens": null,
+ "output_tokens": null, "done": false,
+ "started": {"model": "claude-sonnet-4", "host": "api.anthropic.com", "account_kind": "subscription",
+             "user_text": "<last user message, at most 2000 characters>"}}
+```
+
+```json
+{"request_ref": "...", "sandbox_id": "...", "text_so_far": "<the answer so far>", "output_tokens": 42, "done": false}
+{"request_ref": "...", "sandbox_id": "...", "text_so_far": "<the whole answer>", "input_tokens": 5, "output_tokens": 9, "done": true}
+```
+
+- `started` goes out once, before the upstream call. `model` is the model the
+  body names (the served name when a grant renames it), `host` the upstream's
+  hostname, `user_text` the last user message from `messages`/`input`/`prompt`/
+  `contents`, truncated to 2000 characters. The control API masks it.
+- A streamed answer reports a delta at most once every 0.4 s (`LIVE_GAP`), read
+  from a copy of the relayed bytes: Anthropic `delta.text`, OpenAI
+  `choices[0].delta.content`, Gemini `candidates[0].content.parts[*].text`. The
+  text is capped at 16384 characters and is never rewritten for the client.
+- `input_tokens`/`output_tokens` are only sent when the stream states them
+  (Anthropic `message.usage`/`message_delta`, OpenAI the final `usage`, Gemini
+  `usageMetadata`); otherwise they stay `null` rather than being guessed.
+- `done` is sent exactly once, from the relay's `finally`, so a client that
+  hangs up mid-stream still closes its live entry. A whole (non-streamed) answer
+  sends a single `done` report with the complete text, and no delta.
+- `account_kind` is `gateway` on `/s/<sandbox>/r/…` and on an explicit
+  `/u/<host>` upstream (the appliance named the upstream and the credential),
+  otherwise `subscription`. It is a heuristic: this proxy cannot see which
+  account a forwarded key belongs to.
+- Every report runs on its own daemon thread with a 1 s timeout. A control API
+  that is slow, down or refusing prints `live report dropped: <path> <status>`
+  and changes nothing about the answer; no report ever blocks the request.
+
+This is the one place where request text leaves the process for anything other
+than the provider: it goes to the control API, which masks it and stores
+nothing. The accounting row is unchanged and still carries only a digest.
+
 ## Rules
 
 1. **Credentials are forwarded, not stored.** No provider key is read from the
@@ -167,8 +225,10 @@ it carries credentials.
    from the grant, and the caller's own `Authorization` is dropped for that
    request. A grant value never enters a log line, a row, or an error.
 2. **No content is logged or stored.** The row carries a digest; the inspect
-   call carries the text it must judge and nothing else. `log_message` prints the
-   path, the status and the duration — never a header, never a body.
+   call carries the text it must judge and nothing else — and, with
+   `NESTBOX_LIVE_EVENTS=1`, the live call carries the user text and the growing
+   answer for the control API to mask. `log_message` prints the path, the status
+   and the duration — never a header, never a body.
 3. **Fail closed only when told to.** `NESTBOX_PRIVACY_FAIL_CLOSED=1` turns an
    unreachable control API into `503 privacy.unavailable` and no forward. The
    default is open, recorded as `not_inspected`: a proxy that is down for
@@ -193,6 +253,11 @@ it carries credentials.
 9. **Streams are relayed, not reassembled.** A `stream: true` request (or an
    `text/event-stream` answer) is copied in chunks with a flush per chunk, on a
    closing connection, and accounted for status and latency only.
+10. **A live report never delays or changes an answer.** It is started on a
+    daemon thread with a 1 s timeout and its failure is printed and dropped. The
+    live view is a parallel observer of the relay, never part of it: the bytes
+    the client receives are the bytes the upstream sent, whether or not a report
+    could be delivered.
 
 ## Limits worth knowing
 
@@ -226,6 +291,16 @@ stale-on-error fallback and its empty answer without a control API.
 Because a row is posted after the answer, each test names its own row by model,
 endpoint or privacy action instead of assuming the first row it sees is its own.
 
+The live view has its own class, with the control API replaced by a mocked client
+(`FakeControl`) so the reports can be counted: a stream produces one `started`,
+at least one delta and exactly one `done`, and still reaches the client byte for
+byte; a whole answer produces one `done` with its text and no delta; nothing is
+reported with `NESTBOX_LIVE_EVENTS` off; the first request of a sandbox is silent
+and the second is live; a failing report does not change the answer; the id is
+learned from an ingest answer (and not from one without it); and the text read
+from either dialect, the caps, the per-dialect counters and the `account_kind`
+heuristic are tested directly.
+
 ## Open work
 
 - The control API's accounting domain (`services/control-api-rust/src/services/
@@ -244,3 +319,16 @@ endpoint or privacy action instead of assuming the first row it sees is its own.
   the name the agent asked for.
 - No invalidation: a changed grant reaches a running proxy within 10 s. There is
   no push from the control API and no per-request bypass.
+- **Live events need `sandbox_id` in the ingest answer.** The proxy reads it from
+  the answer to `POST /api/v1/internal/accounting/record`, but the control API's
+  `RecordedRequest` (`services/control-api-rust/src/services/accounting_service.rs`)
+  currently carries only `id`, `cost_micros` and `price_source`. Until that field
+  is added, `NESTBOX_LIVE_EVENTS=1` changes nothing in production. This proxy
+  needs no change when it lands.
+- The sandbox-id map is in memory and only written after an answer, so the first
+  request of a sandbox is silent, a restart forgets every id, and a failed
+  ingest row leaves the sandbox silent until one succeeds.
+- A blocked request (403) and an unreachable upstream send no live report at all:
+  the `done` comes from the relay, and there is no relay.
+- Live text is a preview, not a transcript: it is capped at 16384 characters and
+  deltas are throttled, so the stored turn is still the authoritative record.

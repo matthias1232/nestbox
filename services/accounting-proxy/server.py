@@ -10,7 +10,9 @@ answer is turned into one metadata row. Two facts make the design what it is:
 * **Content is never kept.** Only a SHA-256 digest of the request body, the
   usage counters, the status, and the latency leave this process. Prompts and
   completions are not written to a row, not logged, and not sent anywhere except
-  the upstream the agent chose.
+  the upstream the agent chose — and, when `NESTBOX_LIVE_EVENTS=1` turns the
+  live view on, the control API's live endpoint, which masks the text and
+  stores nothing (see "live reports" below).
 
 The three pieces, in the order they happen:
 
@@ -48,6 +50,7 @@ import os
 import re
 import threading
 import time
+import uuid
 from dataclasses import dataclass
 from http.client import HTTPConnection, HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -64,6 +67,9 @@ GEMINI_PREFIX = "/v1beta/models/"
 
 INSPECT_PATH = "/api/v1/internal/privacy/inspect"
 ACCOUNT_PATH = "/api/v1/internal/accounting/record"
+# The live view of a request in flight. Nothing is stored there; the control API
+# masks the text and publishes it on the bus.
+LIVE_PATH = "/api/v1/internal/chats/live"
 # The per-sandbox model grants the router routes by. The sandbox name is
 # appended, already checked against `_SANDBOX_SEGMENT`.
 MODELS_PATH = "/api/v1/internal/accounting/models/"
@@ -97,6 +103,16 @@ RESPONSE_DROP = HOP_BY_HOP | {"content-length"}
 CHUNK = 65536
 MAX_REQUEST_BYTES = 32 * 1024 * 1024
 
+# Live-report bounds. The user text is a caption and the answer text is a preview:
+# the control API masks both and stores neither.
+LIVE_USER_MAX = 2000
+LIVE_TEXT_MAX = 16384
+# The shortest gap between two delta reports of one request, so a fast answer
+# cannot turn into one report per chunk.
+LIVE_GAP = 0.4
+# A live report is best effort: it never holds the answer it describes.
+LIVE_TIMEOUT = 1.0
+
 
 @dataclass(frozen=True)
 class Config:
@@ -117,6 +133,8 @@ class Config:
     port: int
     upstream_timeout: float
     control_timeout: float
+    # Off unless an operator turns it on: a live report carries text.
+    live_events: bool = False
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> "Config":
@@ -143,6 +161,8 @@ class Config:
                 source.get("NESTBOX_UPSTREAM_TIMEOUT", "120")
             ),
             control_timeout=float(source.get("NESTBOX_CONTROL_TIMEOUT", "5")),
+            live_events=source.get("NESTBOX_LIVE_EVENTS", "0")
+            in {"1", "true", "yes", "on"},
         )
 
 
@@ -777,10 +797,14 @@ def record_row(
         "privacy_detector": privacy_detector,
     }
     try:
-        control_post(config, ACCOUNT_PATH, row)
+        answer = control_post(config, ACCOUNT_PATH, row)
     except ControlError as exc:
         # Metadata can be lost; the agent's answer cannot be. No content here.
         print(f"accounting row dropped: {exc}", flush=True)
+        return
+    # The ingest answer is the only place a sandbox *id* appears: the path names
+    # the sandbox, the row names it too, but the live endpoint takes an id.
+    remember_sandbox_id(config.sandbox, answer)
 
 
 def digest_of(body: bytes) -> str:
@@ -1055,6 +1079,364 @@ def handle_cluster(handler: "Handler", started: float) -> None:
                    "message": "no healthy member answered"}},
     )
     row(503, None, None, outcome.body, outcome.action, outcome.detector, None)
+# -- live reports ----------------------------------------------------------
+#
+# The console shows a request while it is still running: what the agent asked,
+# where it went, and the answer as it grows. The live endpoint takes a sandbox
+# *id*, which this proxy learns from an ingest answer and keeps per name, because
+# the path a request arrives on names only the sandbox. A sandbox whose id is not
+# known yet is silent, so its first request never shows up live (AGENTS.md).
+
+# Sandbox name -> the id the control API answered with.
+_SANDBOX_IDS: dict[str, str] = {}
+_SANDBOX_IDS_LOCK = threading.Lock()
+
+
+def remember_sandbox_id(name: str, answer: dict[str, Any]) -> None:
+    """Keep the sandbox id an ingest answer names, so later requests are live.
+
+    An answer without `sandbox_id` (or with something that is not a non-empty
+    string) changes nothing: a wrong id must never be reported.
+    """
+    value = answer.get("sandbox_id")
+    if name and isinstance(value, str) and value:
+        with _SANDBOX_IDS_LOCK:
+            _SANDBOX_IDS[name] = value
+
+
+def known_sandbox_id(name: str) -> str | None:
+    """The sandbox id learned for a name, or None when no ingest answer had one."""
+    with _SANDBOX_IDS_LOCK:
+        return _SANDBOX_IDS.get(name)
+
+
+def _text_of_content(value: Any) -> str:
+    """The text of a message content value: a string, or a list of text blocks."""
+    if isinstance(value, str):
+        return value
+    if not isinstance(value, list):
+        return ""
+    parts: list[str] = []
+    for part in value:
+        if isinstance(part, dict) and isinstance(part.get("text"), str):
+            parts.append(part["text"])
+    return "\n".join(parts)
+
+
+def user_text_of(body: Any) -> str:
+    """The last thing the user said, at most `LIVE_USER_MAX` characters.
+
+    Only the live view's caption needs it. Shapes covered: Anthropic and OpenAI
+    chat `messages` with `role: user`, OpenAI responses `input` items, a legacy
+    `prompt`, and Gemini `contents`. An unrecognised body yields an empty string
+    rather than a guess; the control API masks whatever is sent either way.
+    """
+    if not isinstance(body, dict):
+        return ""
+    found = ""
+    messages = body.get("messages")
+    if isinstance(messages, list):
+        for message in reversed(messages):
+            if isinstance(message, dict) and message.get("role") == "user":
+                text = _text_of_content(message.get("content"))
+                if text:
+                    found = text
+                    break
+    if not found:
+        items = body.get("input")
+        if isinstance(items, str):
+            found = items
+        elif isinstance(items, list):
+            for item in reversed(items):
+                if isinstance(item, str):
+                    found = item
+                    break
+                if isinstance(item, dict) and item.get("role") == "user":
+                    text = _text_of_content(item.get("content"))
+                    if text:
+                        found = text
+                        break
+    if not found:
+        prompt = body.get("prompt")
+        if isinstance(prompt, str):
+            found = prompt
+    if not found:
+        contents = body.get("contents")
+        if isinstance(contents, list):
+            for content in reversed(contents):
+                if not isinstance(content, dict):
+                    continue
+                if content.get("role") not in (None, "user"):
+                    continue
+                text = _text_of_content(content.get("parts"))
+                if text:
+                    found = text
+                    break
+    return found[:LIVE_USER_MAX]
+
+
+def account_kind_of(router: bool, path_upstream: str | None) -> str:
+    """How the upstream is paid for, as far as this proxy can tell.
+
+    `gateway` for the router and for an explicit `/u/<host>` upstream: there the
+    appliance named the upstream and the credential. `subscription` for the plain
+    `/s/<sandbox>/…` form, where the agent brings its own login. This proxy
+    cannot see further than the shape of the path, so the label is a heuristic
+    and is documented as one.
+    """
+    return "gateway" if router or path_upstream else "subscription"
+
+
+def _first_int(value: Any, *keys: str) -> int | None:
+    """The first integer among `value[key]`, or None when none is one."""
+    for key in keys:
+        found = _as_int(value.get(key))
+        if found is not None:
+            return found
+    return None
+
+
+def stream_event_parts(event: Any) -> tuple[str, int | None, int | None]:
+    """The text and the (input, output) counters one SSE event adds.
+
+    Anthropic says `delta.text` and puts the counters on `message.usage` (start)
+    or `usage` (a later `message_delta`); OpenAI says `choices[0].delta.content`
+    and puts them on the final `usage` object; Gemini says
+    `candidates[0].content.parts[*].text`. An event that carries none of these
+    adds nothing, which is the common case for a heartbeat or a `[DONE]`.
+    """
+    if not isinstance(event, dict):
+        return "", None, None
+    text = ""
+    delta = event.get("delta")
+    if isinstance(delta, dict) and isinstance(delta.get("text"), str):
+        text = delta["text"]
+    if not text:
+        choices = event.get("choices")
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            choice = choices[0]
+            choice_delta = choice.get("delta")
+            if isinstance(choice_delta, dict) and isinstance(
+                choice_delta.get("content"), str
+            ):
+                text = choice_delta["content"]
+    if not text:
+        candidates = event.get("candidates")
+        if (
+            isinstance(candidates, list)
+            and candidates
+            and isinstance(candidates[0], dict)
+        ):
+            content = candidates[0].get("content")
+            if isinstance(content, dict) and isinstance(content.get("parts"), list):
+                pieces = [
+                    part["text"]
+                    for part in content["parts"]
+                    if isinstance(part, dict) and isinstance(part.get("text"), str)
+                ]
+                text = "".join(pieces)
+
+    usages: list[dict[str, Any]] = []
+    for candidate in (event.get("usage"), event.get("usageMetadata")):
+        if isinstance(candidate, dict):
+            usages.append(candidate)
+    message = event.get("message")
+    if isinstance(message, dict) and isinstance(message.get("usage"), dict):
+        usages.append(message["usage"])
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    for usage in usages:
+        input_tokens = input_tokens or _first_int(
+            usage, "input_tokens", "prompt_tokens", "promptTokenCount"
+        )
+        output_tokens = output_tokens or _first_int(
+            usage, "output_tokens", "completion_tokens", "candidatesTokenCount"
+        )
+    return text, input_tokens, output_tokens
+
+
+def answer_text_of(answer: Any) -> str:
+    """The text of a complete answer, at most `LIVE_TEXT_MAX` characters.
+
+    A whole (non-streamed) answer is reported once, as the single `done` event:
+    there is nothing to watch grow, but the live view still gets the request and
+    its result.
+    """
+    text = ""
+    if isinstance(answer, dict):
+        content = answer.get("content")
+        if isinstance(content, list):
+            text = _text_of_content(content)
+        if not text:
+            choices = answer.get("choices")
+            if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                message = choices[0].get("message")
+                if isinstance(message, dict):
+                    text = _text_of_content(message.get("content"))
+        if not text:
+            candidates = answer.get("candidates")
+            if (
+                isinstance(candidates, list)
+                and candidates
+                and isinstance(candidates[0], dict)
+            ):
+                inner = candidates[0].get("content")
+                if isinstance(inner, dict):
+                    text = _text_of_content(inner.get("parts"))
+    return text[:LIVE_TEXT_MAX]
+
+
+def live_payload(
+    request_ref: str,
+    sandbox_id: str,
+    *,
+    text_so_far: str = "",
+    input_tokens: int | None = None,
+    output_tokens: int | None = None,
+    done: bool = False,
+    started: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """One report in the shape `POST /api/v1/internal/chats/live` takes."""
+    payload: dict[str, Any] = {
+        "request_ref": request_ref,
+        "sandbox_id": sandbox_id,
+        "text_so_far": text_so_far,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "done": done,
+    }
+    if started is not None:
+        payload["started"] = started
+    return payload
+
+
+def send_live(config: Config, payload: dict[str, Any]) -> None:
+    """Report one live event, never on the request's own time.
+
+    The post runs in a daemon thread with a one-second timeout. A control API that
+    is slow, down or refusing must not add latency to the answer being relayed,
+    and must never raise into the request; a failure prints one line naming the
+    path and the status, never the text.
+    """
+    if not config.live_events:
+        return
+    live_config = dataclasses.replace(config, control_timeout=LIVE_TIMEOUT)
+    # Bound now, not inside the thread: a test (or a future caller) that swaps
+    # the client must not change a report that was already decided.
+    post = control_post
+
+    def report() -> None:
+        try:
+            post(live_config, LIVE_PATH, payload)
+        except ControlError as exc:
+            print(f"live report dropped: {exc}", flush=True)
+
+    threading.Thread(target=report, daemon=True).start()
+
+
+class LiveTicker:
+    """The answer text of one request, reported while it arrives.
+
+    A stream is relayed byte for byte; this class only reads a copy of the same
+    chunks, so a parse that finds nothing changes nothing for the client. It
+    reports at most one delta per `LIVE_GAP` and exactly one `done`. The first
+    chunk always reports, because a stream that carries its whole answer in one
+    event would otherwise leave the live view with only the end.
+    """
+
+    def __init__(self, config: Config, sandbox_id: str, request_ref: str) -> None:
+        self.config = config
+        self.sandbox_id = sandbox_id
+        self.request_ref = request_ref
+        self.text = ""
+        self.input_tokens: int | None = None
+        self.output_tokens: int | None = None
+        self._buffer = ""
+        # Zero, not `monotonic()`: the first report is never held back.
+        self._last = 0.0
+        self._sent_text = ""
+        self._finished = False
+
+    def feed(self, chunk: bytes) -> None:
+        """Read one relayed chunk as SSE text and report a delta when due."""
+        try:
+            text = chunk.decode("utf-8", "replace")
+        except AttributeError:
+            return
+        self._buffer += text
+        lines = self._buffer.split("\n")
+        # The last element is an unfinished line; keep it for the next chunk.
+        self._buffer = lines.pop()
+        for line in lines:
+            self._event(line)
+        self._flush(done=False)
+
+    def _event(self, line: str) -> None:
+        """Absorb one SSE line, if it is a `data:` line carrying a JSON event."""
+        line = line.strip()
+        if not line.startswith("data:"):
+            return
+        data = line[len("data:") :].strip()
+        if not data or data == "[DONE]":
+            return
+        try:
+            event = json.loads(data)
+        except ValueError:
+            return
+        text, input_tokens, output_tokens = stream_event_parts(event)
+        if text:
+            self.text = (self.text + text)[:LIVE_TEXT_MAX]
+        if input_tokens is not None:
+            self.input_tokens = input_tokens
+        if output_tokens is not None:
+            self.output_tokens = output_tokens
+
+    def _flush(self, done: bool) -> None:
+        """Send a report now if it is due (`done` always is)."""
+        now = time.monotonic()
+        if not done and (
+            not self.text
+            or now - self._last < LIVE_GAP
+            or self.text == self._sent_text
+        ):
+            # A delta without text says nothing, and one report per gap is
+            # enough: a fast answer must not become one report per chunk.
+            return
+        self._last = now
+        self._sent_text = self.text
+        send_live(
+            self.config,
+            live_payload(
+                self.request_ref,
+                self.sandbox_id,
+                text_so_far=self.text,
+                input_tokens=self.input_tokens,
+                output_tokens=self.output_tokens,
+                done=done,
+            ),
+        )
+
+    def finish(self, answer: Any = None) -> None:
+        """Send the one `done` report; a whole answer supplies its own text.
+
+        Called once per request, from the relay's `finally`, so a client that
+        hangs up mid-stream still ends its live entry instead of leaving it
+        "running" forever.
+        """
+        if self._finished:
+            return
+        self._finished = True
+        if answer is not None:
+            text = answer_text_of(answer)
+            if text:
+                self.text = text
+            usage = extract_usage(answer)
+            if isinstance(usage, dict):
+                if usage.get("prompt_tokens") is not None:
+                    self.input_tokens = usage["prompt_tokens"]
+                if usage.get("completion_tokens") is not None:
+                    self.output_tokens = usage["completion_tokens"]
+        self._flush(done=True)
 
 
 # -- the HTTP surface ------------------------------------------------------
@@ -1271,8 +1653,11 @@ class Handler(BaseHTTPRequestHandler):
 
         # 2. Forwarding, with the inspect verdict applied to the body.
         streaming = wants_stream(parsed_body, self.path)
+        live = self._live_ticker(
+            config, parsed_body, router, path_upstream, destination
+        )
         status, usage, model = self._forward(
-            base, outcome.body, streaming, authorization
+            base, outcome.body, streaming, authorization, live
         )
         latency_ms = int((time.monotonic() - started) * 1000)
 
@@ -1289,6 +1674,35 @@ class Handler(BaseHTTPRequestHandler):
             privacy_action=outcome.action,
             privacy_detector=outcome.detector,
         )
+
+    def _live_ticker(
+        self,
+        config: Config,
+        body: Any,
+        router: bool,
+        path_upstream: str | None,
+        destination: str,
+    ) -> LiveTicker | None:
+        """Announce a live request and return the ticker that will finish it.
+
+        The live endpoint identifies a sandbox by id only, and this proxy knows
+        the id only from an earlier ingest answer for the same name. Without one
+        the request is simply not live; the accounting row is unaffected.
+        """
+        if not config.live_events:
+            return None
+        sandbox_id = known_sandbox_id(config.sandbox)
+        if sandbox_id is None:
+            return None
+        request_ref = uuid.uuid4().hex
+        started = {
+            "model": model_of(None, body),
+            "host": destination,
+            "account_kind": account_kind_of(router, path_upstream),
+            "user_text": user_text_of(body),
+        }
+        send_live(config, live_payload(request_ref, sandbox_id, started=started))
+        return LiveTicker(config, sandbox_id, request_ref)
 
     def _upstream_headers(
         self, body: bytes, authorization: str | None = None
@@ -1320,6 +1734,7 @@ class Handler(BaseHTTPRequestHandler):
         body: bytes,
         streaming: bool,
         authorization: str | None = None,
+        live: LiveTicker | None = None,
     ) -> tuple[int, dict[str, int | None] | None, str | None]:
         """Send the request on, relay the answer, return (status, usage, model)."""
         config = CONFIG
@@ -1361,12 +1776,12 @@ class Handler(BaseHTTPRequestHandler):
             return 502, None, None
 
         try:
-            return self._relay(response, streaming)
+            return self._relay(response, streaming, live)
         finally:
             connection.close()
 
     def _relay(
-        self, response: Any, streaming: bool
+        self, response: Any, streaming: bool, live: LiveTicker | None = None
     ) -> tuple[int, dict[str, int | None] | None, str | None]:
         content_type = (response.getheader("content-type") or "").lower()
         is_stream = streaming or "text/event-stream" in content_type
@@ -1385,12 +1800,20 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
             self.close_connection = True
             self.end_headers()
-            while True:
-                chunk = response.read(CHUNK)
-                if not chunk:
-                    break
-                self.wfile.write(chunk)
-                self.wfile.flush()
+            try:
+                while True:
+                    chunk = response.read(CHUNK)
+                    if not chunk:
+                        break
+                    if live is not None:
+                        # A copy of the same bytes: what the client gets is
+                        # unchanged, whatever the parse finds.
+                        live.feed(chunk)
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            finally:
+                if live is not None:
+                    live.finish()
             return response.status, None, None
 
         if length_header is not None:
@@ -1404,12 +1827,16 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
             self.close_connection = True
             self.end_headers()
-            while True:
-                chunk = response.read(CHUNK)
-                if not chunk:
-                    break
-                self.wfile.write(chunk)
-                self.wfile.flush()
+            try:
+                while True:
+                    chunk = response.read(CHUNK)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            finally:
+                if live is not None:
+                    live.finish()
             return response.status, None, None
 
         usage: dict[str, int | None] | None = None
@@ -1421,6 +1848,8 @@ class Handler(BaseHTTPRequestHandler):
         if isinstance(answer, dict):
             usage = extract_usage(answer)
             model = model_of(answer, None)
+        if live is not None:
+            live.finish(answer if isinstance(answer, dict) else None)
         return response.status, usage, model
 
 
