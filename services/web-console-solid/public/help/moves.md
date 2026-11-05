@@ -21,8 +21,8 @@ What does not travel: running processes and anything held only in memory. The sa
 
 1. Open the sandbox and press **Move…**. For several at once, tick them in the tree or table and use the bulk bar.
 2. Choose the target node. The list marks nodes that do not fit (offline, no image, not enough memory).
-3. Read the *preflight* result. It checks that the node is online, has room and has the image. Fix any failure shown, or choose another node.
-4. Confirm. The move runs as a job; follow it in the dock's *Tasks* tab.
+3. Read the *preflight* result. It checks that the node is online, has enough free memory and already holds the image. Fix any failure shown, or choose another node. A node that has never been measured is not called short of memory: the answer says nothing rather than inventing a number.
+4. Confirm. The move runs as a task; follow it in the dock's *Tasks* tab. The same move stays in the history on this page, with its nine steps and its log.
 
 ## The steps
 
@@ -38,7 +38,7 @@ Snapshots live in one encrypted repository per data center, so they also act as 
 
 ## Roll back
 
-If a step fails before the switch-over, the sandbox is started again where it was. Nothing is lost. After the switch-over, the old node keeps its files as a cold copy, and moving back sends only what changed. Read the job's log to see which step failed.
+If a step fails before the switch-over, the sandbox is started again where it was. Nothing is lost. After the switch-over, the old node keeps its files as a cold copy, and moving back sends only what changed. The job's log and its error name the step that failed and the state it fell back to: back on the source, or already on the target. A restart of the control plane does the same: the move ends as failed and its task says which of the two nodes the sandbox is on.
 
 ## Recover from a lost node
 

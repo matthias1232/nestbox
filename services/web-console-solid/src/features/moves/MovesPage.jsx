@@ -127,6 +127,12 @@ export default function MovesPage() {
           {(move) => (
             <div class="job-drawer">
               <Show when={move().error}><p class="error">{move().error}</p></Show>
+              <Show when={move().state === 'running'}>
+                <p class="muted small">This move is also a task: follow it in the dock's Tasks tab, which shows the current step and the last log line.</p>
+              </Show>
+              <Show when={move().state === 'failed'}>
+                <p class="muted small">A move that failed before the switch-over stays where it started; one that failed after it is put back there. The error above names the step and the rollback state.</p>
+              </Show>
               <ol class="move-steps">
                 <For each={STEPS}>{(step) => (
                   <li><span aria-hidden="true">{MARKS[stepStates(move())[step]]}</span><span>{STEP_LABELS[step]} <span class="muted small">({stepStates(move())[step]})</span></span></li>

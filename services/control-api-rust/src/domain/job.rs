@@ -196,6 +196,10 @@ pub enum JobKind {
     /// One validated deployment plan, executed step by step (ADR 0071, D3b):
     /// the gateway sandbox, its health, then the agent and its gateway binding.
     Deployment,
+    /// Moving a sandbox and its folders to another node (ADR 0049). The job id
+    /// is the `sandbox_moves` id, so the dock's Tasks entry and the move record
+    /// name the same operation.
+    SandboxMove,
 }
 
 impl JobKind {
@@ -226,6 +230,7 @@ impl JobKind {
             Self::NodeDrain => "node_drain",
             Self::NodeQuickDeploy => "node_quick_deploy",
             Self::Deployment => "deployment",
+            Self::SandboxMove => "sandbox_move",
         }
     }
 }
@@ -260,6 +265,7 @@ mod tests {
         assert_eq!(JobKind::NodeDrain.as_str(), "node_drain");
         assert_eq!(JobKind::NodeQuickDeploy.as_str(), "node_quick_deploy");
         assert_eq!(JobKind::Deployment.as_str(), "deployment");
+        assert_eq!(JobKind::SandboxMove.as_str(), "sandbox_move");
     }
 
     #[test]

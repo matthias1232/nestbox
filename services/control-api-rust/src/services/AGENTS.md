@@ -83,7 +83,7 @@ that push (ADR 0053).
 | `template_service.rs` | Image templates: sharing and default rules, validation, apply-to-recipe |
 | `selection.rs` | The one validation for package names, repository URLs/keys and template names |
 | `gateway_service.rs` | Registry, settings, drift, sync |
-| `job_service.rs` | Job creation and progress; `settle_interrupted` closes the Control Center jobs (bulk action, bulk model install, drain, quick deploy) a restart left `pending`/`running`, so the dock stops naming one that can never move |
+| `job_service.rs` | Job creation and progress; `settle_interrupted` closes the Control Center jobs (bulk action, bulk model install, drain, quick deploy, deployment, move) a restart left `pending`/`running`, so the dock stops naming one that can never move; `interrupted_move_message` names whether a move fell back to its source or was already on its target |
 | `catalog_sync/` | The model catalogue is rebuilt from Hugging Face, Ollama, NGC, and NIM, never over a curated row |
 | `schedule_service.rs` | Schedule evaluation and runs |
 | `metrics_service.rs` | Sample ingest, ranged query, rollup, partition maintenance, the two metrics jobs; `desktop_target` decides the desktop permission (drive needs `SandboxExec`, view only needs `SandboxRead`) and whether the stream really is view-only |
@@ -359,7 +359,7 @@ uses to find it.
 | `node_join_service.rs` | Join tokens, the join script, overlay addresses, the hub's peer list, the sync loop; `join_with_key` also stores the endpoint the hub dials |
 | `node_join/` | The three scripts (`join.sh`, `prepare.sh`, `apply.sh`) and the compose file a joined node runs (embedded with `include_str!`) |
 | `image_sync_service.rs` | Image assignments, the images x nodes matrix, the pull loop |
-| `move_service.rs` | Moving a sandbox and its folders to another node with restic snapshots; the preflight that says whether it can work, the rollback after a failed cutover, and the model warm-up on the target |
+| `move_service.rs` | Moving a sandbox and its folders to another node with restic snapshots; the preflight that says whether it can work (including a missing image and insufficient RAM on the target), the `sandbox_move` job that wraps the move, the rollback after a failed cutover, and the model warm-up on the target |
 | `provision_service.rs` | Provider accounts, renting machines, the budget, the reaper |
 
 ## Workbox control (ADR 0052-0057)

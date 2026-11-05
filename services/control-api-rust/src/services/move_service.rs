@@ -26,6 +26,10 @@
 //!
 //! Nothing stops until `preflight` has said the move can work: the same checks that start a move
 //! answer the console first, as a list of blockers rather than as the first error.
+//!
+//! Each move is also one `sandbox_move` job with the same id as its `sandbox_moves` row, so the
+//! dock's Tasks tab and the Moves page name the same operation. A restart settles both rows to
+//! `failed` and names the node the sandbox fell back to.
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -37,13 +41,14 @@ use super::sandbox_service::{self, LifecycleAction};
 use super::{require, secret_service, ServiceContext};
 use crate::config::Config;
 use crate::domain::auth::{Permission, Principal};
+use crate::domain::job::{JobKind, TargetState};
 use crate::domain::node::{Node, NodeBudget, NodeStatus};
 use crate::domain::sandbox::{Sandbox, SandboxStatus};
 use crate::domain::telemetry::LiveEvent;
 use crate::error::{ApiError, ErrorCode, StoreError};
 use crate::runtime::router::RuntimeRouter;
 use crate::store::TenantScope;
-use crate::store::postgres::{model_installs, models, nodes as node_store, sandboxes as sandbox_store};
+use crate::store::postgres::{jobs as job_store, model_installs, models, nodes as node_store, sandboxes as sandbox_store};
 
 /// The image prefix of a sandbox the builder made. A recipe image's entrypoint is generated at
 /// build time, so its container is created from the recipe, not by a pack's recreate.
@@ -102,8 +107,9 @@ pub fn movable(sharing: &[(Uuid, i64)]) -> Result<(), String> {
 /// One reason a move cannot work, in a stable code and a sentence.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct Blocker {
-    /// `same_node`, `target_unknown`, `target_offline`, `shared_root`, `wrong_state`,
-    /// `gpu_missing`, `source_unknown`, `recover_source_online` or `no_snapshot`.
+    /// `same_node`, `target_unknown`, `target_offline`, `image_missing`, `insufficient_ram`,
+    /// `shared_root`, `wrong_state`, `gpu_missing`, `source_unknown`, `recover_source_online`
+    /// or `no_snapshot`.
     pub code: String,
     /// What a person reads.
     pub message: String,
@@ -129,6 +135,12 @@ impl Blocker {
             }
             "gpu_missing" => {
                 ApiError::unprocessable(ErrorCode::NODE_INSUFFICIENT_RESOURCES, self.message.clone())
+            }
+            "insufficient_ram" => {
+                ApiError::unprocessable(ErrorCode::NODE_INSUFFICIENT_RESOURCES, self.message.clone())
+            }
+            "image_missing" => {
+                ApiError::unprocessable(ErrorCode::NODE_RUNTIME_UNAVAILABLE, self.message.clone())
             }
             _ => ApiError::conflict(ErrorCode::SANDBOX_INVALID_STATE, self.message.clone()),
         }
@@ -166,6 +178,12 @@ async fn record(ctx: &ServiceContext, trace: Trace, step: &str, detail: &str, st
         .bind(entry)
         .execute(&ctx.pool)
         .await;
+    // The task's last log line is what the dock shows; it is the same detail the move drawer keeps.
+    if let Ok(mut scope) = TenantScope::begin(&ctx.pool, trace.environment_id).await {
+        let level = if state == "failed" { "error" } else { "info" };
+        let _ = job_store::log(&mut scope, trace.move_id, level, &format!("{step}: {detail}")).await;
+        let _ = scope.commit().await;
+    }
     let mut announced = serde_json::json!({ "step": step, "state": state, "message": detail });
     merge(&mut announced, &extra);
     ctx.bus.publish(LiveEvent::SandboxControlChanged {
@@ -331,11 +349,35 @@ async fn survey(
         Some(node) => node_budget(scope, node.id).await?,
         None => None,
     };
+    // The help promises that the target must have room before anything stops. A measured target
+    // that cannot hold the sandbox's memory is a blocker, not a surprise in the restore step. An
+    // unmeasured target stays silent: a number the probe never saw would be invented.
+    if let (Some(node), Some(budget)) = (&to, &budget) {
+        let required = sandbox_memory_bytes(&sandbox);
+        if required > 0
+            && let Err(why) = budget.can_host(required, 0.0)
+        {
+            blockers.push(Blocker::new(
+                "insufficient_ram",
+                format!("Node '{}' cannot host this sandbox: {}", node.name, why.message()),
+            ));
+        }
+    }
     let plan = match (from, to.clone()) {
         (Some(from), Some(to)) if blockers.is_empty() => Some(Plan { from, to, roots, latest }),
         _ => None,
     };
     Ok(Survey { sandbox, to, budget, plan, blockers })
+}
+
+/// The memory a sandbox asks for, in bytes; zero when it names no limit.
+fn sandbox_memory_bytes(sandbox: &Sandbox) -> i64 {
+    sandbox
+        .spec
+        .get("memory_limit")
+        .and_then(|value| value.as_str())
+        .and_then(|text| crate::domain::runtime::memory_bytes(text).ok())
+        .unwrap_or(0)
 }
 
 /// The folders a move carries: their ids and host paths, and how many other sandboxes mount each.
@@ -426,6 +468,33 @@ async fn node_budget(scope: &mut TenantScope<'_>, node_id: Uuid) -> Result<Optio
     Ok(Some(builder_service::budget_from(&profile, reserved, sandboxes)))
 }
 
+/// Whether the target already holds the sandbox's image, as the preflight promises it will.
+///
+/// Only a remote target is asked: the local node has no registry to pull from and the appliance
+/// built what it runs. A runner that does not answer is not called a missing image; the offline
+/// blocker already names that case, and a guess would be worse than silence.
+async fn image_blocker(ctx: &ServiceContext, sandbox: &Sandbox, node: &Node) -> Option<Blocker> {
+    let router = ctx.router.as_ref()?;
+    if !router.is_remote(node.id) {
+        return None;
+    }
+    let adapter = router.for_node(Some(node.id));
+    let images = tokio::time::timeout(std::time::Duration::from_secs(10), adapter.images())
+        .await
+        .ok()?
+        .ok()?;
+    if images.iter().any(|image| image.image == sandbox.image) {
+        return None;
+    }
+    Some(Blocker::new(
+        "image_missing",
+        format!(
+            "Node '{}' does not hold the image {}; the move cannot start until the node can pull it.",
+            node.name, sandbox.image
+        ),
+    ))
+}
+
 async fn begin(
     ctx: &ServiceContext,
     config: &Config,
@@ -447,14 +516,29 @@ async fn begin(
         return Err(ApiError::internal("A move without a plan."));
     };
     let sandbox = survey.sandbox;
+    if let Some(blocker) = image_blocker(ctx, &sandbox, &plan.to).await {
+        return Err(blocker.as_error());
+    }
     let from_id = plan.from.id;
     let to_id = plan.to.id;
     let from_name = plan.from.name.clone();
     let to_name = plan.to.name.clone();
-    let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO sandbox_moves (environment_id, sandbox_id, sandbox_name, from_node_id, to_node_id, from_node_name, to_node_name, started_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
+    // The job and the move share one id: the dock's Tasks entry and the move record then name
+    // the same operation, and a restart can settle both rows from one lookup.
+    let payload = serde_json::json!({
+        "sandbox": sandbox.name.clone(),
+        "from": from_name.clone(),
+        "to": to_name.clone(),
+    });
+    let task = job_store::create(&mut scope, JobKind::SandboxMove, &[sandbox.id], &payload, None, Some(principal.user_id))
+        .await
+        .map_err(ApiError::from)?;
+    let id = task.id;
+    sqlx::query(
+        "INSERT INTO sandbox_moves (id, environment_id, sandbox_id, sandbox_name, from_node_id, to_node_id, from_node_name, to_node_name, started_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
+    .bind(id)
     .bind(scope.environment_id())
     .bind(sandbox.id)
     .bind(&sandbox.name)
@@ -463,7 +547,7 @@ async fn begin(
     .bind(&from_name)
     .bind(&to_name)
     .bind(principal.user_id)
-    .fetch_one(scope.connection())
+    .execute(scope.connection())
     .await
     .map_err(|e| match crate::store::map_sqlx_error(e) {
         crate::error::StoreError::UniqueViolation(_) => ApiError::conflict(ErrorCode::SANDBOX_INVALID_STATE, "This sandbox is already being moved."),
@@ -510,9 +594,77 @@ struct Job {
     repo: String,
 }
 
+/// Move the task that wraps this move from `pending` to `running`.
+///
+/// The task is created with the move in one transaction, so a move that is listed always has a
+/// task. A drawer that opened between the commit and the spawn would otherwise show a task that
+/// never starts.
+async fn job_started(ctx: &ServiceContext, principal: &Principal, job: &Job) {
+    let Ok(mut scope) = TenantScope::begin_for(&ctx.pool, principal).await else {
+        tracing::warn!(move_id = %job.id, "the move task could not be marked running");
+        return;
+    };
+    if let Err(error) = job_store::start(&mut scope, job.id).await {
+        tracing::warn!(move_id = %job.id, error = %error, "the move task could not be marked running");
+    }
+    if let Err(error) = scope.commit().await {
+        tracing::warn!(move_id = %job.id, error = %error, "the move task could not be marked running");
+    }
+}
+
+/// Finish the task that wraps this move, with the outcome the move row got.
+///
+/// `error` is the same sentence the move row stores, so the dock, the Tasks list and the move
+/// drawer cannot tell three different stories about one failure. A failed move names the step
+/// and, when it rolled back, the node it fell back to.
+async fn job_finished(
+    ctx: &ServiceContext,
+    principal: &Principal,
+    job: &Job,
+    succeeded: bool,
+    error: Option<&str>,
+    result: serde_json::Value,
+) {
+    let Ok(mut scope) = TenantScope::begin_for(&ctx.pool, principal).await else {
+        tracing::warn!(move_id = %job.id, "the move task could not be finished");
+        return;
+    };
+    let state = if succeeded { "succeeded" } else { "failed" };
+    let _ = job_store::record_target(
+        &mut scope,
+        job.id,
+        job.sandbox_id,
+        if succeeded { TargetState::Succeeded } else { TargetState::Failed },
+        error,
+    )
+    .await;
+    if let Err(failure) = sqlx::query(
+        "UPDATE jobs
+            SET status = $3, completed = $4, failed = $5, error = $6, result = $7,
+                finished_at = now(), updated_at = now()
+          WHERE environment_id = $1 AND id = $2",
+    )
+    .bind(job.environment_id)
+    .bind(job.id)
+    .bind(state)
+    .bind(if succeeded { 1 } else { 0 })
+    .bind(if succeeded { 0 } else { 1 })
+    .bind(error)
+    .bind(&result)
+    .execute(scope.connection())
+    .await
+    {
+        tracing::warn!(move_id = %job.id, error = %failure, "the move task could not be finished");
+    }
+    if let Err(failure) = scope.commit().await {
+        tracing::warn!(move_id = %job.id, error = %failure, "the move task could not be finished");
+    }
+}
+
 /// Run the steps in order; any error stops the move, records where, and undoes what can be undone.
 async fn run(ctx: &ServiceContext, router: &RuntimeRouter, principal: &Principal, job: Job) {
     let trace = Trace { move_id: job.id, environment_id: job.environment_id, sandbox_id: job.sandbox_id };
+    job_started(ctx, principal, &job).await;
     let source = router.for_node(Some(job.from));
     let target = router.for_node(Some(job.to));
     let mut cut_over = false;
@@ -616,6 +768,15 @@ async fn run(ctx: &ServiceContext, router: &RuntimeRouter, principal: &Principal
                 .execute(&ctx.pool)
                 .await;
             record(ctx, trace, "done", "the source keeps its files as a cold copy", "done", serde_json::Value::Null).await;
+            job_finished(
+                ctx,
+                principal,
+                &job,
+                true,
+                None,
+                serde_json::json!({ "move": "done", "sandbox": job.name, "node": job.to }),
+            )
+            .await;
         }
         Err((step, error)) => {
             tracing::warn!(move_id = %job.id, step = %step, code = error.code.0, "a sandbox move failed");
@@ -632,6 +793,16 @@ async fn run(ctx: &ServiceContext, router: &RuntimeRouter, principal: &Principal
                 false
             };
             fail(ctx, trace, &step, &error, rolled_back).await;
+            let message = format!("{step}: {}", error.message);
+            job_finished(
+                ctx,
+                principal,
+                &job,
+                false,
+                Some(&message),
+                serde_json::json!({ "move": "failed", "step": step, "rolled_back": rolled_back }),
+            )
+            .await;
         }
     }
 }
@@ -787,18 +958,76 @@ async fn list_where(ctx: &ServiceContext, principal: &Principal, only: Option<Uu
         .collect())
 }
 
-/// A move that was running when the process died will never finish: say so. The sandbox is where
-/// the last completed step left it, which the log shows.
+/// A move that was running when the process died will never finish: say so.
+///
+/// The sandbox is where the last completed step left it. The row and its task are settled
+/// together, and the message names the state the move fell back to, because "check where the
+/// sandbox is" is exactly the question an operator should not have to answer by hand.
 pub async fn settle_interrupted(ctx: &ServiceContext) -> Result<u64, ApiError> {
-    let done = sqlx::query(
-        "UPDATE sandbox_moves SET state = 'failed', finished_at = now(),
-                error = 'The control plane restarted while this move ran. Check where the sandbox is and move it again.'
+    let rows: Vec<(Uuid, Uuid, Uuid, String, String, String)> = sqlx::query_as(
+        "SELECT id, environment_id, sandbox_id, sandbox_name, from_node_name, to_node_name
+           FROM sandbox_moves
           WHERE state = 'running'",
     )
-    .execute(&ctx.pool)
+    .fetch_all(&ctx.pool)
     .await
     .map_err(db)?;
-    Ok(done.rows_affected())
+    let mut settled = 0;
+    for (move_id, environment_id, sandbox_id, sandbox_name, from_name, to_name) in rows {
+        // The sandbox row is tenant data, so it is read in the scope of its own environment; the
+        // move table itself carries no RLS because a move is already keyed by one environment.
+        let mut scope = TenantScope::begin(&ctx.pool, environment_id).await.map_err(ApiError::from)?;
+        let node_id: Option<Uuid> = sqlx::query_scalar(
+            "SELECT node_id FROM sandboxes WHERE environment_id = $1 AND id = $2",
+        )
+        .bind(environment_id)
+        .bind(sandbox_id)
+        .fetch_optional(scope.connection())
+        .await
+        .map_err(db)?;
+        let node_name: Option<String> = match node_id {
+            Some(id) => sqlx::query_scalar("SELECT name FROM nodes WHERE id = $1")
+                .bind(id)
+                .fetch_optional(scope.connection())
+                .await
+                .map_err(db)?,
+            None => None,
+        };
+        let message = crate::services::job_service::interrupted_move_message(
+            &sandbox_name,
+            &from_name,
+            &to_name,
+            node_name.as_deref(),
+        );
+        let done = sqlx::query(
+            "UPDATE sandbox_moves
+                SET state = 'failed', finished_at = now(), error = $3
+              WHERE environment_id = $2 AND id = $1 AND state = 'running'",
+        )
+        .bind(move_id)
+        .bind(environment_id)
+        .bind(&message)
+        .execute(scope.connection())
+        .await
+        .map_err(db)?;
+        sqlx::query(
+            "UPDATE jobs
+                SET status = 'failed', completed = 0, failed = 1, error = $3,
+                    result = $4, finished_at = now(), updated_at = now()
+              WHERE environment_id = $2 AND id = $1 AND kind = 'sandbox_move'
+                AND status IN ('pending', 'running')",
+        )
+        .bind(move_id)
+        .bind(environment_id)
+        .bind(&message)
+        .bind(serde_json::json!({ "move": "failed", "rolled_back": node_name.as_deref() == Some(from_name.as_str()) }))
+        .execute(scope.connection())
+        .await
+        .map_err(db)?;
+        scope.commit().await.map_err(ApiError::from)?;
+        settled += done.rows_affected();
+    }
+    Ok(settled)
 }
 
 #[cfg(test)]
@@ -859,8 +1088,13 @@ pub async fn preflight(
 ) -> Result<serde_json::Value, ApiError> {
     require(principal, Permission::SandboxRead)?;
     let mut scope = TenantScope::begin_for(&ctx.pool, principal).await.map_err(ApiError::from)?;
-    let survey = survey(&mut scope, sandbox_id, target, false).await?;
+    let mut survey = survey(&mut scope, sandbox_id, target, false).await?;
     scope.commit().await.map_err(ApiError::from)?;
+    if let Some(node) = &survey.to
+        && let Some(blocker) = image_blocker(ctx, &survey.sandbox, node).await
+    {
+        survey.blockers.push(blocker);
+    }
 
     let mut warnings: Vec<&str> = Vec::new();
     if survey.sandbox.status == SandboxStatus::Running {
