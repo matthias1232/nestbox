@@ -225,7 +225,9 @@ impl SandboxName {
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         {
-            return Err("sandbox name may contain only lowercase letters, digits and hyphens".into());
+            return Err(
+                "sandbox name may contain only lowercase letters, digits and hyphens".into(),
+            );
         }
         Ok(Self(trimmed.to_string()))
     }
@@ -284,8 +286,14 @@ mod tests {
 
     #[test]
     fn a_stored_image_is_updated_only_when_the_recipe_moved() {
-        assert!(image_update_available("nestbox-recipe/dev:old", Some("nestbox-recipe/dev:new")));
-        assert!(!image_update_available("nestbox-recipe/dev:new", Some("nestbox-recipe/dev:new")));
+        assert!(image_update_available(
+            "nestbox-recipe/dev:old",
+            Some("nestbox-recipe/dev:new")
+        ));
+        assert!(!image_update_available(
+            "nestbox-recipe/dev:new",
+            Some("nestbox-recipe/dev:new")
+        ));
         assert!(!image_update_available("ubuntu:24.04", None));
     }
 

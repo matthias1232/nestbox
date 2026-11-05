@@ -117,8 +117,7 @@ pub async fn list(
     // the data.
     let text_sorted = matches!(
         params.sort,
-        crate::domain::pagination::SortField::Name
-            | crate::domain::pagination::SortField::Status
+        crate::domain::pagination::SortField::Name | crate::domain::pagination::SortField::Status
     );
 
     // The two branches have the same parameter count and the same positions;
@@ -216,7 +215,9 @@ pub async fn list(
 }
 
 /// Status and pack counts for the filter sidebar, in one round trip each.
-async fn facets(scope: &mut TenantScope<'_>) -> Result<crate::domain::pagination::Facets, StoreError> {
+async fn facets(
+    scope: &mut TenantScope<'_>,
+) -> Result<crate::domain::pagination::Facets, StoreError> {
     use crate::domain::pagination::Facets;
     let mut facets = Facets::default();
     let environment_id = scope.environment_id();
@@ -249,10 +250,7 @@ async fn facets(scope: &mut TenantScope<'_>) -> Result<crate::domain::pagination
 }
 
 /// Read one sandbox, including its desired-state document.
-pub async fn get(
-    scope: &mut TenantScope<'_>,
-    id: Uuid,
-) -> Result<Sandbox, StoreError> {
+pub async fn get(scope: &mut TenantScope<'_>, id: Uuid) -> Result<Sandbox, StoreError> {
     let sql = format!(
         "SELECT {SANDBOX_COLUMNS}
            FROM sandboxes s
@@ -464,10 +462,7 @@ pub async fn set_parent(
 }
 
 /// How many sandboxes point at this one.
-pub async fn member_count(
-    scope: &mut TenantScope<'_>,
-    id: Uuid,
-) -> Result<i64, StoreError> {
+pub async fn member_count(scope: &mut TenantScope<'_>, id: Uuid) -> Result<i64, StoreError> {
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sandboxes WHERE environment_id = $1 AND parent_id = $2",
     )
@@ -536,14 +531,12 @@ pub async fn update_status(
 
 /// Delete a sandbox.
 pub async fn delete(scope: &mut TenantScope<'_>, id: Uuid) -> Result<(), StoreError> {
-    let affected = sqlx::query(
-        "DELETE FROM sandboxes WHERE environment_id = $1 AND id = $2",
-    )
-    .bind(scope.environment_id())
-    .bind(id)
-    .execute(scope.connection())
-    .await?
-    .rows_affected();
+    let affected = sqlx::query("DELETE FROM sandboxes WHERE environment_id = $1 AND id = $2")
+        .bind(scope.environment_id())
+        .bind(id)
+        .execute(scope.connection())
+        .await?
+        .rows_affected();
 
     if affected == 0 {
         Err(StoreError::NotFound)
@@ -647,10 +640,12 @@ pub async fn pack_role(
     scope: &mut TenantScope<'_>,
     pack_key: &str,
 ) -> Result<Option<String>, StoreError> {
-    Ok(sqlx::query_scalar("SELECT role FROM agent_packs WHERE key = $1")
-        .bind(pack_key)
-        .fetch_optional(scope.connection())
-        .await?)
+    Ok(
+        sqlx::query_scalar("SELECT role FROM agent_packs WHERE key = $1")
+            .bind(pack_key)
+            .fetch_optional(scope.connection())
+            .await?,
+    )
 }
 
 /// The sandboxes on a node that could lead a stack: an agent-role pack, not

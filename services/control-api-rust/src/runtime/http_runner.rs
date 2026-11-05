@@ -9,16 +9,16 @@ use reqwest::StatusCode;
 use serde::Deserialize;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
-use chrono::{DateTime, Utc};
 use crate::domain::metrics::{InventoryProbe, ProcessTable};
 use crate::domain::pack_access::ForwardState;
 use crate::domain::runtime::{
-    BuildRequest, BuildResult, CatalogueAnswer, CatalogueRequest, ComponentLimits,
-    ComponentState, ExecResult, ForwardRequest, HardwareReport, ImageVerification, ModelDownload,
+    BuildRequest, BuildResult, CatalogueAnswer, CatalogueRequest, ComponentLimits, ComponentState,
+    ExecResult, ForwardRequest, HardwareReport, ImageVerification, ModelDownload,
     ModelDownloadResult, ModelServe, ModelServeResult, NetworkInterface, RuntimeFacts,
     RuntimeResources, SandboxSpec, SshCredential, VerificationAnswer,
 };
 use crate::runtime::{BoxTerminal, RunnerTerminal, RuntimeAdapter, RuntimeError};
+use chrono::{DateTime, Utc};
 
 /// Antwort des Runners für eine Sandbox.
 #[derive(Debug, Deserialize)]
@@ -159,7 +159,8 @@ impl HttpRunner {
         path: &str,
         body: Option<&serde_json::Value>,
     ) -> Result<T, RuntimeError> {
-        self.send_with_timeout(method, path, body, CLIENT_TIMEOUT).await
+        self.send_with_timeout(method, path, body, CLIENT_TIMEOUT)
+            .await
     }
 
     /// The same call with its own bound instead of the client-wide one.
@@ -400,9 +401,21 @@ impl RuntimeAdapter for HttpRunner {
         .await
     }
 
-    async fn process_action(&self, name: &str, pid: i64, action: &str, nice: Option<i8>) -> Result<(), RuntimeError> {
+    async fn process_action(
+        &self,
+        name: &str,
+        pid: i64,
+        action: &str,
+        nice: Option<i8>,
+    ) -> Result<(), RuntimeError> {
         let payload = serde_json::json!({"action": action, "nice": nice});
-        let _: serde_json::Value = self.send(reqwest::Method::POST, &format!("/v1/sandboxes/{name}/processes/{pid}/action"), Some(&payload)).await?;
+        let _: serde_json::Value = self
+            .send(
+                reqwest::Method::POST,
+                &format!("/v1/sandboxes/{name}/processes/{pid}/action"),
+                Some(&payload),
+            )
+            .await?;
         Ok(())
     }
 
@@ -458,10 +471,7 @@ impl RuntimeAdapter for HttpRunner {
         Ok(response.logs)
     }
 
-    async fn model_metrics(
-        &self,
-        model_key: &str,
-    ) -> Result<serde_json::Value, RuntimeError> {
+    async fn model_metrics(&self, model_key: &str) -> Result<serde_json::Value, RuntimeError> {
         self.send::<serde_json::Value>(
             reqwest::Method::GET,
             &format!("/v1/models/{model_key}/metrics"),
@@ -539,7 +549,11 @@ impl RuntimeAdapter for HttpRunner {
             "credentials": credentials,
         });
         let answer: Answer = self
-            .send(reqwest::Method::PUT, &format!("/v1/sandboxes/{name}/forwards"), Some(&payload))
+            .send(
+                reqwest::Method::PUT,
+                &format!("/v1/sandboxes/{name}/forwards"),
+                Some(&payload),
+            )
             .await?;
         Ok(answer.forwards)
     }
@@ -551,14 +565,22 @@ impl RuntimeAdapter for HttpRunner {
             forwards: Vec<ForwardState>,
         }
         let answer: Answer = self
-            .send(reqwest::Method::GET, &format!("/v1/sandboxes/{name}/forwards"), None)
+            .send(
+                reqwest::Method::GET,
+                &format!("/v1/sandboxes/{name}/forwards"),
+                None,
+            )
             .await?;
         Ok(answer.forwards)
     }
 
     async fn clear_forwards(&self, name: &str) -> Result<(), RuntimeError> {
         let _: serde_json::Value = self
-            .send(reqwest::Method::DELETE, &format!("/v1/sandboxes/{name}/forwards"), None)
+            .send(
+                reqwest::Method::DELETE,
+                &format!("/v1/sandboxes/{name}/forwards"),
+                None,
+            )
             .await?;
         Ok(())
     }
@@ -584,19 +606,29 @@ impl RuntimeAdapter for HttpRunner {
             "pids_limit": pids_limit,
         });
         let _: serde_json::Value = self
-            .send(reqwest::Method::PATCH, &format!("/v1/sandboxes/{name}/resources"), Some(&payload))
+            .send(
+                reqwest::Method::PATCH,
+                &format!("/v1/sandboxes/{name}/resources"),
+                Some(&payload),
+            )
             .await?;
         Ok(())
     }
 
-    async fn backup_create(&self, root_path: &str, backup_id: &str) -> Result<(i64, String), RuntimeError> {
+    async fn backup_create(
+        &self,
+        root_path: &str,
+        backup_id: &str,
+    ) -> Result<(i64, String), RuntimeError> {
         #[derive(Deserialize)]
         struct Answer {
             bytes: i64,
             sha256: String,
         }
         let payload = serde_json::json!({ "root_path": root_path, "backup_id": backup_id });
-        let answer: Answer = self.send(reqwest::Method::POST, "/v1/backups", Some(&payload)).await?;
+        let answer: Answer = self
+            .send(reqwest::Method::POST, "/v1/backups", Some(&payload))
+            .await?;
         Ok((answer.bytes, answer.sha256))
     }
 
@@ -607,29 +639,51 @@ impl RuntimeAdapter for HttpRunner {
         sha256: &str,
         replace: bool,
     ) -> Result<serde_json::Value, RuntimeError> {
-        let payload = serde_json::json!({ "root_path": root_path, "sha256": sha256, "replace": replace });
-        self.send(reqwest::Method::POST, &format!("/v1/backups/{backup_id}/restore"), Some(&payload)).await
+        let payload =
+            serde_json::json!({ "root_path": root_path, "sha256": sha256, "replace": replace });
+        self.send(
+            reqwest::Method::POST,
+            &format!("/v1/backups/{backup_id}/restore"),
+            Some(&payload),
+        )
+        .await
     }
 
     async fn backup_delete(&self, backup_id: &str) -> Result<(), RuntimeError> {
         let _: serde_json::Value = self
-            .send(reqwest::Method::DELETE, &format!("/v1/backups/{backup_id}"), None)
+            .send(
+                reqwest::Method::DELETE,
+                &format!("/v1/backups/{backup_id}"),
+                None,
+            )
             .await?;
         Ok(())
     }
 
     async fn openshell_view(&self, name: &str) -> Result<serde_json::Value, RuntimeError> {
-        self.send(reqwest::Method::GET, &format!("/v1/sandboxes/{name}/openshell"), None).await
+        self.send(
+            reqwest::Method::GET,
+            &format!("/v1/sandboxes/{name}/openshell"),
+            None,
+        )
+        .await
     }
 
-    async fn openshell_events(&self, since_seconds: u32) -> Result<Vec<serde_json::Value>, RuntimeError> {
+    async fn openshell_events(
+        &self,
+        since_seconds: u32,
+    ) -> Result<Vec<serde_json::Value>, RuntimeError> {
         #[derive(Deserialize)]
         struct Answer {
             #[serde(default)]
             events: Vec<serde_json::Value>,
         }
         let answer: Answer = self
-            .send(reqwest::Method::GET, &format!("/v1/openshell/events?since={since_seconds}"), None)
+            .send(
+                reqwest::Method::GET,
+                &format!("/v1/openshell/events?since={since_seconds}"),
+                None,
+            )
             .await?;
         Ok(answer.events)
     }
@@ -641,7 +695,11 @@ impl RuntimeAdapter for HttpRunner {
     ) -> Result<(), RuntimeError> {
         let payload = serde_json::json!({ "document": document });
         let _: serde_json::Value = self
-            .send(reqwest::Method::PUT, &format!("/v1/sandboxes/{name}/openshell-policy"), Some(&payload))
+            .send(
+                reqwest::Method::PUT,
+                &format!("/v1/sandboxes/{name}/openshell-policy"),
+                Some(&payload),
+            )
             .await?;
         Ok(())
     }
@@ -652,7 +710,9 @@ impl RuntimeAdapter for HttpRunner {
             #[serde(default)]
             components: Vec<ComponentState>,
         }
-        let answer: Answer = self.send(reqwest::Method::GET, "/v1/system/components", None).await?;
+        let answer: Answer = self
+            .send(reqwest::Method::GET, "/v1/system/components", None)
+            .await?;
         Ok(answer.components)
     }
 
@@ -710,8 +770,10 @@ impl RuntimeAdapter for HttpRunner {
         path: &str,
         tags: &[String],
     ) -> Result<crate::domain::runtime::SnapshotFact, RuntimeError> {
-        let body = serde_json::json!({ "repo": repo, "password": password, "path": path, "tags": tags });
-        self.send(reqwest::Method::POST, "/v1/snapshots/backup", Some(&body)).await
+        let body =
+            serde_json::json!({ "repo": repo, "password": password, "path": path, "tags": tags });
+        self.send(reqwest::Method::POST, "/v1/snapshots/backup", Some(&body))
+            .await
     }
 
     async fn snapshot_restore(
@@ -725,12 +787,20 @@ impl RuntimeAdapter for HttpRunner {
         let body = serde_json::json!({
             "repo": repo, "password": password, "snapshot": snapshot, "source_path": source_path, "path": path
         });
-        self.send(reqwest::Method::POST, "/v1/snapshots/restore", Some(&body)).await
+        self.send(reqwest::Method::POST, "/v1/snapshots/restore", Some(&body))
+            .await
     }
 
-    async fn prune_snapshots(&self, name: &str, password: &str, keep_last: i32, keep_daily: i32) -> Result<serde_json::Value, RuntimeError> {
+    async fn prune_snapshots(
+        &self,
+        name: &str,
+        password: &str,
+        keep_last: i32,
+        keep_daily: i32,
+    ) -> Result<serde_json::Value, RuntimeError> {
         let body = serde_json::json!({ "name": name, "password": password, "keep_last": keep_last, "keep_daily": keep_daily });
-        self.send(reqwest::Method::POST, "/v1/snapshots/prune", Some(&body)).await
+        self.send(reqwest::Method::POST, "/v1/snapshots/prune", Some(&body))
+            .await
     }
 
     async fn images(&self) -> Result<Vec<crate::domain::runtime::NodeImageFact>, RuntimeError> {
@@ -742,12 +812,20 @@ impl RuntimeAdapter for HttpRunner {
         Ok(listing.items)
     }
 
-    async fn pull_image(&self, image: &str) -> Result<crate::domain::runtime::NodeImageFact, RuntimeError> {
+    async fn pull_image(
+        &self,
+        image: &str,
+    ) -> Result<crate::domain::runtime::NodeImageFact, RuntimeError> {
         let body = serde_json::json!({ "image": image });
-        self.send(reqwest::Method::POST, "/v1/images/pull", Some(&body)).await
+        self.send(reqwest::Method::POST, "/v1/images/pull", Some(&body))
+            .await
     }
 
-    async fn open_vnc(&self, name: &str, view_only: bool) -> Result<super::VncStream, RuntimeError> {
+    async fn open_vnc(
+        &self,
+        name: &str,
+        view_only: bool,
+    ) -> Result<super::VncStream, RuntimeError> {
         // The runner drops keyboard, pointer and clipboard messages when asked
         // for a view-only stream, so the bound is enforced server side.
         let suffix = if view_only { "?view=1" } else { "" };
@@ -775,21 +853,37 @@ impl RuntimeAdapter for HttpRunner {
         .await
         .map_err(|_| RuntimeError::Unavailable("the runner did not answer the upgrade".into()))?
         .map_err(|error| match error {
-            tokio_tungstenite::tungstenite::Error::Http(response) => match response.status().as_u16() {
-                404 => RuntimeError::NotFound(name.to_string()),
-                401 | 403 => RuntimeError::Rejected("the runner refused the node token".to_string()),
-                status => RuntimeError::Rejected(format!("the runner refused the desktop ({status})")),
-            },
+            tokio_tungstenite::tungstenite::Error::Http(response) => {
+                match response.status().as_u16() {
+                    404 => RuntimeError::NotFound(name.to_string()),
+                    401 | 403 => {
+                        RuntimeError::Rejected("the runner refused the node token".to_string())
+                    }
+                    status => {
+                        RuntimeError::Rejected(format!("the runner refused the desktop ({status})"))
+                    }
+                }
+            }
             other => RuntimeError::Unavailable(other.to_string()),
         })?;
         Ok(upgrade.0)
     }
 
     async fn terminal_sessions(&self, name: &str) -> Result<serde_json::Value, RuntimeError> {
-        self.send(reqwest::Method::GET, &format!("/v1/sandboxes/{name}/terminal/sessions"), None).await
+        self.send(
+            reqwest::Method::GET,
+            &format!("/v1/sandboxes/{name}/terminal/sessions"),
+            None,
+        )
+        .await
     }
 
-    async fn open_terminal(&self, name: &str, tab_id: &str, who: &str) -> Result<BoxTerminal, RuntimeError> {
+    async fn open_terminal(
+        &self,
+        name: &str,
+        tab_id: &str,
+        who: &str,
+    ) -> Result<BoxTerminal, RuntimeError> {
         // `tab_id` is validated to ASCII alphanumerics, `_`, and `-` before it
         // reaches the runtime, so it is already safe as this path's query value.
         // `who` is a label; it is percent-encoded so a name with a space or an
@@ -797,11 +891,17 @@ impl RuntimeAdapter for HttpRunner {
         let who_encoded: String = who
             .bytes()
             .map(|byte| match byte {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (byte as char).to_string(),
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                    (byte as char).to_string()
+                }
                 other => format!("%{other:02X}"),
             })
             .collect();
-        let url = format!("{}/v1/sandboxes/{}/terminal?tab={tab_id}&who={who_encoded}", self.ws_base_url(), name);
+        let url = format!(
+            "{}/v1/sandboxes/{}/terminal?tab={tab_id}&who={who_encoded}",
+            self.ws_base_url(),
+            name
+        );
         let mut request = url
             .as_str()
             .into_client_request()

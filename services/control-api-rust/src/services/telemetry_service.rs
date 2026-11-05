@@ -12,17 +12,17 @@ use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::{require, ServiceContext};
+use super::{ServiceContext, require};
 use crate::domain::auth::{Permission, Principal};
-use crate::domain::egress::{channel_of, ChannelFacts, TrafficChannel};
-use crate::domain::mcp::{parse_mcp_frame, McpFrame};
+use crate::domain::egress::{ChannelFacts, TrafficChannel, channel_of};
+use crate::domain::mcp::{McpFrame, parse_mcp_frame};
 use crate::domain::telemetry::{
     Decision, Direction, DnsEvent, EventKind, LiveEvent, NetworkEvent, TelemetryEvent,
 };
 use crate::error::{ApiError, ErrorCode};
+use crate::store::TenantScope;
 use crate::store::postgres::telemetry as store;
 use crate::store::postgres::traffic_bodies;
-use crate::store::TenantScope;
 
 /// How many events one batch may carry.
 ///
@@ -350,8 +350,10 @@ pub async fn ingest_batch(
                 let masked = match item.sandbox_id {
                     None => texts.iter().map(|_| WITHHELD_BODY.to_string()).collect(),
                     Some(sandbox_id) => {
-                        let items: Vec<(Uuid, String)> =
-                            texts.iter().map(|text| (sandbox_id, text.clone())).collect();
+                        let items: Vec<(Uuid, String)> = texts
+                            .iter()
+                            .map(|text| (sandbox_id, text.clone()))
+                            .collect();
                         crate::services::privacy_service::scrub_batch(
                             ctx,
                             batch.environment_id,
@@ -365,9 +367,18 @@ pub async fn ingest_batch(
                     }
                 };
                 let mut masked = masked.into_iter();
-                let request = body.request.as_ref().map(|_| masked.next().unwrap_or_default());
-                let response = body.response.as_ref().map(|_| masked.next().unwrap_or_default());
-                scrubbed.push(Some((request.unwrap_or_default(), response.unwrap_or_default())));
+                let request = body
+                    .request
+                    .as_ref()
+                    .map(|_| masked.next().unwrap_or_default());
+                let response = body
+                    .response
+                    .as_ref()
+                    .map(|_| masked.next().unwrap_or_default());
+                scrubbed.push(Some((
+                    request.unwrap_or_default(),
+                    response.unwrap_or_default(),
+                )));
             }
         }
     }
@@ -482,7 +493,9 @@ pub async fn ingest_batch(
     // refused batch (the proxy would retry it and the traffic is already in).
     for (entry, item) in batch.traffic.iter().zip(prepared.iter()) {
         if let Some(call) = observed_call(entry, item.id, batch.environment_id) {
-            if let Err(error) = crate::services::accounting_service::record_observed(ctx, call).await {
+            if let Err(error) =
+                crate::services::accounting_service::record_observed(ctx, call).await
+            {
                 tracing::warn!(code = error.code.0, "could not record observed model usage");
             }
         }
@@ -563,10 +576,7 @@ async fn authenticate_node(
 ///
 /// The check runs in one tenant scope for all ids, so a batch with a thousand
 /// entries is still one query. A batch that fails it writes nothing.
-async fn ensure_known_sandboxes(
-    ctx: &ServiceContext,
-    batch: &ProxyBatch,
-) -> Result<(), ApiError> {
+async fn ensure_known_sandboxes(ctx: &ServiceContext, batch: &ProxyBatch) -> Result<(), ApiError> {
     let mut declared: Vec<Uuid> = batch
         .traffic
         .iter()
@@ -742,12 +752,17 @@ fn prepare_traffic(
     let frame = request
         .as_ref()
         .and_then(|body| parse_mcp_frame(body.text.as_bytes()));
-    let labelled_mcp = entry.mcp_method.is_some()
-        || entry.mcp_tool.is_some()
-        || entry.mcp_session_id.is_some();
+    let labelled_mcp =
+        entry.mcp_method.is_some() || entry.mcp_tool.is_some() || entry.mcp_session_id.is_some();
     let is_mcp = frame.is_some() || labelled_mcp;
 
-    let id = event_id(environment_id, entry.sandbox_id, entry.request_id.as_deref(), entry.ts, now);
+    let id = event_id(
+        environment_id,
+        entry.sandbox_id,
+        entry.request_id.as_deref(),
+        entry.ts,
+        now,
+    );
     let ts = entry.ts.unwrap_or(now);
     let decision = parse_decision(entry.decision.as_deref());
 
@@ -924,7 +939,13 @@ fn prepare_dns(
     }
     let hostname = hostname.to_string();
     let ts = entry.ts.unwrap_or(now);
-    let id = event_id(environment_id, entry.sandbox_id, entry.request_id.as_deref(), entry.ts, now);
+    let id = event_id(
+        environment_id,
+        entry.sandbox_id,
+        entry.request_id.as_deref(),
+        entry.ts,
+        now,
+    );
     let decision = parse_decision(entry.decision.as_deref());
 
     let event = DnsEvent {
@@ -947,10 +968,18 @@ fn prepare_dns(
     let live = TelemetryEvent::Dns(event);
     let mut detail = serde_json::to_value(&live).unwrap_or(serde_json::Value::Null);
     if let serde_json::Value::Object(map) = &mut detail {
-        if let Some(qtype) = entry.qtype.as_deref().filter(|value| !value.trim().is_empty()) {
+        if let Some(qtype) = entry
+            .qtype
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+        {
             map.insert("qtype".into(), serde_json::json!(qtype));
         }
-        if let Some(answer) = entry.answer.as_deref().filter(|value| !value.trim().is_empty()) {
+        if let Some(answer) = entry
+            .answer
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+        {
             map.insert("answer".into(), serde_json::json!(answer));
         }
         if let Some(ttl) = entry.ttl {
@@ -1173,12 +1202,11 @@ fn decode_body(raw: Option<&str>) -> Result<Option<DecodedBody>, ApiError> {
     }
 
     let engine = base64::engine::general_purpose::STANDARD;
-    let decoded = engine.decode(raw).or_else(|_| {
-        base64::engine::general_purpose::STANDARD_NO_PAD.decode(raw)
-    });
-    let decoded = decoded.map_err(|_| {
-        ApiError::validation("A body in the batch is not valid base64.")
-    })?;
+    let decoded = engine
+        .decode(raw)
+        .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(raw));
+    let decoded =
+        decoded.map_err(|_| ApiError::validation("A body in the batch is not valid base64."))?;
 
     let bytes = decoded.len();
     let truncated = bytes > traffic_bodies::MAX_BODY_BYTES;
@@ -1231,7 +1259,9 @@ pub async fn facets(
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
         .await
         .map_err(ApiError::from)?;
-    let facets = store::facets(&mut scope, since).await.map_err(ApiError::from)?;
+    let facets = store::facets(&mut scope, since)
+        .await
+        .map_err(ApiError::from)?;
     scope.commit().await.map_err(ApiError::from)?;
     Ok(facets)
 }
@@ -1446,13 +1476,15 @@ mod tests {
     fn a_refusal_kept_through_a_mute_does_not_claim_a_body() {
         let mut entry = traffic_entry();
         entry.decision = Some("deny".into());
-        entry.request_body =
-            Some(base64::engine::general_purpose::STANDARD.encode(b"secret"));
+        entry.request_body = Some(base64::engine::general_purpose::STANDARD.encode(b"secret"));
         let refused = prepare_traffic(&entry, Uuid::nil(), Utc::now()).expect("built");
         assert_eq!(refused.detail["has_body"], true);
         assert_eq!(without_bodies(&refused.detail)["has_body"], false);
         // The destination and the rule stay: that is what makes it answerable.
-        assert_eq!(without_bodies(&refused.detail)["destination"], "mcp.example.com");
+        assert_eq!(
+            without_bodies(&refused.detail)["destination"],
+            "mcp.example.com"
+        );
         assert_eq!(without_bodies(&refused.detail)["decision"], "deny");
     }
 
@@ -1533,10 +1565,8 @@ mod tests {
         let request = br#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"/etc/hostname"}}}"#;
         let response = br#"{"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":"host"}],"isError":false}}"#;
         let mut entry = traffic_entry();
-        entry.request_body =
-            Some(base64::engine::general_purpose::STANDARD.encode(request));
-        entry.response_body =
-            Some(base64::engine::general_purpose::STANDARD.encode(response));
+        entry.request_body = Some(base64::engine::general_purpose::STANDARD.encode(request));
+        entry.response_body = Some(base64::engine::general_purpose::STANDARD.encode(response));
 
         let prepared = prepare_traffic(&entry, Uuid::nil(), Utc::now()).expect("built");
         let call = prepared.call.expect("an mcp call");
@@ -1561,10 +1591,8 @@ mod tests {
         // alone would call this a success.
         let response = br#"{"jsonrpc":"2.0","id":7,"result":{"content":[],"isError":true}}"#;
         let mut entry = traffic_entry();
-        entry.request_body =
-            Some(base64::engine::general_purpose::STANDARD.encode(request));
-        entry.response_body =
-            Some(base64::engine::general_purpose::STANDARD.encode(response));
+        entry.request_body = Some(base64::engine::general_purpose::STANDARD.encode(request));
+        entry.response_body = Some(base64::engine::general_purpose::STANDARD.encode(response));
 
         let prepared = prepare_traffic(&entry, Uuid::nil(), Utc::now()).expect("built");
         let call = prepared.call.expect("an mcp call");
@@ -1626,8 +1654,7 @@ mod tests {
     fn a_plain_json_post_is_not_an_mcp_call() {
         let mut entry = traffic_entry();
         entry.request_body = Some(
-            base64::engine::general_purpose::STANDARD
-                .encode(br#"{"model":"x","messages":[]}"#),
+            base64::engine::general_purpose::STANDARD.encode(br#"{"model":"x","messages":[]}"#),
         );
         let prepared = prepare_traffic(&entry, Uuid::nil(), Utc::now()).expect("built");
         assert!(prepared.call.is_none());
@@ -1689,26 +1716,43 @@ pub async fn pull_openshell_events(ctx: &ServiceContext) -> Result<u64, ApiError
             .await
             .map_err(|error| ApiError::from(crate::error::StoreError::Database(error)))?;
         scope.commit().await.map_err(ApiError::from)?;
-        let ids: std::collections::HashMap<String, Uuid> = rows.into_iter().map(|(id, name)| (name, id)).collect();
+        let ids: std::collections::HashMap<String, Uuid> =
+            rows.into_iter().map(|(id, name)| (name, id)).collect();
 
         let now = Utc::now();
         let mut prepared = Vec::new();
         for event in &raw {
-            let Some(sandbox_id) = event.get("sandbox").and_then(|v| v.as_str()).and_then(|name| ids.get(name)) else {
+            let Some(sandbox_id) = event
+                .get("sandbox")
+                .and_then(|v| v.as_str())
+                .and_then(|name| ids.get(name))
+            else {
                 continue;
             };
-            let host = event.get("host").and_then(|v| v.as_str()).unwrap_or_default();
+            let host = event
+                .get("host")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
             if host.is_empty() {
                 continue;
             }
             let seconds = event.get("ts").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let ts = DateTime::<Utc>::from_timestamp_millis((seconds * 1000.0) as i64);
             let port = event.get("port").and_then(|v| v.as_i64()).map(|p| p as i32);
-            let decision = event.get("decision").and_then(|v| v.as_str()).unwrap_or("deny");
+            let decision = event
+                .get("decision")
+                .and_then(|v| v.as_str())
+                .unwrap_or("deny");
             let dns = event.get("kind").and_then(|v| v.as_str()) == Some("dns");
             let reason = [
-                event.get("policy").and_then(|v| v.as_str()).map(|p| format!("policy {p}")),
-                event.get("reason").and_then(|v| v.as_str()).map(str::to_string),
+                event
+                    .get("policy")
+                    .and_then(|v| v.as_str())
+                    .map(|p| format!("policy {p}")),
+                event
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
             ]
             .into_iter()
             .flatten()
@@ -1729,7 +1773,13 @@ pub async fn pull_openshell_events(ctx: &ServiceContext) -> Result<u64, ApiError
             // a row that says `network` can never answer any of them, and until
             // this branch existed every DNS decision arrived as network/tcp.
             if dns {
-                let id = event_id(environment_id, Some(*sandbox_id), Some(&request_id), ts, now);
+                let id = event_id(
+                    environment_id,
+                    Some(*sandbox_id),
+                    Some(&request_id),
+                    ts,
+                    now,
+                );
                 let resolved = ts.unwrap_or(now);
                 let live = TelemetryEvent::Dns(DnsEvent {
                     id,
@@ -1739,7 +1789,10 @@ pub async fn pull_openshell_events(ctx: &ServiceContext) -> Result<u64, ApiError
                     hostname: host.to_string(),
                     resolver: Some("openshell".to_string()),
                     decision: parse_decision(Some(decision)),
-                    binary: event.get("binary").and_then(|v| v.as_str()).map(str::to_string),
+                    binary: event
+                        .get("binary")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
                     correlation_id: Some(request_id),
                 });
                 let mut detail = serde_json::to_value(&live).unwrap_or(serde_json::Value::Null);
@@ -1785,7 +1838,10 @@ pub async fn pull_openshell_events(ctx: &ServiceContext) -> Result<u64, ApiError
                 duration_ms: None,
                 bytes_in: 0,
                 bytes_out: 0,
-                client: event.get("binary").and_then(|v| v.as_str()).map(str::to_string),
+                client: event
+                    .get("binary")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
                 listener: Some("openshell".to_string()),
                 connect: None,
                 sni: None,
@@ -1794,7 +1850,11 @@ pub async fn pull_openshell_events(ctx: &ServiceContext) -> Result<u64, ApiError
                 request_id: Some(request_id),
                 decision: Some(decision.to_string()),
                 would_deny: None,
-                reason: if reason.is_empty() { None } else { Some(reason) },
+                reason: if reason.is_empty() {
+                    None
+                } else {
+                    Some(reason)
+                },
                 rule_id: None,
                 mcp_session_id: None,
                 mcp_method: None,
@@ -1923,7 +1983,12 @@ fn observed_call(
 
     let sandbox_id = entry.sandbox_id?;
     let counters: serde_json::Value = serde_json::from_str(entry.usage.as_deref()?.trim()).ok()?;
-    let number = |key: &str| counters.get(key).and_then(serde_json::Value::as_i64).unwrap_or(0);
+    let number = |key: &str| {
+        counters
+            .get(key)
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0)
+    };
     let usage = ObservedUsage {
         input: number("i"),
         output: number("o"),
@@ -1974,7 +2039,11 @@ fn decode_text(raw: Option<&str>) -> Option<String> {
 /// The model a request or an answer names: the first `"model":"…"` in the text.
 fn model_of(text: &str) -> Option<String> {
     let at = text.find("\"model\"")?;
-    let rest = text[at + 7..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+    let rest = text[at + 7..]
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start()
+        .strip_prefix('"')?;
     let name: String = rest.chars().take_while(|c| *c != '"').take(120).collect();
     if name.is_empty() { None } else { Some(name) }
 }
@@ -1983,7 +2052,11 @@ fn model_of(text: &str) -> Option<String> {
 /// the `session_id` inside the client's `metadata.user_id` (a JSON string, so its
 /// quotes are escaped).
 fn conversation_of(text: &str) -> Option<String> {
-    for key in ["\"nestbox_conversation\":\"", "session_id\\\":\\\"", "\"session_id\":\""] {
+    for key in [
+        "\"nestbox_conversation\":\"",
+        "session_id\\\":\\\"",
+        "\"session_id\":\"",
+    ] {
         if let Some(at) = text.find(key) {
             let id: String = text[at + key.len()..]
                 .chars()
@@ -2006,7 +2079,10 @@ mod observed_telemetry_tests {
     fn the_model_and_the_conversation_are_read_from_a_request() {
         let text = r#"{"model":"claude-opus-5-5","nestbox_conversation":"27a41161-b693-419a-850f-a5f2565bd848"}"#;
         assert_eq!(model_of(text).as_deref(), Some("claude-opus-5-5"));
-        assert_eq!(conversation_of(text).as_deref(), Some("27a41161-b693-419a-850f-a5f2565bd848"));
+        assert_eq!(
+            conversation_of(text).as_deref(),
+            Some("27a41161-b693-419a-850f-a5f2565bd848")
+        );
         let escaped = r#"{"metadata":{"user_id":"{\"session_id\":\"aaaaaaaa-bbbb\"}"}}"#;
         assert_eq!(conversation_of(escaped).as_deref(), Some("aaaaaaaa-bbbb"));
         assert_eq!(model_of("{}"), None);

@@ -331,7 +331,7 @@ pub fn normalize_memory_limit(value: &str) -> Result<String, String> {
         None => {
             return Err(format!(
                 "Unknown memory unit '{unit}'. Use b, k, m, g, or ki, mi, gi."
-            ))
+            ));
         }
     };
 
@@ -513,7 +513,10 @@ mod tests {
         assert!(memory_bytes("").is_err());
         // The two readings agree, which is the point of one table.
         let normalized = normalize_memory_limit("3Gi").expect("valid");
-        assert_eq!(normalized, format!("{}b", memory_bytes("3Gi").expect("valid")));
+        assert_eq!(
+            normalized,
+            format!("{}b", memory_bytes("3Gi").expect("valid"))
+        );
     }
 
     #[test]

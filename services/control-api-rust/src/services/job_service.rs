@@ -2,7 +2,7 @@
 
 use uuid::Uuid;
 
-use super::{require, ServiceContext};
+use super::{ServiceContext, require};
 use crate::domain::auth::{Permission, Principal};
 use crate::domain::job::{Job, JobKind, Schedule};
 use crate::error::{ApiError, ErrorCode};
@@ -109,21 +109,19 @@ pub async fn list(
 }
 
 /// One job.
-pub async fn get(
-    ctx: &ServiceContext,
-    principal: &Principal,
-    id: Uuid,
-) -> Result<Job, ApiError> {
+pub async fn get(ctx: &ServiceContext, principal: &Principal, id: Uuid) -> Result<Job, ApiError> {
     require(principal, Permission::JobRead)?;
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
         .await
         .map_err(ApiError::from)?;
-    let job = store::get(&mut scope, id).await.map_err(|error| match error {
-        crate::error::StoreError::NotFound => {
-            ApiError::not_found(ErrorCode::JOB_NOT_FOUND, "No such job.")
-        }
-        other => ApiError::from(other),
-    })?;
+    let job = store::get(&mut scope, id)
+        .await
+        .map_err(|error| match error {
+            crate::error::StoreError::NotFound => {
+                ApiError::not_found(ErrorCode::JOB_NOT_FOUND, "No such job.")
+            }
+            other => ApiError::from(other),
+        })?;
     scope.commit().await.map_err(ApiError::from)?;
     Ok(job)
 }
@@ -203,7 +201,11 @@ pub async fn run_schedule(
     store::mark_schedule_run(
         &mut scope,
         schedule.id,
-        if job.failed > 0 { "failed" } else { "succeeded" },
+        if job.failed > 0 {
+            "failed"
+        } else {
+            "succeeded"
+        },
         next_run(&schedule.cron),
     )
     .await

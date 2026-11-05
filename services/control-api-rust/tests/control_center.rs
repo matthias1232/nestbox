@@ -17,8 +17,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
-use sqlx::postgres::PgConnectOptions;
 use sqlx::PgPool;
+use sqlx::postgres::PgConnectOptions;
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
@@ -30,9 +30,9 @@ use nestbox_control_api::domain::search::{SearchKind, SearchParams};
 use nestbox_control_api::runtime::fake::FakeRuntime;
 use nestbox_control_api::services::telemetry_service::{self, ProxyBatch};
 use nestbox_control_api::services::{
-    alert_service, bulk_service, inventory_tree_service, job_service, model_cluster_service,
-    mount_service, node_ops_service, permission_service, policy_preview_service, policy_service,
-    quick_control_service, search_service, ServiceContext,
+    ServiceContext, alert_service, bulk_service, inventory_tree_service, job_service,
+    model_cluster_service, mount_service, node_ops_service, permission_service,
+    policy_preview_service, policy_service, quick_control_service, search_service,
 };
 
 /// The database this suite owns.
@@ -110,7 +110,9 @@ async fn app_pool() -> Option<PgPool> {
         .max_connections(4)
         .after_connect(|connection, _| {
             Box::pin(async move {
-                sqlx::query("SET ROLE nestbox_app").execute(connection).await?;
+                sqlx::query("SET ROLE nestbox_app")
+                    .execute(connection)
+                    .await?;
                 Ok(())
             })
         })
@@ -131,7 +133,11 @@ fn principal(user_id: Uuid, environment_id: Uuid, role: Role) -> Principal {
 
 /// The seeded administrator acting in `environment_id`.
 fn admin(environment_id: Uuid) -> Principal {
-    principal(Uuid::parse_str(ADMIN).unwrap_or_default(), environment_id, Role::Admin)
+    principal(
+        Uuid::parse_str(ADMIN).unwrap_or_default(),
+        environment_id,
+        Role::Admin,
+    )
 }
 
 fn context(pool: &PgPool, secret_dir: std::path::PathBuf) -> ServiceContext {
@@ -223,12 +229,13 @@ async fn user_with_scope(pool: &PgPool, environment_id: Uuid, role: &str) -> Uui
     .fetch_one(pool)
     .await
     .unwrap_or_default();
-    let _ = sqlx::query("INSERT INTO user_scopes (user_id, environment_id, role) VALUES ($1, $2, $3)")
-        .bind(id)
-        .bind(environment_id)
-        .bind(role)
-        .execute(pool)
-        .await;
+    let _ =
+        sqlx::query("INSERT INTO user_scopes (user_id, environment_id, role) VALUES ($1, $2, $3)")
+            .bind(id)
+            .bind(environment_id)
+            .bind(role)
+            .execute(pool)
+            .await;
     id
 }
 
@@ -242,7 +249,10 @@ fn find<'a>(node: &'a TreeNode, kind: &str, id: &str) -> Option<&'a TreeNode> {
 
 /// Whether `parent` has a direct child of `kind` with `id`.
 fn has_child(parent: &TreeNode, kind: &str, id: &str) -> bool {
-    parent.children.iter().any(|child| child.kind == kind && child.id == id)
+    parent
+        .children
+        .iter()
+        .any(|child| child.kind == kind && child.id == id)
 }
 
 /// A node with a token file the proxy can authenticate with.
@@ -294,7 +304,13 @@ async fn ingest(
 }
 
 /// An installed model on a node with a reachable provider profile.
-async fn install(pool: &PgPool, environment_id: Uuid, key: &str, node_id: Uuid, endpoint: &str) -> Uuid {
+async fn install(
+    pool: &PgPool,
+    environment_id: Uuid,
+    key: &str,
+    node_id: Uuid,
+    endpoint: &str,
+) -> Uuid {
     sqlx::query(
         "INSERT INTO models (key, name, version, parameters, state)
          VALUES ($1, $1, '1', '1B', 'not_installed') ON CONFLICT (key) DO NOTHING",
@@ -349,8 +365,14 @@ async fn tree_shows_a_sandbox_under_its_node() {
     let node_id = node(&pool, environment, &format!("cc-tree-{suffix}")).await;
     // An owned sandbox: one without an owner is shared and visible to every member by design.
     let owner_id = user_with_scope(&pool, environment, "member").await;
-    let sandbox_id =
-        sandbox(&pool, environment, node_id, &format!("cc-tree-box-{suffix}"), Some(owner_id)).await;
+    let sandbox_id = sandbox(
+        &pool,
+        environment,
+        node_id,
+        &format!("cc-tree-box-{suffix}"),
+        Some(owner_id),
+    )
+    .await;
 
     let tree = inventory_tree_service::tree(&ctx, &admin(environment), TreeView::Infrastructure)
         .await
@@ -360,7 +382,10 @@ async fn tree_shows_a_sandbox_under_its_node() {
     assert!(has_child(dc, "site", &site.to_string()));
     let node_node = find(site_node, "node", &node_id.to_string()).expect("the node");
     assert!(has_child(site_node, "node", &node_id.to_string()));
-    assert!(has_child(node_node, "sandbox", &sandbox_id.to_string()), "the sandbox sits under its node");
+    assert!(
+        has_child(node_node, "sandbox", &sandbox_id.to_string()),
+        "the sandbox sits under its node"
+    );
 
     // A member who owns nothing sees the node, without a budget, and no sandbox.
     let member_id = user_with_scope(&pool, environment, "member").await;
@@ -369,10 +394,16 @@ async fn tree_shows_a_sandbox_under_its_node() {
     let seen = inventory_tree_service::tree(&member_ctx, &member, TreeView::Infrastructure)
         .await
         .expect("the member's tree");
-    let seen_node = find(&seen.root, "node", &node_id.to_string()).expect("the member sees the node");
+    let seen_node =
+        find(&seen.root, "node", &node_id.to_string()).expect("the member sees the node");
     assert!(seen_node.children.is_empty(), "no sandbox of someone else");
     assert!(find(&seen.root, "sandbox", &sandbox_id.to_string()).is_none());
-    assert!(seen_node.extra.get("budget").map_or(true, |budget| budget.is_null()));
+    assert!(
+        seen_node
+            .extra
+            .get("budget")
+            .map_or(true, |budget| budget.is_null())
+    );
 }
 
 #[tokio::test]
@@ -401,7 +432,10 @@ async fn search_finds_a_sandbox_by_prefix() {
     )
     .await
     .expect("search");
-    let hit = hits.iter().find(|hit| hit.id == sandbox_id.to_string()).expect("the sandbox is found");
+    let hit = hits
+        .iter()
+        .find(|hit| hit.id == sandbox_id.to_string())
+        .expect("the sandbox is found");
     assert_eq!(hit.kind, "sandbox");
     assert!(hit.path.starts_with("/sandboxes/"));
 }
@@ -416,15 +450,37 @@ async fn bulk_stop_records_one_result_per_target() {
     let environment = default_environment(&pool).await;
     let suffix = tag();
     let node_id = node(&pool, environment, &format!("cc-bulk-node-{suffix}")).await;
-    let first = sandbox(&pool, environment, node_id, &format!("cc-bulk-a-{suffix}"), None).await;
-    let second = sandbox(&pool, environment, node_id, &format!("cc-bulk-b-{suffix}"), None).await;
+    let first = sandbox(
+        &pool,
+        environment,
+        node_id,
+        &format!("cc-bulk-a-{suffix}"),
+        None,
+    )
+    .await;
+    let second = sandbox(
+        &pool,
+        environment,
+        node_id,
+        &format!("cc-bulk-b-{suffix}"),
+        None,
+    )
+    .await;
 
     // SAFETY: the test sets the variable before it starts any thread that reads it.
     unsafe { std::env::set_var("DATABASE_URL", "postgres://unused") };
-    let config = std::sync::Arc::new(nestbox_control_api::config::Config::from_env().expect("a config"));
-    let answer = bulk_service::sandboxes(&ctx, config, &admin(environment), vec![first, second], "stop", json!({}))
-        .await
-        .expect("a bulk job");
+    let config =
+        std::sync::Arc::new(nestbox_control_api::config::Config::from_env().expect("a config"));
+    let answer = bulk_service::sandboxes(
+        &ctx,
+        config,
+        &admin(environment),
+        vec![first, second],
+        "stop",
+        json!({}),
+    )
+    .await
+    .expect("a bulk job");
     assert_eq!(answer["total"], 2);
     let job_id: Uuid = serde_json::from_value(answer["job_id"].clone()).expect("a job id");
 
@@ -492,8 +548,8 @@ async fn cluster_round_trip() {
     let id = Uuid::parse_str(created["id"].as_str().unwrap_or_default()).expect("a cluster id");
     assert_eq!(created["members"].as_array().map(Vec::len), Some(2));
 
-    let profile_id =
-        Uuid::parse_str(created["provider_profile_id"].as_str().unwrap_or_default()).expect("a profile id");
+    let profile_id = Uuid::parse_str(created["provider_profile_id"].as_str().unwrap_or_default())
+        .expect("a profile id");
     let (endpoint, kind): (String, String) =
         sqlx::query_as("SELECT endpoint, kind FROM provider_profiles WHERE id = $1")
             .bind(profile_id)
@@ -503,7 +559,9 @@ async fn cluster_round_trip() {
     assert!(endpoint.ends_with(&format!("/c/{id}")));
     assert_eq!(kind, "local_openai_compatible");
 
-    model_cluster_service::delete(&ctx, &who, id).await.expect("delete the cluster");
+    model_cluster_service::delete(&ctx, &who, id)
+        .await
+        .expect("delete the cluster");
     let left: i64 = sqlx::query_scalar("SELECT count(*) FROM provider_profiles WHERE id = $1")
         .bind(profile_id)
         .fetch_one(&pool)
@@ -522,7 +580,14 @@ async fn node_summary_counts_sandboxes() {
     let environment = default_environment(&pool).await;
     let suffix = tag();
     let node_id = node(&pool, environment, &format!("cc-summary-{suffix}")).await;
-    sandbox(&pool, environment, node_id, &format!("cc-summary-box-{suffix}"), None).await;
+    sandbox(
+        &pool,
+        environment,
+        node_id,
+        &format!("cc-summary-box-{suffix}"),
+        None,
+    )
+    .await;
 
     let summary = node_ops_service::summary(&ctx, &admin(environment), node_id)
         .await
@@ -544,11 +609,20 @@ async fn alerts_list_a_refused_destination_and_hide_an_answered_one() {
     let who = admin(environment);
     let suffix = tag();
     let node_id = node(&pool, environment, &format!("cc-alert-node-{suffix}")).await;
-    let sandbox_id = sandbox(&pool, environment, node_id, &format!("cc-alert-box-{suffix}"), None).await;
+    let sandbox_id = sandbox(
+        &pool,
+        environment,
+        node_id,
+        &format!("cc-alert-box-{suffix}"),
+        None,
+    )
+    .await;
     let host = format!("blocked-{suffix}.example.net");
 
     ingest(&ctx, &proxy, environment, sandbox_id, &host, "deny").await;
-    let open = alert_service::list(&ctx, &who, 15, Some(sandbox_id)).await.expect("alerts");
+    let open = alert_service::list(&ctx, &who, 15, Some(sandbox_id))
+        .await
+        .expect("alerts");
     assert_eq!(open.len(), 1, "one refused destination is one alert");
     assert_eq!(open[0].host, host);
     assert_eq!(open[0].sandbox_id, sandbox_id);
@@ -558,27 +632,44 @@ async fn alerts_list_a_refused_destination_and_hide_an_answered_one() {
     let tree = inventory_tree_service::tree(&ctx, &who, TreeView::Infrastructure)
         .await
         .expect("the tree");
-    let box_node = find(&tree.root, "sandbox", &sandbox_id.to_string()).expect("the sandbox in the tree");
+    let box_node =
+        find(&tree.root, "sandbox", &sandbox_id.to_string()).expect("the sandbox in the tree");
     assert_eq!(
-        box_node.extra.get("alerts").and_then(serde_json::Value::as_i64),
+        box_node
+            .extra
+            .get("alerts")
+            .and_then(serde_json::Value::as_i64),
         Some(1),
         "the tree counts the open alert"
     );
 
     // The window is created after the last refusal, which is what answers the alert.
     tokio::time::sleep(Duration::from_millis(150)).await;
-    policy_service::open_window(&ctx, &who, Some(sandbox_id), Some(15), "bypass", "all", "alert test")
+    policy_service::open_window(
+        &ctx,
+        &who,
+        Some(sandbox_id),
+        Some(15),
+        "bypass",
+        "all",
+        "alert test",
+    )
+    .await
+    .expect("open a window");
+    let answered = alert_service::list(&ctx, &who, 15, Some(sandbox_id))
         .await
-        .expect("open a window");
-    let answered = alert_service::list(&ctx, &who, 15, Some(sandbox_id)).await.expect("alerts");
+        .expect("alerts");
     assert!(answered.is_empty(), "an answered alert is not listed");
     let answered_tree = inventory_tree_service::tree(&ctx, &who, TreeView::Infrastructure)
         .await
         .expect("the tree");
-    let answered_box =
-        find(&answered_tree.root, "sandbox", &sandbox_id.to_string()).expect("the sandbox in the tree");
+    let answered_box = find(&answered_tree.root, "sandbox", &sandbox_id.to_string())
+        .expect("the sandbox in the tree");
     assert_eq!(
-        answered_box.extra.get("alerts").and_then(serde_json::Value::as_i64),
+        answered_box
+            .extra
+            .get("alerts")
+            .and_then(serde_json::Value::as_i64),
         Some(0),
         "an answered alert is not counted in the tree"
     );
@@ -596,29 +687,54 @@ async fn an_unlimited_window_answers_an_alert() {
     let who = admin(environment);
     let suffix = tag();
     let node_id = node(&pool, environment, &format!("cc-unlimited-node-{suffix}")).await;
-    let sandbox_id =
-        sandbox(&pool, environment, node_id, &format!("cc-unlimited-box-{suffix}"), None).await;
+    let sandbox_id = sandbox(
+        &pool,
+        environment,
+        node_id,
+        &format!("cc-unlimited-box-{suffix}"),
+        None,
+    )
+    .await;
     let host = format!("unlimited-{suffix}.example.net");
 
     ingest(&ctx, &proxy, environment, sandbox_id, &host, "deny").await;
-    let open = alert_service::list(&ctx, &who, 15, Some(sandbox_id)).await.expect("alerts");
+    let open = alert_service::list(&ctx, &who, 15, Some(sandbox_id))
+        .await
+        .expect("alerts");
     assert_eq!(open.len(), 1, "one refused destination is one alert");
 
     // No `minutes` means no end date, so `traffic_windows.expires_at` stays NULL (migration 0078).
     // Such a window has no end, not an unknown one, and answers the alert like a bounded window.
     tokio::time::sleep(Duration::from_millis(150)).await;
-    policy_service::open_window(&ctx, &who, Some(sandbox_id), None, "bypass", "all", "unlimited test")
+    policy_service::open_window(
+        &ctx,
+        &who,
+        Some(sandbox_id),
+        None,
+        "bypass",
+        "all",
+        "unlimited test",
+    )
+    .await
+    .expect("open an unlimited window");
+    let answered = alert_service::list(&ctx, &who, 15, Some(sandbox_id))
         .await
-        .expect("open an unlimited window");
-    let answered = alert_service::list(&ctx, &who, 15, Some(sandbox_id)).await.expect("alerts");
-    assert!(answered.is_empty(), "an unlimited window answers the alert, so it is not listed");
+        .expect("alerts");
+    assert!(
+        answered.is_empty(),
+        "an unlimited window answers the alert, so it is not listed"
+    );
 
     let tree = inventory_tree_service::tree(&ctx, &who, TreeView::Infrastructure)
         .await
         .expect("the tree");
-    let box_node = find(&tree.root, "sandbox", &sandbox_id.to_string()).expect("the sandbox in the tree");
+    let box_node =
+        find(&tree.root, "sandbox", &sandbox_id.to_string()).expect("the sandbox in the tree");
     assert_eq!(
-        box_node.extra.get("alerts").and_then(serde_json::Value::as_i64),
+        box_node
+            .extra
+            .get("alerts")
+            .and_then(serde_json::Value::as_i64),
         Some(0),
         "an unlimited window clears the tree's alert count"
     );
@@ -635,7 +751,14 @@ async fn mounts_set_and_read_back() {
     let who = admin(environment);
     let suffix = tag();
     let node_id = node(&pool, environment, &format!("cc-mount-node-{suffix}")).await;
-    let sandbox_id = sandbox(&pool, environment, node_id, &format!("cc-mount-box-{suffix}"), None).await;
+    let sandbox_id = sandbox(
+        &pool,
+        environment,
+        node_id,
+        &format!("cc-mount-box-{suffix}"),
+        None,
+    )
+    .await;
     let root_id: Uuid = sqlx::query_scalar(
         "INSERT INTO persistent_roots (environment_id, node_id, kind, slug, host_path)
          VALUES ($1, $2, 'project', $3, $4) RETURNING id",
@@ -643,23 +766,33 @@ async fn mounts_set_and_read_back() {
     .bind(environment)
     .bind(node_id)
     .bind(format!("cc-{suffix}"))
-    .bind(format!("/var/lib/nestbox/persistent/test/project--cc-{suffix}"))
+    .bind(format!(
+        "/var/lib/nestbox/persistent/test/project--cc-{suffix}"
+    ))
     .fetch_one(&pool)
     .await
     .expect("insert root");
 
-    let before = mount_service::effective(&ctx, &who, sandbox_id).await.expect("effective");
+    let before = mount_service::effective(&ctx, &who, sandbox_id)
+        .await
+        .expect("effective");
     assert!(before.roots.is_empty());
     assert_eq!(before.available_roots.len(), 1, "the root is offered");
 
-    let spec = MountSpec { root_id, mount_path: "/work/portal".into(), read_only: false };
+    let spec = MountSpec {
+        root_id,
+        mount_path: "/work/portal".into(),
+        read_only: false,
+    };
     let mounted = mount_service::set(&ctx, &who, sandbox_id, vec![spec], "later")
         .await
         .expect("mount");
     assert_eq!(mounted.roots.len(), 1);
     assert_eq!(mounted.roots[0]["mount_path"], json!("/work/portal"));
 
-    let again = mount_service::effective(&ctx, &who, sandbox_id).await.expect("read back");
+    let again = mount_service::effective(&ctx, &who, sandbox_id)
+        .await
+        .expect("read back");
     assert_eq!(again.roots.len(), 1);
     assert_eq!(again.roots[0]["mount_path"], json!("/work/portal"));
     assert_eq!(again.roots[0]["read_only"], json!(false));
@@ -680,13 +813,19 @@ async fn preview_splits_hot_and_cold() {
             "github": { "name": "github", "endpoints": [{ "host": "github.com", "port": 443, "protocol": "rest" }] }
         }
     });
-    let answer = policy_preview_service::preview(&ctx, &who, json!({ "spec": spec, "sandbox_id": null }))
-        .await
-        .expect("preview");
+    let answer =
+        policy_preview_service::preview(&ctx, &who, json!({ "spec": spec, "sandbox_id": null }))
+            .await
+            .expect("preview");
     assert_eq!(answer["valid"], true);
     assert_eq!(answer["hot"], json!(["network_policies"]));
     assert_eq!(answer["needs_recreate"], json!(["filesystem_policy"]));
-    assert!(!answer["compiled_yaml"].as_str().unwrap_or_default().is_empty());
+    assert!(
+        !answer["compiled_yaml"]
+            .as_str()
+            .unwrap_or_default()
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -701,7 +840,14 @@ async fn quick_recording_off_stores_nothing() {
     let who = admin(environment);
     let suffix = tag();
     let node_id = node(&pool, environment, &format!("cc-quick-node-{suffix}")).await;
-    let sandbox_id = sandbox(&pool, environment, node_id, &format!("cc-quick-box-{suffix}"), None).await;
+    let sandbox_id = sandbox(
+        &pool,
+        environment,
+        node_id,
+        &format!("cc-quick-box-{suffix}"),
+        None,
+    )
+    .await;
     let count = || async {
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM telemetry_events WHERE sandbox_id = $1")
             .bind(sandbox_id)
@@ -713,13 +859,29 @@ async fn quick_recording_off_stores_nothing() {
     quick_control_service::set(&ctx, &who, sandbox_id, "recording", json!("off"), Some(60))
         .await
         .expect("recording off");
-    ingest(&ctx, &proxy, environment, sandbox_id, "muted.example.net", "allow").await;
+    ingest(
+        &ctx,
+        &proxy,
+        environment,
+        sandbox_id,
+        "muted.example.net",
+        "allow",
+    )
+    .await;
     assert_eq!(count().await, 0, "recording off stores nothing");
 
     quick_control_service::set(&ctx, &who, sandbox_id, "recording", json!("full"), None)
         .await
         .expect("recording full");
-    ingest(&ctx, &proxy, environment, sandbox_id, "open.example.net", "allow").await;
+    ingest(
+        &ctx,
+        &proxy,
+        environment,
+        sandbox_id,
+        "open.example.net",
+        "allow",
+    )
+    .await;
     assert_eq!(count().await, 1, "recording full stores the event again");
 }
 
@@ -841,7 +1003,9 @@ async fn a_restart_settles_the_jobs_it_interrupted() {
     .await
     .expect("a job row");
 
-    let settled = job_service::settle_interrupted(&ctx).await.expect("the settle");
+    let settled = job_service::settle_interrupted(&ctx)
+        .await
+        .expect("the settle");
     assert!(
         settled >= stranded.len() as u64,
         "every stranded job is settled"
@@ -871,7 +1035,10 @@ async fn a_restart_settles_the_jobs_it_interrupted() {
             .fetch_one(&pool)
             .await
             .expect("the job row");
-    assert_eq!(status, "running", "a kind with its own settle is left alone");
+    assert_eq!(
+        status, "running",
+        "a kind with its own settle is left alone"
+    );
     assert!(error.is_none(), "and it carries no reason it did not earn");
 }
 
@@ -928,7 +1095,9 @@ async fn a_settle_reaches_two_data_centers() {
         jobs.push((id, environment));
     }
 
-    let settled = job_service::settle_interrupted(&ctx).await.expect("the settle");
+    let settled = job_service::settle_interrupted(&ctx)
+        .await
+        .expect("the settle");
     assert_eq!(settled, 2, "one job in each data center is settled");
 
     for (id, environment) in jobs {

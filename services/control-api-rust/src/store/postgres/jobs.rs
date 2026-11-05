@@ -96,9 +96,7 @@ pub async fn list(scope: &mut TenantScope<'_>, limit: i64) -> Result<Vec<Job>, S
 
 /// One job.
 pub async fn get(scope: &mut TenantScope<'_>, id: Uuid) -> Result<Job, StoreError> {
-    let sql = format!(
-        "SELECT {JOB_COLUMNS} FROM jobs WHERE environment_id = $1 AND id = $2"
-    );
+    let sql = format!("SELECT {JOB_COLUMNS} FROM jobs WHERE environment_id = $1 AND id = $2");
     let row = sqlx::query(&sql)
         .bind(scope.environment_id())
         .bind(id)

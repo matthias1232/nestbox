@@ -269,7 +269,10 @@ pub async fn install(
                 result.output.chars().take(300).collect::<String>()
             ),
         )),
-        Err(error) => Err(ApiError::unavailable(ErrorCode::NODE_RUNTIME_UNAVAILABLE, error.to_string())),
+        Err(error) => Err(ApiError::unavailable(
+            ErrorCode::NODE_RUNTIME_UNAVAILABLE,
+            error.to_string(),
+        )),
     }
 }
 
@@ -303,7 +306,10 @@ pub async fn write_mode(
                 result.output.chars().take(300).collect::<String>()
             ),
         )),
-        Err(error) => Err(ApiError::unavailable(ErrorCode::NODE_RUNTIME_UNAVAILABLE, error.to_string())),
+        Err(error) => Err(ApiError::unavailable(
+            ErrorCode::NODE_RUNTIME_UNAVAILABLE,
+            error.to_string(),
+        )),
     }
 }
 
@@ -324,7 +330,10 @@ mod tests {
         if std::fs::write(&path, script).is_err() {
             return false;
         }
-        let status = std::process::Command::new("sh").arg("-n").arg(&path).status();
+        let status = std::process::Command::new("sh")
+            .arg("-n")
+            .arg(&path)
+            .status();
         let _ = std::fs::remove_file(&path);
         status.map(|status| status.success()).unwrap_or(false)
     }
@@ -341,7 +350,10 @@ mod tests {
         let text = render_env_sh(&environment);
         assert!(text.contains("export HTTPS_PROXY='http://egress-proxy:3128'"));
         assert!(text.contains("export http_proxy='http://egress-proxy:3128'"));
-        assert!(!text.contains("export ALL_PROXY="), "only what the sandbox was given");
+        assert!(
+            !text.contains("export ALL_PROXY="),
+            "only what the sandbox was given"
+        );
     }
 
     #[test]
@@ -369,11 +381,16 @@ mod tests {
     #[test]
     fn a_gateway_sandbox_keeps_the_accounting_address() {
         let mut environment = BTreeMap::new();
-        environment.insert("HTTPS_PROXY".into(), "http://host.openshell.internal:18087".into());
+        environment.insert(
+            "HTTPS_PROXY".into(),
+            "http://host.openshell.internal:18087".into(),
+        );
         let gateway = Some("http://host.openshell.internal:18099");
         assert!(docker_accounting_rewrite_for(&environment, gateway).is_none());
         assert!(docker_accounting_rewrite_for(&BTreeMap::new(), gateway).is_none());
-        assert!(docker_accounting_rewrite_for(&proxy_env(), Some(DOCKER_ACCOUNTING_ORIGIN)).is_none());
+        assert!(
+            docker_accounting_rewrite_for(&proxy_env(), Some(DOCKER_ACCOUNTING_ORIGIN)).is_none()
+        );
     }
 
     #[test]

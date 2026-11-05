@@ -64,7 +64,6 @@ fn default_protocol() -> String {
     "tcp".into()
 }
 
-
 /// A binding from one sandbox to another.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct PlanBinding {
@@ -205,7 +204,11 @@ pub fn plan(input: &PlanInput) -> Result<DeploymentPlan, Vec<PlanError>> {
     let mut errors = Vec::new();
 
     if input.sandboxes.is_empty() {
-        errors.push(problem("empty_plan", "A deployment needs at least one sandbox.", None));
+        errors.push(problem(
+            "empty_plan",
+            "A deployment needs at least one sandbox.",
+            None,
+        ));
     }
 
     // Trimmed names are what the runtime and the bindings use.
@@ -219,7 +222,11 @@ pub fn plan(input: &PlanInput) -> Result<DeploymentPlan, Vec<PlanError>> {
     let mut gateways = 0usize;
     for (name, sandbox) in &named {
         if name.is_empty() {
-            errors.push(problem("missing_name", "A plan sandbox needs a name.", None));
+            errors.push(problem(
+                "missing_name",
+                "A plan sandbox needs a name.",
+                None,
+            ));
         } else if !seen_names.insert(name.clone()) {
             errors.push(problem(
                 "duplicate_name",
@@ -243,7 +250,8 @@ pub fn plan(input: &PlanInput) -> Result<DeploymentPlan, Vec<PlanError>> {
     }
 
     // A fixed host port belongs to one sandbox on the node.
-    let mut claimed: std::collections::BTreeMap<(String, i32), &str> = std::collections::BTreeMap::new();
+    let mut claimed: std::collections::BTreeMap<(String, i32), &str> =
+        std::collections::BTreeMap::new();
     for (name, sandbox) in &named {
         for port in &sandbox.ports {
             let Some(host) = port.host else { continue };
@@ -266,7 +274,11 @@ pub fn plan(input: &PlanInput) -> Result<DeploymentPlan, Vec<PlanError>> {
         let from_known = named.iter().any(|(name, _)| name == &binding.from.trim());
         let to_known = named.iter().any(|(name, _)| name == &binding.to.trim());
         if !from_known || !to_known {
-            let missing = if !from_known { binding.from.as_str() } else { binding.to.as_str() };
+            let missing = if !from_known {
+                binding.from.as_str()
+            } else {
+                binding.to.as_str()
+            };
             errors.push(problem(
                 "unknown_binding_target",
                 format!(
@@ -359,7 +371,9 @@ fn is_digest(value: &str) -> bool {
 fn is_latest(image: &str) -> bool {
     let without_digest = image.split('@').next().unwrap_or(image);
     let last = without_digest.rsplit('/').next().unwrap_or(without_digest);
-    last.rsplit_once(':').map(|(_, tag)| tag == "latest").unwrap_or(false)
+    last.rsplit_once(':')
+        .map(|(_, tag)| tag == "latest")
+        .unwrap_or(false)
 }
 
 /// Refuse an image that is missing, floats on `latest`, or has no digest.
@@ -403,7 +417,10 @@ fn validate_ports(name: &str, sandbox: &PlanSandboxInput, errors: &mut Vec<PlanE
         if !valid(port.container) {
             errors.push(problem(
                 "invalid_port",
-                format!("Sandbox '{name}' lists container port {} which is out of range.", port.container),
+                format!(
+                    "Sandbox '{name}' lists container port {} which is out of range.",
+                    port.container
+                ),
                 Some(name.to_string()),
             ));
         }
@@ -419,7 +436,10 @@ fn validate_ports(name: &str, sandbox: &PlanSandboxInput, errors: &mut Vec<PlanE
         if !seen.insert(port.container) {
             errors.push(problem(
                 "port_clash",
-                format!("Sandbox '{name}' lists container port {} twice.", port.container),
+                format!(
+                    "Sandbox '{name}' lists container port {} twice.",
+                    port.container
+                ),
                 Some(name.to_string()),
             ));
         }
@@ -493,7 +513,11 @@ mod tests {
     fn latest_is_refused() {
         let mut entry = sandbox("box", PlanRole::Agent);
         entry.image = "ghcr.io/nestbox/hermes:latest".into();
-        let errors = plan(&PlanInput { sandboxes: vec![entry], bindings: vec![] }).unwrap_err();
+        let errors = plan(&PlanInput {
+            sandboxes: vec![entry],
+            bindings: vec![],
+        })
+        .unwrap_err();
         assert!(errors.iter().any(|error| error.code == "image_latest"));
     }
 
@@ -501,7 +525,11 @@ mod tests {
     fn an_image_without_a_digest_is_refused() {
         let mut entry = sandbox("box", PlanRole::Agent);
         entry.digest = None;
-        let errors = plan(&PlanInput { sandboxes: vec![entry], bindings: vec![] }).unwrap_err();
+        let errors = plan(&PlanInput {
+            sandboxes: vec![entry],
+            bindings: vec![],
+        })
+        .unwrap_err();
         assert!(errors.iter().any(|error| error.code == "image_not_pinned"));
     }
 
@@ -509,7 +537,11 @@ mod tests {
     fn a_malformed_digest_is_refused() {
         let mut entry = sandbox("box", PlanRole::Agent);
         entry.digest = Some("sha256:abc".into());
-        let errors = plan(&PlanInput { sandboxes: vec![entry], bindings: vec![] }).unwrap_err();
+        let errors = plan(&PlanInput {
+            sandboxes: vec![entry],
+            bindings: vec![],
+        })
+        .unwrap_err();
         assert!(errors.iter().any(|error| error.code == "image_not_pinned"));
     }
 
@@ -519,7 +551,11 @@ mod tests {
         first.ports[0].host = Some(8080);
         let mut second = sandbox("second", PlanRole::Agent);
         second.ports[0].host = Some(8080);
-        let errors = plan(&PlanInput { sandboxes: vec![first, second], bindings: vec![] }).unwrap_err();
+        let errors = plan(&PlanInput {
+            sandboxes: vec![first, second],
+            bindings: vec![],
+        })
+        .unwrap_err();
         assert!(errors.iter().any(|error| error.code == "port_clash"));
     }
 
@@ -527,7 +563,11 @@ mod tests {
     fn one_sandbox_may_not_list_a_container_port_twice() {
         let mut entry = sandbox("box", PlanRole::Agent);
         entry.ports.push(entry.ports[0].clone());
-        let errors = plan(&PlanInput { sandboxes: vec![entry], bindings: vec![] }).unwrap_err();
+        let errors = plan(&PlanInput {
+            sandboxes: vec![entry],
+            bindings: vec![],
+        })
+        .unwrap_err();
         assert!(errors.iter().any(|error| error.code == "port_clash"));
     }
 
@@ -544,12 +584,20 @@ mod tests {
             }],
         };
         let errors = plan(&input).unwrap_err();
-        assert!(errors.iter().any(|error| error.code == "unknown_binding_target"));
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.code == "unknown_binding_target")
+        );
     }
 
     #[test]
     fn an_empty_plan_and_two_gateways_are_refused() {
-        let empty = plan(&PlanInput { sandboxes: vec![], bindings: vec![] }).unwrap_err();
+        let empty = plan(&PlanInput {
+            sandboxes: vec![],
+            bindings: vec![],
+        })
+        .unwrap_err();
         assert!(empty.iter().any(|error| error.code == "empty_plan"));
 
         let input = PlanInput {
@@ -566,7 +614,10 @@ mod tests {
     #[test]
     fn a_duplicate_name_is_refused() {
         let input = PlanInput {
-            sandboxes: vec![sandbox("box", PlanRole::Agent), sandbox("box", PlanRole::Agent)],
+            sandboxes: vec![
+                sandbox("box", PlanRole::Agent),
+                sandbox("box", PlanRole::Agent),
+            ],
             bindings: vec![],
         };
         let errors = plan(&input).unwrap_err();

@@ -39,7 +39,8 @@ pub async fn list(
     State(state): State<AppState>,
     auth: Auth,
     Query(query): Query<ListQuery>,
-) -> Result<Json<crate::domain::pagination::Page<crate::domain::sandbox::SandboxSummary>>, ApiError> {
+) -> Result<Json<crate::domain::pagination::Page<crate::domain::sandbox::SandboxSummary>>, ApiError>
+{
     // Only `filter[...]` keys become filters; anything else is a typo and is
     // ignored rather than silently broadening the query.
     let mut filters: std::collections::BTreeMap<String, String> = query
@@ -167,7 +168,8 @@ pub async fn create(
     // published service. A failure here leaves a sandbox without SSH rather than
     // failing a create that already happened, so it is logged and the sandbox is
     // still returned — the Access tab can then show what is missing.
-    if let Err(error) = access_service::provision(&state.services, &auth.principal, &sandbox).await {
+    if let Err(error) = access_service::provision(&state.services, &auth.principal, &sandbox).await
+    {
         tracing::error!(
             sandbox = %sandbox.name,
             code = error.code.0,
@@ -296,7 +298,6 @@ pub async fn put_stack(
     Ok(Json(sandbox))
 }
 
-
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct ResourcesRequest {
     /// `512Mi`, `2g`, ...
@@ -341,9 +342,10 @@ pub async fn host_load(
     State(state): State<AppState>,
     auth: Auth,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    Ok(Json(sandbox_service::host_load(&state.services, &auth.principal).await?))
+    Ok(Json(
+        sandbox_service::host_load(&state.services, &auth.principal).await?,
+    ))
 }
-
 
 /// Write the agent's configuration files (model endpoint, proxy) into a running sandbox.
 pub async fn reconfigure(
@@ -351,9 +353,10 @@ pub async fn reconfigure(
     auth: Auth,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    Ok(Json(sandbox_service::reconfigure_agent(&state.services, &auth.principal, id).await?))
+    Ok(Json(
+        sandbox_service::reconfigure_agent(&state.services, &auth.principal, id).await?,
+    ))
 }
-
 
 /// Replace the container with one that has the current mounts (see ADR 0021).
 pub async fn recreate(
@@ -361,5 +364,7 @@ pub async fn recreate(
     auth: Auth,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    Ok(Json(sandbox_service::recreate(&state.services, &auth.principal, id).await?))
+    Ok(Json(
+        sandbox_service::recreate(&state.services, &auth.principal, id).await?,
+    ))
 }

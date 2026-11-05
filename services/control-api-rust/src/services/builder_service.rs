@@ -22,18 +22,17 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::{require, ServiceContext};
+use super::{ServiceContext, require};
 use crate::domain::auth::{Permission, Principal};
 use crate::domain::builder::{
-    AgentLaunch, AgentSpec, HomeMode, ProjectMount, Recipe, RecipeName, RecipeState,
-    ResourceLimits,
+    AgentLaunch, AgentSpec, HomeMode, ProjectMount, Recipe, RecipeName, RecipeState, ResourceLimits,
 };
 use crate::domain::job::{JobKind, TargetState};
 use crate::domain::model::HardwareProfile;
 use crate::domain::node::{InsufficientResources, Node, NodeBudget};
 use crate::domain::pack::{AgentPack, InstallKind, PackageManager, Tool};
 use crate::domain::persist::MountSpec;
-use crate::domain::runtime::{normalize_memory_limit, BuildRequest, BuildResult, SandboxSpec};
+use crate::domain::runtime::{BuildRequest, BuildResult, SandboxSpec, normalize_memory_limit};
 use crate::domain::sandbox::{Sandbox, SandboxHealth, SandboxName, SandboxStatus};
 use crate::domain::telemetry::LiveEvent;
 use crate::error::{ApiError, ErrorCode, StoreError};
@@ -41,8 +40,8 @@ use crate::runtime::RuntimeError;
 use crate::store::TenantScope;
 use crate::store::postgres::{
     agent_packs as catalog, environments as env_store, gateways, jobs as job_store,
-        mcp as mcp_store, model_installs, models, nodes as node_store, persistent_roots, recipes as store,
-    sandboxes as sandbox_store,
+    mcp as mcp_store, model_installs, models, nodes as node_store, persistent_roots,
+    recipes as store, sandboxes as sandbox_store,
 };
 
 /// The generator version written into the content hash.
@@ -296,11 +295,7 @@ pub async fn update(
 }
 
 /// Delete a recipe. Sandboxes created from it keep running.
-pub async fn delete(
-    ctx: &ServiceContext,
-    principal: &Principal,
-    id: Uuid,
-) -> Result<(), ApiError> {
+pub async fn delete(ctx: &ServiceContext, principal: &Principal, id: Uuid) -> Result<(), ApiError> {
     require(principal, Permission::RecipeWrite)?;
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
         .await
@@ -592,8 +587,16 @@ pub async fn run_build(
                 .await;
             match verification {
                 Ok(answer) if answer.missing.is_empty() => {
-                    record_success(ctx, environment_id, recipe_id, job_id, &tag, &hash, &result.log)
-                        .await
+                    record_success(
+                        ctx,
+                        environment_id,
+                        recipe_id,
+                        job_id,
+                        &tag,
+                        &hash,
+                        &result.log,
+                    )
+                    .await
                 }
                 Ok(answer) => {
                     let detail = format!(
@@ -821,9 +824,14 @@ pub async fn instantiate(
     // container's environment and the stored row must say the same thing, or
     // the proxy reads TLS the sandbox does not trust.
     let mode = match egress_mode {
-        Some(value) => crate::domain::policy::EgressMode::parse(value)
-            .ok_or_else(|| ApiError::validation("egress_mode is direct, forward_proxy, transparent or hybrid."))?,
-        None if recipe.agents.iter().any(|agent| agent.pack_key == "desktop") => {
+        Some(value) => crate::domain::policy::EgressMode::parse(value).ok_or_else(|| {
+            ApiError::validation("egress_mode is direct, forward_proxy, transparent or hybrid.")
+        })?,
+        None if recipe
+            .agents
+            .iter()
+            .any(|agent| agent.pack_key == "desktop") =>
+        {
             crate::domain::policy::EgressMode::Transparent
         }
         None => crate::domain::policy::EgressMode::ForwardProxy,
@@ -977,9 +985,9 @@ pub async fn instantiate(
         .await
         .map_err(recipe_error)?;
     for key in &recipe.mcp_server_keys {
-        let server = mcp_store::get_server(&mut scope, key).await.map_err(|_| {
-            recipe_invalid(format!("MCP server '{key}' is not in the registry."))
-        })?;
+        let server = mcp_store::get_server(&mut scope, key)
+            .await
+            .map_err(|_| recipe_invalid(format!("MCP server '{key}' is not in the registry.")))?;
         if !server.enabled {
             return Err(recipe_invalid(format!("MCP server '{key}' is disabled.")));
         }
@@ -994,9 +1002,7 @@ pub async fn instantiate(
             .map_err(|error| match error {
                 StoreError::UniqueViolation(_) => ApiError::conflict(
                     ErrorCode::MOUNT_CONFLICT,
-                    format!(
-                        "Root {root_id} is already mounted read-write in another sandbox."
-                    ),
+                    format!("Root {root_id} is already mounted read-write in another sandbox."),
                 ),
                 other => ApiError::from(other),
             })?;
@@ -1034,37 +1040,33 @@ pub async fn instantiate(
     // best-practice policy, and the operator replaces it the same way. A recipe
     // that shipped its own policy would be the caller naming one; today it does
     // not, so the default applies.
-    crate::services::policy_service::apply_safe_defaults(
-        ctx,
-        principal.environment_id,
-        sandbox.id,
-    )
-    .await;
+    crate::services::policy_service::apply_safe_defaults(ctx, principal.environment_id, sandbox.id)
+        .await;
 
     // A pack that talks to a model needs the endpoint and the credential in its
     // environment; the credential is resolved at use and never stored.
-    let mut environment = if crate::services::sandbox_service::pack_needs_inference(&sandbox.pack_key)
-    {
-        match crate::services::provider_service::environment_for_sandbox(
-            ctx,
-            principal.environment_id,
-            &sandbox.pack_key,
-            &sandbox.name,
-        )
-        .await
-        {
-            Ok(values) => values.into_iter().collect(),
-            Err(error) => {
-                tracing::warn!(
-                    code = error.code.0,
-                    "provider environment unavailable; creating without it"
-                );
-                Vec::new()
+    let mut environment =
+        if crate::services::sandbox_service::pack_needs_inference(&sandbox.pack_key) {
+            match crate::services::provider_service::environment_for_sandbox(
+                ctx,
+                principal.environment_id,
+                &sandbox.pack_key,
+                &sandbox.name,
+            )
+            .await
+            {
+                Ok(values) => values.into_iter().collect(),
+                Err(error) => {
+                    tracing::warn!(
+                        code = error.code.0,
+                        "provider environment unavailable; creating without it"
+                    );
+                    Vec::new()
+                }
             }
-        }
-    } else {
-        Vec::new()
-    };
+        } else {
+            Vec::new()
+        };
     // Same rule as `sandbox_service::create`: a recipe sandbox also has no route
     // out, so the proxy is the only address it can use. The two paths must send
     // the same shape to the runtime or a recipe sandbox is a silent special case.
@@ -1132,34 +1134,62 @@ pub async fn instantiate(
     // Write the mode down before the container exists, so the stored row and
     // the container cannot disagree about what the proxy may read.
     {
-        let mut scope = TenantScope::begin_for(&ctx.pool, principal).await.map_err(ApiError::from)?;
-        crate::store::postgres::policies::set_egress_mode(&mut scope, sandbox.id, mode, None, true, None, None)
+        let mut scope = TenantScope::begin_for(&ctx.pool, principal)
             .await
             .map_err(ApiError::from)?;
+        crate::store::postgres::policies::set_egress_mode(
+            &mut scope, sandbox.id, mode, None, true, None, None,
+        )
+        .await
+        .map_err(ApiError::from)?;
         scope.commit().await.map_err(ApiError::from)?;
     }
 
     match ctx.runtime.create(runtime_spec).await {
         Ok(facts) => {
             let health = crate::services::sandbox_service::health_from_runtime(&facts);
-            let has_desktop = recipe.agents.iter().any(|agent| agent.pack_key == "desktop");
+            let has_desktop = recipe
+                .agents
+                .iter()
+                .any(|agent| agent.pack_key == "desktop");
             let settled = settle(ctx, sandbox, SandboxStatus::Running, health).await?;
             // A desktop comes with its browser: the MCP server is attached and
             // the agents' files are written again so they start knowing it.
             // Best effort, as for any sandbox: a failure is logged, not fatal.
             if has_desktop {
-                match crate::services::mcp_service::attach(ctx, principal, settled.id, "chrome-browser", true).await {
+                match crate::services::mcp_service::attach(
+                    ctx,
+                    principal,
+                    settled.id,
+                    "chrome-browser",
+                    true,
+                )
+                .await
+                {
                     Ok(_) => {
                         // Every agent the recipe holds, not only the first.
-                        let mut packs: Vec<&str> = recipe.agents.iter().map(|agent| agent.pack_key.as_str()).collect();
+                        let mut packs: Vec<&str> = recipe
+                            .agents
+                            .iter()
+                            .map(|agent| agent.pack_key.as_str())
+                            .collect();
                         packs.dedup();
                         for pack in packs {
-                            if let Err(error) = crate::services::sandbox_service::reconfigure_pack(ctx, principal, settled.id, Some(pack)).await {
+                            if let Err(error) = crate::services::sandbox_service::reconfigure_pack(
+                                ctx,
+                                principal,
+                                settled.id,
+                                Some(pack),
+                            )
+                            .await
+                            {
                                 tracing::warn!(sandbox = %settled.name, pack, code = error.code.0, "could not write the browser into the agent config");
                             }
                         }
                     }
-                    Err(error) => tracing::warn!(sandbox = %settled.name, code = error.code.0, "could not attach the browser MCP"),
+                    Err(error) => {
+                        tracing::warn!(sandbox = %settled.name, code = error.code.0, "could not attach the browser MCP")
+                    }
                 }
             }
             Ok(settled)
@@ -1225,9 +1255,10 @@ async fn settle(
     let mut scope = TenantScope::begin(&ctx.pool, sandbox.environment_id)
         .await
         .map_err(ApiError::from)?;
-    let updated = sandbox_store::update_status(&mut scope, sandbox.id, sandbox.version, status, health)
-        .await
-        .map_err(ApiError::from)?;
+    let updated =
+        sandbox_store::update_status(&mut scope, sandbox.id, sandbox.version, status, health)
+            .await
+            .map_err(ApiError::from)?;
     scope.commit().await.map_err(ApiError::from)?;
 
     ctx.bus.publish(LiveEvent::SandboxStateChanged {
@@ -1283,15 +1314,16 @@ async fn prepare(
                 agent.instance
             )));
         }
-        let pack = catalog::get_pack(scope, &agent.pack_key)
-            .await
-            .map_err(|error| match error {
-                StoreError::NotFound => ApiError::not_found(
-                    ErrorCode::PACK_NOT_FOUND,
-                    format!("No agent pack '{}'.", agent.pack_key),
-                ),
-                other => ApiError::from(other),
-            })?;
+        let pack =
+            catalog::get_pack(scope, &agent.pack_key)
+                .await
+                .map_err(|error| match error {
+                    StoreError::NotFound => ApiError::not_found(
+                        ErrorCode::PACK_NOT_FOUND,
+                        format!("No agent pack '{}'.", agent.pack_key),
+                    ),
+                    other => ApiError::from(other),
+                })?;
         if !pack.enabled {
             return Err(ApiError::not_found(
                 ErrorCode::PACK_NOT_FOUND,
@@ -1363,9 +1395,9 @@ async fn prepare(
         .collect();
     let mut packages: Vec<String> = Vec::with_capacity(keys.len());
     for key in &keys {
-        let tool = by_key.get(key.as_str()).ok_or_else(|| {
-            recipe_invalid(format!("The tool catalog has no tool '{key}'."))
-        })?;
+        let tool = by_key
+            .get(key.as_str())
+            .ok_or_else(|| recipe_invalid(format!("The tool catalog has no tool '{key}'.")))?;
         let package = tool.package_for(baseline.package_manager).ok_or_else(|| {
             recipe_invalid(format!(
                 "Tool '{}' is not packaged for '{}'; choose another tool or baseline.",
@@ -1393,12 +1425,14 @@ async fn prepare(
     // sandbox starts: a key that the registry does not have is an operator
     // typo, and finding it after a five-minute build is too late.
     for key in &input.mcp_server_keys {
-        let server = mcp_store::get_server(scope, key).await.map_err(|error| match error {
-            StoreError::NotFound => recipe_invalid(format!(
-                "MCP server '{key}' is not in the registry."
-            )),
-            other => ApiError::from(other),
-        })?;
+        let server = mcp_store::get_server(scope, key)
+            .await
+            .map_err(|error| match error {
+                StoreError::NotFound => {
+                    recipe_invalid(format!("MCP server '{key}' is not in the registry."))
+                }
+                other => ApiError::from(other),
+            })?;
         if !server.enabled {
             return Err(recipe_invalid(format!("MCP server '{key}' is disabled.")));
         }
@@ -1410,7 +1444,9 @@ async fn prepare(
         || input.resources.cpu_limit <= 0.0
         || input.resources.cpu_limit > 256.0
     {
-        return Err(recipe_invalid("A CPU limit is a number above 0 and at most 256."));
+        return Err(recipe_invalid(
+            "A CPU limit is a number above 0 and at most 256.",
+        ));
     }
     if input.resources.pids_limit < 1 || input.resources.pids_limit > 65_536 {
         return Err(recipe_invalid("A PID limit is between 1 and 65536."));
@@ -1595,7 +1631,7 @@ fn pack_install(pack: &AgentPack) -> Result<PackInstall, String> {
                 "Agent pack '{}' is a prebuilt image and cannot be installed into a baseline; \
                  run it as a sandbox from its own image instead.",
                 pack.key
-            ))
+            ));
         }
         InstallKind::Desktop => PackInstall::Desktop,
         InstallKind::Script => PackInstall::Script(validate_url(reference.ok_or_else(missing)?)?),
@@ -1641,7 +1677,10 @@ fn agent_directories(agent: &AgentSpec, pack: &AgentPack) -> Result<Vec<String>,
         if relative.is_empty() {
             continue;
         }
-        if relative.split('/').any(|part| part == ".." || part.is_empty()) {
+        if relative
+            .split('/')
+            .any(|part| part == ".." || part.is_empty())
+        {
             return Err(format!("'{path}' is not a path inside the agent's home."));
         }
         // A pack lists files as well as folders (`.claude.json`, `.gitconfig`).
@@ -1735,7 +1774,9 @@ pub fn dockerfile(plan: &ImagePlan) -> Result<String, String> {
                 let suite = repository.suite.as_deref().unwrap_or("stable");
                 let components = repository.components.join(" ");
                 let line = if repository.signing_key.is_some() {
-                    format!("deb [signed-by=/etc/apt/keyrings/nestbox-{name}.asc] {url} {suite} {components}\n")
+                    format!(
+                        "deb [signed-by=/etc/apt/keyrings/nestbox-{name}.asc] {url} {suite} {components}\n"
+                    )
                 } else {
                     format!("deb {url} {suite} {components}\n")
                 };
@@ -1751,9 +1792,12 @@ pub fn dockerfile(plan: &ImagePlan) -> Result<String, String> {
                 ));
             }
             PackageManager::Dnf => {
-                let mut block = format!("[nestbox-{name}]\nname=Nestbox {name}\nbaseurl={url}\nenabled=1\n");
+                let mut block =
+                    format!("[nestbox-{name}]\nname=Nestbox {name}\nbaseurl={url}\nenabled=1\n");
                 if let Some(key) = &repository.signing_key {
-                    block.push_str(&format!("gpgcheck=1\ngpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-nestbox-{name}\n"));
+                    block.push_str(&format!(
+                        "gpgcheck=1\ngpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-nestbox-{name}\n"
+                    ));
                     out.push_str(&format!(
                         "RUN mkdir -p /etc/pki/rpm-gpg && echo {} | base64 -d > /etc/pki/rpm-gpg/RPM-GPG-KEY-nestbox-{name}\n",
                         dockerfile_payload(key)
@@ -1856,13 +1900,17 @@ pub fn dockerfile(plan: &ImagePlan) -> Result<String, String> {
         .collect::<Vec<_>>()
         .join(" ");
     let add_user = match manager {
-        PackageManager::Apk => "adduser -D -u 10001 -h /home/nestbox -s /bin/sh nestbox".to_string(),
+        PackageManager::Apk => {
+            "adduser -D -u 10001 -h /home/nestbox -s /bin/sh nestbox".to_string()
+        }
         _ => "useradd -m -d /home/nestbox -u 10001 -s /bin/bash nestbox".to_string(),
     };
     out.push_str(&format!(
         "RUN id -u nestbox >/dev/null 2>&1 || {add_user}\n"
     ));
-    out.push_str(&format!("RUN mkdir -p {owned} && chown -R nestbox {owned}\n"));
+    out.push_str(&format!(
+        "RUN mkdir -p {owned} && chown -R nestbox {owned}\n"
+    ));
     out.push_str("USER nestbox\n");
     out.push_str(&format!("WORKDIR {home}\n"));
     out.push_str("ENTRYPOINT [\"/usr/local/bin/nestbox-entrypoint\"]\n");
@@ -1946,9 +1994,7 @@ pub fn supervisor_script(plan: &ImagePlan) -> Result<String, String> {
 /// One `RUN` line per install kind.
 fn install_step(install: &PackInstall) -> Result<String, String> {
     Ok(match install {
-        PackInstall::None => {
-            "# No install step: this pack is the runtime itself.\n".to_string()
-        }
+        PackInstall::None => "# No install step: this pack is the runtime itself.\n".to_string(),
         PackInstall::Script(url) => {
             let url = validate_url(url)?;
             // Downloaded, made executable, then run: the script's own shebang
@@ -2184,7 +2230,11 @@ async fn check_capacity(
         .map_err(|why: InsufficientResources| {
             ApiError::unprocessable(
                 ErrorCode::NODE_INSUFFICIENT_RESOURCES,
-                format!("Node '{}' cannot host this sandbox: {}", node.name, why.message()),
+                format!(
+                    "Node '{}' cannot host this sandbox: {}",
+                    node.name,
+                    why.message()
+                ),
             )
             .with_details(serde_json::json!({
                 "node": node.name,
@@ -2299,7 +2349,9 @@ fn validate_url(value: &str) -> Result<String, String> {
         return Err(format!("'{value}' is not an HTTPS URL."));
     }
     if value.chars().any(|c| {
-        c.is_whitespace() || c.is_control() || matches!(c, '\'' | '"' | '`' | '\\' | '$' | '|' | ';')
+        c.is_whitespace()
+            || c.is_control()
+            || matches!(c, '\'' | '"' | '`' | '\\' | '$' | '|' | ';')
     }) {
         return Err(format!(
             "'{value}' contains characters that are not allowed in an install URL."
@@ -2375,10 +2427,7 @@ fn recipe_invalid(message: impl Into<String>) -> ApiError {
 /// Map a recipe read or write: a missing row is the recipe's own code.
 fn recipe_error(error: StoreError) -> ApiError {
     match error {
-        StoreError::NotFound => ApiError::not_found(
-            ErrorCode::RECIPE_NOT_FOUND,
-            "No such recipe.",
-        ),
+        StoreError::NotFound => ApiError::not_found(ErrorCode::RECIPE_NOT_FOUND, "No such recipe."),
         other => ApiError::from(other),
     }
 }
@@ -2444,7 +2493,10 @@ mod tests {
         let pack = pack_of(InstallKind::None, None);
         let directories = agent_directories(&agent, &pack).expect("directories");
         assert!(directories.iter().any(|d| d.ends_with("/.claude")));
-        assert!(!directories.iter().any(|d| d.ends_with(".claude.json")), "{directories:?}");
+        assert!(
+            !directories.iter().any(|d| d.ends_with(".claude.json")),
+            "{directories:?}"
+        );
     }
 
     #[test]
@@ -2463,14 +2515,19 @@ mod tests {
         let text = dockerfile(&desktop).expect("a desktop dockerfile");
         // The user comes after every install step, so the layers stay cached and a
         // gateway sandbox gets a working directory its user can write.
-        let install_at = text.find("nestbox-desktop-install.sh").expect("install step");
+        let install_at = text
+            .find("nestbox-desktop-install.sh")
+            .expect("install step");
         let user_at = text.find("USER nestbox").expect("a non-root user");
         assert!(install_at < user_at, "{text}");
         assert!(text.contains("chown -R nestbox"), "{text}");
         assert!(text.contains("nestbox-desktop-install.sh"), "{text}");
         assert!(text.contains("> /usr/local/bin/nestbox-desktop"), "{text}");
         assert!(text.contains("> /usr/local/bin/nestbox-display"), "{text}");
-        assert!(text.contains("> /usr/local/bin/nestbox-desktop-mcp"), "{text}");
+        assert!(
+            text.contains("> /usr/local/bin/nestbox-desktop-mcp"),
+            "{text}"
+        );
         let plain = plan(PackageManager::Apt, &["vim"]);
         assert_ne!(
             content_hash(&desktop, &resources(), &[], SUPERVISOR_PROGRAM),
@@ -2558,9 +2615,18 @@ mod tests {
     fn every_install_kind_renders_a_step() {
         let cases = [
             (PackInstall::None, "No install step"),
-            (PackInstall::Script("https://example.test/i.sh".into()), "nestbox-install.sh"),
-            (PackInstall::Npm("@scope/pkg@1.2.3".into()), "npm install --global"),
-            (PackInstall::Pip("pkg==1.0".into()), "python3 -m pip install"),
+            (
+                PackInstall::Script("https://example.test/i.sh".into()),
+                "nestbox-install.sh",
+            ),
+            (
+                PackInstall::Npm("@scope/pkg@1.2.3".into()),
+                "npm install --global",
+            ),
+            (
+                PackInstall::Pip("pkg==1.0".into()),
+                "python3 -m pip install",
+            ),
             (
                 PackInstall::Binary {
                     url: "https://example.test/tool".into(),
@@ -2625,18 +2691,29 @@ mod tests {
 
     #[test]
     fn the_persisted_home_directories_are_created_and_the_supervisor_started() {
-        let request = render(&plan(PackageManager::Apt, &["vim"]), "nestbox-recipe/dev-box:abc")
-            .expect("request");
-        assert!(request.dockerfile.contains(
-            "RUN mkdir -p '/home/nestbox' '/home/nestbox/.hermes'"
-        ));
-        assert!(request
-            .dockerfile
-            .contains("ENTRYPOINT [\"/usr/local/bin/nestbox-entrypoint\"]"));
+        let request = render(
+            &plan(PackageManager::Apt, &["vim"]),
+            "nestbox-recipe/dev-box:abc",
+        )
+        .expect("request");
+        assert!(
+            request
+                .dockerfile
+                .contains("RUN mkdir -p '/home/nestbox' '/home/nestbox/.hermes'")
+        );
+        assert!(
+            request
+                .dockerfile
+                .contains("ENTRYPOINT [\"/usr/local/bin/nestbox-entrypoint\"]")
+        );
         assert!(request.dockerfile.contains("ENV HOME=/home/nestbox"));
         assert!(request.dockerfile.contains("WORKDIR /home/nestbox"));
         // Every script ships, or the entrypoint execs a file that does not exist.
-        let names: Vec<&str> = request.files.iter().map(|(name, _)| name.as_str()).collect();
+        let names: Vec<&str> = request
+            .files
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
         assert_eq!(
             names,
             vec![
@@ -2649,7 +2726,10 @@ mod tests {
         // The supervisor program is a real Python file, not an empty placeholder:
         // a truncated include would still build and only fail at run time.
         let (_, program) = &request.files[2];
-        assert!(program.starts_with("#!/usr/bin/env python3"), "the program needs its shebang");
+        assert!(
+            program.starts_with("#!/usr/bin/env python3"),
+            "the program needs its shebang"
+        );
         assert!(program.contains("NESTBOX_SUPERVISOR_ID"));
 
         let (_, entrypoint) = &request.files[0];
@@ -2659,7 +2739,10 @@ mod tests {
         // The supervisor is the same generator the agents API answers with, so
         // the image and the API cannot disagree about what is running.
         let (_, supervisor) = &request.files[1];
-        assert!(supervisor.starts_with("#!/bin/bash\n"), "the kernel needs the shebang");
+        assert!(
+            supervisor.starts_with("#!/bin/bash\n"),
+            "the kernel needs the shebang"
+        );
         assert!(supervisor.contains("mkdir -p /home/nestbox"));
         assert!(supervisor.contains("    sleep infinity &"));
         assert!(supervisor.contains("while true; do"));
@@ -2678,10 +2761,15 @@ mod tests {
             credential_ref: None,
         }];
         let text = dockerfile(&plan).expect("a valid repository renders");
-        let trust = text.find("install -y --no-install-recommends ca-certificates")
+        let trust = text
+            .find("install -y --no-install-recommends ca-certificates")
             .expect("the trust store is installed before the repository");
-        let keyring = text.find("/etc/apt/keyrings/nestbox-artgate.asc").expect("keyring written");
-        let list = text.find("/etc/apt/sources.list.d/nestbox-artgate.list").expect("repo written");
+        let keyring = text
+            .find("/etc/apt/keyrings/nestbox-artgate.asc")
+            .expect("keyring written");
+        let list = text
+            .find("/etc/apt/sources.list.d/nestbox-artgate.list")
+            .expect("repo written");
         let install = text
             .find("apt-get install -y --no-install-recommends nginx")
             .expect("install step");
@@ -2692,7 +2780,10 @@ mod tests {
         let encoded = dockerfile_payload(
             "deb [signed-by=/etc/apt/keyrings/nestbox-artgate.asc] https://packages.example.test/apt stable main\n",
         );
-        assert!(text.contains(&encoded), "the source line is carried as one line");
+        assert!(
+            text.contains(&encoded),
+            "the source line is carried as one line"
+        );
     }
 
     #[test]
@@ -2724,8 +2815,18 @@ mod tests {
 
     #[test]
     fn the_content_hash_is_stable_for_the_same_recipe() {
-        let a = content_hash(&plan(PackageManager::Apt, &["vim"]), &resources(), &[], SUPERVISOR_PROGRAM);
-        let b = content_hash(&plan(PackageManager::Apt, &["vim"]), &resources(), &[], SUPERVISOR_PROGRAM);
+        let a = content_hash(
+            &plan(PackageManager::Apt, &["vim"]),
+            &resources(),
+            &[],
+            SUPERVISOR_PROGRAM,
+        );
+        let b = content_hash(
+            &plan(PackageManager::Apt, &["vim"]),
+            &resources(),
+            &[],
+            SUPERVISOR_PROGRAM,
+        );
         assert_eq!(a, b);
         assert_eq!(a.len(), 64);
         assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
@@ -2746,17 +2847,31 @@ mod tests {
 
     #[test]
     fn one_changed_field_changes_the_hash() {
-        let base = content_hash(&plan(PackageManager::Apt, &["vim"]), &resources(), &[], SUPERVISOR_PROGRAM);
+        let base = content_hash(
+            &plan(PackageManager::Apt, &["vim"]),
+            &resources(),
+            &[],
+            SUPERVISOR_PROGRAM,
+        );
 
-        let more_packages =
-            content_hash(&plan(PackageManager::Apt, &["vim", "git"]), &resources(), &[], SUPERVISOR_PROGRAM);
+        let more_packages = content_hash(
+            &plan(PackageManager::Apt, &["vim", "git"]),
+            &resources(),
+            &[],
+            SUPERVISOR_PROGRAM,
+        );
         assert_ne!(base, more_packages);
 
         let mut other_resources = resources();
         other_resources.cpu_limit = 3.0;
         assert_ne!(
             base,
-            content_hash(&plan(PackageManager::Apt, &["vim"]), &other_resources, &[], SUPERVISOR_PROGRAM)
+            content_hash(
+                &plan(PackageManager::Apt, &["vim"]),
+                &other_resources,
+                &[],
+                SUPERVISOR_PROGRAM
+            )
         );
 
         let mount = ProjectMount {
@@ -2766,17 +2881,30 @@ mod tests {
         };
         assert_ne!(
             base,
-            content_hash(&plan(PackageManager::Apt, &["vim"]), &resources(), &[mount], SUPERVISOR_PROGRAM)
+            content_hash(
+                &plan(PackageManager::Apt, &["vim"]),
+                &resources(),
+                &[mount],
+                SUPERVISOR_PROGRAM
+            )
         );
 
         let mut another_agent = plan(PackageManager::Apt, &["vim"]);
         another_agent.agents[0].instance = "other".into();
-        assert_ne!(base, content_hash(&another_agent, &resources(), &[], SUPERVISOR_PROGRAM));
+        assert_ne!(
+            base,
+            content_hash(&another_agent, &resources(), &[], SUPERVISOR_PROGRAM)
+        );
     }
 
     #[test]
     fn the_image_tag_carries_the_name_and_the_hash() {
-        let hash = content_hash(&plan(PackageManager::Apt, &["vim"]), &resources(), &[], SUPERVISOR_PROGRAM);
+        let hash = content_hash(
+            &plan(PackageManager::Apt, &["vim"]),
+            &resources(),
+            &[],
+            SUPERVISOR_PROGRAM,
+        );
         let tag = image_tag("dev-box", &hash);
         assert!(tag.starts_with("nestbox-recipe/dev-box:"));
         assert_eq!(tag.len(), "nestbox-recipe/dev-box:".len() + 64);
@@ -2784,10 +2912,7 @@ mod tests {
 
     #[test]
     fn the_install_kinds_bring_what_they_need() {
-        assert_eq!(
-            prerequisites(&[InstallKind::Npm]),
-            vec!["nodejs", "npm"]
-        );
+        assert_eq!(prerequisites(&[InstallKind::Npm]), vec!["nodejs", "npm"]);
         // A script installer alone still needs `git`: the payload is usually a
         // repository, and Hermes stops with "git is required" without it.
         assert_eq!(
@@ -2896,7 +3021,9 @@ mod tests {
             std::sync::Arc::new(crate::events::bus::LocalBus::new());
         let ctx = ServiceContext::new(pool.clone(), runtime, bus, std::env::temp_dir());
 
-        let mut scope = TenantScope::begin(&pool, environment_id).await.expect("scope");
+        let mut scope = TenantScope::begin(&pool, environment_id)
+            .await
+            .expect("scope");
         let job = job_store::create(
             &mut scope,
             JobKind::RecipeBuild,
@@ -2922,22 +3049,36 @@ mod tests {
                 success: true,
             })
         };
-        let outcome =
-            build_with_progress(&ctx, environment_id, job.id, build, Duration::from_millis(10))
-                .await
-                .expect("the fake build answers");
+        let outcome = build_with_progress(
+            &ctx,
+            environment_id,
+            job.id,
+            build,
+            Duration::from_millis(10),
+        )
+        .await
+        .expect("the fake build answers");
         assert!(outcome.success);
 
         // The line the success path writes once the build is over.
-        let mut scope = TenantScope::begin(&pool, environment_id).await.expect("scope");
-        job_store::log(&mut scope, job.id, "info", &format!("Built {}.", outcome.tag))
+        let mut scope = TenantScope::begin(&pool, environment_id)
             .await
-            .expect("the closing line");
+            .expect("scope");
+        job_store::log(
+            &mut scope,
+            job.id,
+            "info",
+            &format!("Built {}.", outcome.tag),
+        )
+        .await
+        .expect("the closing line");
         scope.commit().await.expect("commit");
 
         // Insertion order, not timestamp order: two lines written in the same
         // microsecond must still be read as they happened.
-        let mut scope = TenantScope::begin(&pool, environment_id).await.expect("scope");
+        let mut scope = TenantScope::begin(&pool, environment_id)
+            .await
+            .expect("scope");
         let lines: Vec<String> =
             sqlx::query_scalar("SELECT message FROM job_logs WHERE job_id = $1 ORDER BY id")
                 .bind(job.id)
@@ -2959,7 +3100,9 @@ mod tests {
             "a silent build must still say it is running: {lines:?}"
         );
 
-        let mut cleanup = TenantScope::begin(&pool, environment_id).await.expect("scope");
+        let mut cleanup = TenantScope::begin(&pool, environment_id)
+            .await
+            .expect("scope");
         sqlx::query("DELETE FROM jobs WHERE id = $1")
             .bind(job.id)
             .execute(cleanup.connection())
@@ -3012,7 +3155,9 @@ pub async fn recreate_in_place(
                 "This sandbox does not say which recipe it was made from.",
             )
         })?;
-    let recipe = store::get(&mut scope, recipe_id).await.map_err(recipe_error)?;
+    let recipe = store::get(&mut scope, recipe_id)
+        .await
+        .map_err(recipe_error)?;
     // The mode is read from the row, not from a request: the container is replaced after a move,
     // and a mode the operator did not choose is a silent policy change.
     let mode = crate::store::postgres::policies::egress_mode_for_sandbox(&mut scope, sandbox.id)
@@ -3024,16 +3169,29 @@ pub async fn recreate_in_place(
         .await
         .map_err(ApiError::from)?
         .filter(|proxy| proxy.enabled);
-    let mounts = crate::services::persist_service::mount_specs_for_sandbox(&mut scope, sandbox.id).await?;
+    let mounts =
+        crate::services::persist_service::mount_specs_for_sandbox(&mut scope, sandbox.id).await?;
     let memory_limit = sandbox
         .spec
         .get("memory_limit")
         .and_then(|value| value.as_str())
         .unwrap_or("1g")
         .to_string();
-    let cpu_limit = sandbox.spec.get("cpu_limit").and_then(|value| value.as_f64()).unwrap_or(1.0);
-    let pids_limit = sandbox.spec.get("pids_limit").and_then(|value| value.as_i64()).unwrap_or(256);
-    let gpu_count = sandbox.spec.get("gpu_count").and_then(|value| value.as_u64()).unwrap_or(0) as u32;
+    let cpu_limit = sandbox
+        .spec
+        .get("cpu_limit")
+        .and_then(|value| value.as_f64())
+        .unwrap_or(1.0);
+    let pids_limit = sandbox
+        .spec
+        .get("pids_limit")
+        .and_then(|value| value.as_i64())
+        .unwrap_or(256);
+    let gpu_count = sandbox
+        .spec
+        .get("gpu_count")
+        .and_then(|value| value.as_u64())
+        .unwrap_or(0) as u32;
     let supervisor = reissue_supervisor_token(&mut scope, &sandbox).await?;
     crate::store::postgres::audit::record(
         &mut scope,
@@ -3084,7 +3242,9 @@ pub async fn recreate_in_place(
         };
     // The same derivation `instantiate` uses, so a container created here reaches the proxy the
     // stored mode says it should and nothing else.
-    if let Some(proxy) = crate::services::sandbox_service::sandbox_proxy_url(mode, egress_exit.as_ref()) {
+    if let Some(proxy) =
+        crate::services::sandbox_service::sandbox_proxy_url(mode, egress_exit.as_ref())
+    {
         environment.extend(crate::services::sandbox_service::egress_environment_for(
             &proxy,
             mode,
@@ -3097,14 +3257,20 @@ pub async fn recreate_in_place(
             "NESTBOX_SUPERVISOR_STATE".to_string(),
             crate::domain::builder::supervisor_state_directory(),
         ));
-        environment.push(("NESTBOX_SUPERVISOR_ID".to_string(), supervisor_id.to_string()));
+        environment.push((
+            "NESTBOX_SUPERVISOR_ID".to_string(),
+            supervisor_id.to_string(),
+        ));
         environment.push(("NESTBOX_SUPERVISOR_TOKEN".to_string(), token.clone()));
         environment.push((
             "NESTBOX_CONTROL_URL".to_string(),
             std::env::var("NESTBOX_CONTROL_URL")
                 .unwrap_or_else(|_| "http://control-api:8000".to_string()),
         ));
-        crate::services::sandbox_service::add_env_url_bypass_vec(&mut environment, "NESTBOX_CONTROL_URL");
+        crate::services::sandbox_service::add_env_url_bypass_vec(
+            &mut environment,
+            "NESTBOX_CONTROL_URL",
+        );
         environment.push(("NESTBOX_TOOLS".to_string(), recipe.tools.join(",")));
     }
 
@@ -3139,10 +3305,21 @@ pub async fn recreate_in_place(
             // Every agent the recipe holds gets its files written again, so a container created on
             // another node starts with the same configuration, MCP attachments included. Best
             // effort, as for any sandbox: a failure is logged, not fatal.
-            let mut packs: Vec<String> = recipe.agents.iter().map(|agent| agent.pack_key.clone()).collect();
+            let mut packs: Vec<String> = recipe
+                .agents
+                .iter()
+                .map(|agent| agent.pack_key.clone())
+                .collect();
             packs.dedup();
             for pack in packs {
-                if let Err(error) = crate::services::sandbox_service::reconfigure_pack(ctx, principal, settled.id, Some(&pack)).await {
+                if let Err(error) = crate::services::sandbox_service::reconfigure_pack(
+                    ctx,
+                    principal,
+                    settled.id,
+                    Some(&pack),
+                )
+                .await
+                {
                     tracing::warn!(sandbox = %settled.name, pack, code = error.code.0, "could not write the agent files after the recreate");
                 }
             }
@@ -3150,7 +3327,13 @@ pub async fn recreate_in_place(
         }
         Err(error) => {
             tracing::error!(sandbox = %name, error = %error, "the in-place recreate failed");
-            settle(ctx, sandbox, SandboxStatus::Failed, SandboxHealth::Unhealthy).await?;
+            settle(
+                ctx,
+                sandbox,
+                SandboxStatus::Failed,
+                SandboxHealth::Unhealthy,
+            )
+            .await?;
             Err(ApiError::internal(
                 "The sandbox could not be created again; its container is gone. Create it again from its recipe.",
             )
@@ -3174,7 +3357,11 @@ async fn reissue_supervisor_token(
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let mut hasher = Sha256::new();
     hasher.update(token.as_bytes());
-    let hash: String = hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+    let hash: String = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     sqlx::query("UPDATE supervisors SET token_hash = $2 WHERE id = $1")
         .bind(supervisor_id)
         .bind(&hash)

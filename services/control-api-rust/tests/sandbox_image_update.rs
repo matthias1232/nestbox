@@ -19,9 +19,7 @@ use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use nestbox_control_api::domain::auth::{CredentialSource, Principal, Role};
-use nestbox_control_api::domain::builder::{
-    AgentSpec, HomeMode, Persistence, ResourceLimits,
-};
+use nestbox_control_api::domain::builder::{AgentSpec, HomeMode, Persistence, ResourceLimits};
 use nestbox_control_api::domain::pagination::ListParams;
 use nestbox_control_api::error::ErrorCode;
 use nestbox_control_api::runtime::fake::FakeRuntime;
@@ -91,7 +89,9 @@ async fn pool() -> Option<PgPool> {
     }
     let url = std::env::var("TEST_DATABASE_URL").ok()?;
     let options = PgConnectOptions::from_str(&url).ok()?;
-    sqlx::PgPool::connect_with(options.database(DATABASE)).await.ok()
+    sqlx::PgPool::connect_with(options.database(DATABASE))
+        .await
+        .ok()
 }
 
 async fn environment_id(pool: &PgPool) -> Uuid {
@@ -249,7 +249,10 @@ async fn updating_the_image_recreates_the_container_on_the_recipes_new_build() {
         .await
         .expect("read");
     assert_eq!(
-        detail.runtime.as_ref().map(|facts| facts.image_update_available),
+        detail
+            .runtime
+            .as_ref()
+            .map(|facts| facts.image_update_available),
         Some(true)
     );
 
@@ -257,8 +260,14 @@ async fn updating_the_image_recreates_the_container_on_the_recipes_new_build() {
         .await
         .expect("the image is updated");
     assert_eq!(updated.image, new_tag);
-    assert_eq!(updated.spec["image_content_hash"], serde_json::json!(new_hash));
-    assert_eq!(updated.spec["recipe_revision"], serde_json::json!(recipe.revision));
+    assert_eq!(
+        updated.spec["image_content_hash"],
+        serde_json::json!(new_hash)
+    );
+    assert_eq!(
+        updated.spec["recipe_revision"],
+        serde_json::json!(recipe.revision)
+    );
 
     // The container was created on the new image, with the sandbox's identity.
     let specs = runtime.created_specs();

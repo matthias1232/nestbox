@@ -141,7 +141,11 @@ fn mask_key_value(input: &str, key: &str) -> String {
 
         let quoted = value_start < input.len()
             && (input.as_bytes()[value_start] == b'"' || input.as_bytes()[value_start] == b'\'');
-        let quote = if quoted { Some(input.as_bytes()[value_start]) } else { None };
+        let quote = if quoted {
+            Some(input.as_bytes()[value_start])
+        } else {
+            None
+        };
         let inner_start = if quoted { value_start + 1 } else { value_start };
 
         let tail = &input[inner_start..];
@@ -482,7 +486,10 @@ mod tests {
     #[test]
     fn a_github_token_is_masked_without_a_key_name() {
         let out = redact("clone with ghp_16C7e42F292c6912E7710c838347Ae178B4a now");
-        assert!(!out.contains("16C7e42F292c6912E7710c838347Ae178B4a"), "{out}");
+        assert!(
+            !out.contains("16C7e42F292c6912E7710c838347Ae178B4a"),
+            "{out}"
+        );
     }
 
     #[test]
@@ -536,7 +543,10 @@ mod tests {
         assert!(!redact(&spaced).contains(HASH), "{spaced}");
         // The runner writes lowercase hex; an uppercase run is not that shape.
         let upper = format!("Built {IMAGE}:{}", HASH.to_ascii_uppercase());
-        assert!(!redact(&upper).contains(&HASH.to_ascii_uppercase()), "{upper}");
+        assert!(
+            !redact(&upper).contains(&HASH.to_ascii_uppercase()),
+            "{upper}"
+        );
     }
 
     #[test]
