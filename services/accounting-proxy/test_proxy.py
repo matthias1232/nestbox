@@ -25,12 +25,17 @@ import unittest
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
+from urllib.parse import parse_qs, urlsplit
 
 import server as proxy
 
 ACCOUNTING_TOKEN = "node-token"
 SANDBOX = "sbx-0001"
 AGENT = "agent-0001"
+# The proof a path carries. The stand-in control API below issues exactly this mac
+# for one sandbox and refuses everything else, so a test that forgets it gets the
+# same `401` a sandbox would.
+MAC = "0123456789abcdef"
 
 
 class _Quiet(BaseHTTPRequestHandler):
@@ -135,6 +140,22 @@ class ControlHandler(_Quiet):
                 "payload": {},
             }
         )
+        if self.path.startswith("/api/v1/internal/accounting/upstreams/"):
+            parts = urlsplit(self.path)
+            name = parts.path.rsplit("/", 1)[-1]
+            mac = (parse_qs(parts.query).get("mac") or [""])[0]
+            # Like the real control API: the mac is compared per sandbox, and a
+            # wrong or missing one is `401` with no list.
+            if self.server.macs.get(name) != mac:  # type: ignore[attr-defined]
+                self._status(401)
+                return
+            self._json(
+                {
+                    "sandbox": name,
+                    "upstreams": self.server.upstreams.get(name, []),  # type: ignore[attr-defined]
+                }
+            )
+            return
         if self.path.startswith("/api/v1/internal/accounting/models/"):
             answer = self.server.models  # type: ignore[attr-defined]
             if answer is None:
@@ -188,6 +209,10 @@ class Stub:
         self.server.requests = []  # type: ignore[attr-defined]
         self.server.calls = []  # type: ignore[attr-defined]
         self.server.models = None  # type: ignore[attr-defined]
+        # What the stand-in control API knows: one mac per sandbox, and the
+        # upstreams that sandbox may reach.
+        self.server.macs = {}  # type: ignore[attr-defined]
+        self.server.upstreams = {}  # type: ignore[attr-defined]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
 
@@ -218,6 +243,10 @@ class ProxyTest(unittest.TestCase):
         cls.control = Stub(ControlHandler)
         cls.control.server.inspect_status = 200  # type: ignore[attr-defined]
         cls.control.server.inspect = inspect_decision  # type: ignore[attr-defined]
+        cls.control.server.macs = {SANDBOX: MAC}  # type: ignore[attr-defined]
+        cls.control.server.upstreams = {  # type: ignore[attr-defined]
+            SANDBOX: [cls.anthropic.base, cls.openai.base, cls.default.base]
+        }
 
         cls.saved = proxy.CONFIG
         proxy.CONFIG = cls.config()
@@ -258,9 +287,20 @@ class ProxyTest(unittest.TestCase):
             stub.requests.clear()
         self.control.calls.clear()
         self.control.server.inspect_status = 200  # type: ignore[attr-defined]
+        self.control.server.macs = {SANDBOX: MAC}  # type: ignore[attr-defined]
+        self.control.server.upstreams = {  # type: ignore[attr-defined]
+            SANDBOX: [self.anthropic.base, self.openai.base, self.default.base]
+        }
+        # The proxy caches an allow list for 10 s; a test that changes it must not
+        # see the previous test's answer.
+        proxy._UPSTREAMS.clear()
         proxy.CONFIG = self.config()
 
     # -- helpers ------------------------------------------------------------
+
+    def uid(self, path: str, name: str = SANDBOX, mac: str = MAC) -> str:
+        """The path with a sandbox's proof in front of it."""
+        return f"/s/{name}.{mac}{path}"
 
     def post(
         self,
@@ -268,7 +308,10 @@ class ProxyTest(unittest.TestCase):
         payload: object,
         headers: dict[str, str] | None = None,
         raw: bytes | None = None,
+        identity: bool = True,
     ) -> tuple[int, dict[str, str], bytes]:
+        if identity and not path.startswith(("/s/", "/c/", "/healthz")):
+            path = self.uid(path)
         body = raw if raw is not None else json.dumps(payload).encode()
         sent = {"Content-Type": "application/json"}
         sent.update(headers or {})
@@ -280,7 +323,9 @@ class ProxyTest(unittest.TestCase):
         connection.close()
         return result
 
-    def get(self, path: str) -> tuple[int, bytes]:
+    def get(self, path: str, identity: bool = True) -> tuple[int, bytes]:
+        if identity and not path.startswith(("/s/", "/c/", "/healthz")):
+            path = self.uid(path)
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
         connection.request("GET", path)
         response = connection.getresponse()
@@ -358,26 +403,199 @@ class ProxyTest(unittest.TestCase):
         row = self.wait_row(endpoint=path)
         self.assertEqual(row["provider"], "gemini")
 
-    def test_the_upstream_header_overrides_the_path(self) -> None:
+    def test_a_sandbox_cannot_choose_its_upstream_with_a_header(self) -> None:
+        # The header used to win over the path. A sandbox does not hold it: the
+        # dialect decides, even when the header names a destination that would have
+        # been allowed anyway.
         self.post(
             "/v1/chat/completions",
             {"model": "gpt-override", "messages": [{"role": "user", "content": "hi"}]},
             headers={"X-Nestbox-Upstream": self.default.base},
         )
+        self.assertEqual(self.default.requests, [], "the header must not move the request")
+        self.assertEqual(len(self.openai.requests), 1)
+        row = self.wait_row(model="gpt-override")
+        self.assertEqual(row["provider"], "openai")
+        self.assertEqual(row["sandbox"], SANDBOX, "the row names the sandbox the path proved")
+
+    def test_an_operator_with_the_token_may_still_choose_an_upstream(self) -> None:
+        self.post(
+            "/v1/chat/completions",
+            {"model": "gpt-operator", "messages": [{"role": "user", "content": "hi"}]},
+            headers={
+                "X-Nestbox-Upstream": self.default.base,
+                "X-Nestbox-Accounting-Token": ACCOUNTING_TOKEN,
+            },
+        )
         self.assertEqual(len(self.default.requests), 1)
         self.assertEqual(self.openai.requests, [])
-        # The override moves the request; the dialect still describes the body.
-        self.assertEqual(self.wait_row(model="gpt-override")["provider"], "openai")
+        self.assertNotIn(
+            "x-nestbox-accounting-token",
+            self.default.requests[0]["headers"],
+            "the operator token is ours and stays here",
+        )
 
-    def test_a_bad_upstream_header_is_refused(self) -> None:
-        status, _, body = self.post(
+    def test_a_bad_upstream_header_is_ignored_for_a_sandbox(self) -> None:
+        status, _, _ = self.post(
             "/v1/chat/completions",
             {"model": "gpt-bad-header", "messages": [{"role": "user", "content": "hi"}]},
             headers={"X-Nestbox-Upstream": "file:///etc/passwd"},
         )
+        self.assertEqual(status, 200)
+        self.assertEqual(len(self.openai.requests), 1)
+
+    def test_the_operator_path_still_refuses_a_non_http_upstream(self) -> None:
+        status, _, body = self.post(
+            "/v1/chat/completions",
+            {"model": "gpt-bad-operator", "messages": [{"role": "user", "content": "hi"}]},
+            headers={
+                "X-Nestbox-Upstream": "file:///etc/passwd",
+                "X-Nestbox-Accounting-Token": ACCOUNTING_TOKEN,
+            },
+        )
         self.assertEqual(status, 400)
         self.assertEqual(json.loads(body)["error"]["code"], "upstream.invalid")
         self.assertEqual(self.openai.requests, [])
+
+    # -- the allow list -----------------------------------------------------
+
+    def test_an_upstream_the_control_plane_did_not_configure_is_refused(self) -> None:
+        status, _, body = self.post(
+            self.uid("/u/http/example.com/v1/messages"),
+            {"model": "escape", "messages": [{"role": "user", "content": "hi"}]},
+            identity=False,
+        )
+        self.assertEqual(status, 403)
+        self.assertEqual(json.loads(body)["error"]["code"], "upstream.not_allowed")
+        self.assertEqual(self.anthropic.requests, [], "nothing may be forwarded")
+        self.assertEqual(
+            [
+                call
+                for call in self.control.calls
+                if call["path"] == "/api/v1/internal/accounting/record"
+            ],
+            [],
+            "a refusal is not an accounting row",
+        )
+        self.assertEqual(
+            [
+                call
+                for call in self.control.calls
+                if call["path"] == "/api/v1/internal/accounting/denied"
+            ],
+            [
+                {
+                    "path": "/api/v1/internal/accounting/denied",
+                    "authorization": f"Bearer {ACCOUNTING_TOKEN}",
+                    "payload": {
+                        "sandbox": SANDBOX,
+                        "host": "example.com",
+                        "port": 80,
+                        "protocol": "tcp",
+                    },
+                }
+            ],
+            "the refusal must reach the alert list",
+        )
+
+    def test_the_same_refusal_holds_with_the_upstream_header_set(self) -> None:
+        status, _, body = self.post(
+            self.uid("/u/http/example.com/v1/messages"),
+            {"model": "escape-header", "messages": [{"role": "user", "content": "hi"}]},
+            headers={"X-Nestbox-Upstream": "http://example.com"},
+            identity=False,
+        )
+        self.assertEqual(status, 403)
+        self.assertEqual(json.loads(body)["error"]["code"], "upstream.not_allowed")
+        self.assertEqual(self.anthropic.requests, [])
+
+    def test_a_configured_upstream_in_the_path_is_relayed(self) -> None:
+        host = self.anthropic.base.split("://")[1]
+        status, _, _ = self.post(
+            self.uid(f"/u/http/{host}/v1/messages"),
+            {"model": "claude-allowed", "messages": [{"role": "user", "content": "hi"}]},
+            identity=False,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual([r["path"] for r in self.anthropic.requests], ["/v1/messages"])
+
+    def test_a_sandbox_without_a_mac_is_refused_before_anything_else(self) -> None:
+        status, _, body = self.post(
+            "/v1/messages",
+            {"model": "no-mac", "messages": [{"role": "user", "content": "hi"}]},
+            identity=False,
+        )
+        self.assertEqual(status, 401)
+        self.assertEqual(json.loads(body)["error"]["code"], "sandbox.unauthenticated")
+        self.assertEqual(self.anthropic.requests, [])
+        self.assertEqual(self.rows(), [], "no proof, no row")
+
+    def test_a_wrong_mac_is_refused_and_nothing_is_booked(self) -> None:
+        for mac in ("ffffffffffffffff", "0123456789abcde", ""):
+            status, _, body = self.post(
+                self.uid("/v1/messages", mac=mac),
+                {"model": "wrong-mac", "messages": [{"role": "user", "content": "hi"}]},
+                identity=False,
+            )
+            self.assertEqual(status, 401, mac)
+            self.assertEqual(json.loads(body)["error"]["code"], "sandbox.unauthenticated")
+        self.assertEqual(self.anthropic.requests, [])
+        self.assertEqual(self.rows(), [])
+
+    def test_a_proven_sandbox_with_nothing_configured_is_refused(self) -> None:
+        self.control.server.upstreams = {SANDBOX: []}  # type: ignore[attr-defined]
+        proxy._UPSTREAMS.clear()
+        status, _, body = self.post(
+            "/v1/messages",
+            {"model": "nothing-configured", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        self.assertEqual(status, 403)
+        self.assertEqual(json.loads(body)["error"]["code"], "upstream.not_allowed")
+        self.assertEqual(self.anthropic.requests, [])
+
+    def test_an_unreachable_control_api_refuses_rather_than_guesses(self) -> None:
+        proxy._UPSTREAMS.clear()
+        with mock.patch.object(proxy, "control_get", side_effect=proxy.ControlError("down")):
+            status, _, body = self.post(
+                "/v1/messages",
+                {"model": "control-down", "messages": [{"role": "user", "content": "hi"}]},
+            )
+        self.assertEqual(status, 401)
+        self.assertEqual(json.loads(body)["error"]["code"], "sandbox.unauthenticated")
+        self.assertEqual(self.anthropic.requests, [])
+
+    def test_a_deny_event_that_cannot_be_sent_does_not_change_the_answer(self) -> None:
+        with mock.patch.object(proxy, "control_post", side_effect=proxy.ControlError("down")):
+            status, _, body = self.post(
+                self.uid("/u/http/example.com/v1/messages"),
+                {"model": "deny-drop", "messages": [{"role": "user", "content": "hi"}]},
+                identity=False,
+            )
+        self.assertEqual(status, 403)
+        self.assertEqual(json.loads(body)["error"]["code"], "upstream.not_allowed")
+
+    def test_the_allow_list_cache_stays_bounded(self) -> None:
+        proxy._UPSTREAMS.clear()
+        for index in range(proxy.UPSTREAMS_MAX + 8):
+            # Valid shape, wrong value: the stand-in control API answers 401, which
+            # is cached like any other answer.
+            proxy.allowed_upstreams(SANDBOX, f"{index:016x}")
+        self.assertLessEqual(len(proxy._UPSTREAMS), proxy.UPSTREAMS_MAX)
+
+    def test_a_mac_in_a_path_is_redacted_from_a_log_line(self) -> None:
+        self.assertEqual(
+            proxy.redact_path("/s/claude-01.0123456789abcdef/u/http/example.com/v1/messages"),
+            "/s/claude-01.<mac>/u/http/example.com/v1/messages",
+        )
+        self.assertEqual(
+            proxy.redact_path("/s/claude-01.0123456789abcdef"),
+            "/s/claude-01.<mac>",
+        )
+        self.assertEqual(
+            proxy.redact_path("/v1/messages"),
+            "/v1/messages",
+            "a path without a proof is unchanged",
+        )
 
     def test_a_path_with_no_upstream_configured_is_refused(self) -> None:
         proxy.CONFIG = replace(self.config(), default_upstream="")
@@ -677,34 +895,63 @@ def inspect_decision(content: str) -> dict:
 
 
 class SplitIdentityTests(unittest.TestCase):
-    """The sandbox rides in the path because the egress proxy drops headers."""
+    """The sandbox and its proof ride in the path, because the egress proxy drops headers."""
 
     def test_a_sandbox_prefix_is_read_and_stripped(self):
         self.assertEqual(
+            proxy.split_identity("/s/claude-01.0123456789abcdef/v1/messages?beta=1"),
+            ("claude-01", "0123456789abcdef", None, "/v1/messages?beta=1", False),
+        )
+
+    def test_a_prefix_without_a_mac_names_the_sandbox_and_proves_nothing(self):
+        self.assertEqual(
             proxy.split_identity("/s/claude-01/v1/messages?beta=1"),
-            ("claude-01", None, "/v1/messages?beta=1", False),
+            ("claude-01", "", None, "/v1/messages?beta=1", False),
+        )
+
+    def test_a_dot_in_the_name_is_not_a_mac(self):
+        self.assertEqual(
+            proxy.split_identity("/s/sbx.0001/v1/models"),
+            ("sbx.0001", "", None, "/v1/models", False),
+        )
+        self.assertEqual(
+            proxy.split_sandbox("sbx.0001.0123456789abcdef"),
+            ("sbx.0001", "0123456789abcdef"),
+        )
+        self.assertEqual(
+            proxy.split_sandbox("sbx.0001.0123456789ABCDEF"),
+            ("sbx.0001.0123456789ABCDEF", ""),
+            "uppercase is not the shape the control plane writes",
         )
 
     def test_an_upstream_can_follow_the_sandbox(self):
         self.assertEqual(
-            proxy.split_identity("/s/a/u/https/llm.example.com:443/v1/chat/completions"),
-            ("a", "https://llm.example.com:443", "/v1/chat/completions", False),
+            proxy.split_identity(
+                "/s/a.0123456789abcdef/u/https/llm.example.com:443/v1/chat/completions"
+            ),
+            (
+                "a",
+                "0123456789abcdef",
+                "https://llm.example.com:443",
+                "/v1/chat/completions",
+                False,
+            ),
         )
 
     def test_a_router_prefix_is_read_and_stripped(self):
         self.assertEqual(
-            proxy.split_identity("/s/box1/r/v1/chat/completions"),
-            ("box1", None, "/v1/chat/completions", True),
+            proxy.split_identity("/s/box1.0123456789abcdef/r/v1/chat/completions"),
+            ("box1", "0123456789abcdef", None, "/v1/chat/completions", True),
         )
 
     def test_the_router_marker_comes_right_after_the_sandbox(self):
         self.assertEqual(
-            proxy.split_identity("/s/a/r/x/v1/messages"),
-            ("a", None, "/x/v1/messages", True),
+            proxy.split_identity("/s/a.0123456789abcdef/r/x/v1/messages"),
+            ("a", "0123456789abcdef", None, "/x/v1/messages", True),
         )
         self.assertEqual(
-            proxy.split_identity("/s/a/u/https/h.example.com/r/v1/models"),
-            ("a", "https://h.example.com", "/v1/models", True),
+            proxy.split_identity("/s/a.0123456789abcdef/u/https/h.example.com/r/v1/models"),
+            ("a", "0123456789abcdef", "https://h.example.com", "/v1/models", True),
         )
 
     def test_a_malformed_prefix_is_no_prefix(self):
@@ -712,8 +959,8 @@ class SplitIdentityTests(unittest.TestCase):
             self.assertIsNone(proxy.split_identity(raw), raw)
 
     def test_a_bad_upstream_scheme_stays_in_the_path(self):
-        found = proxy.split_identity("/s/a/u/file/etc/passwd")
-        self.assertEqual(found, ("a", None, "/u/file/etc/passwd", False))
+        found = proxy.split_identity("/s/a.0123456789abcdef/u/file/etc/passwd")
+        self.assertEqual(found, ("a", "0123456789abcdef", None, "/u/file/etc/passwd", False))
 
 
 def grants(base: str, default: str | None = "fast") -> dict:
@@ -885,16 +1132,26 @@ class RouterTest(unittest.TestCase):
         self.upstream.requests.clear()
         self.control.calls.clear()
         self.control.server.models = None  # type: ignore[attr-defined]
+        self.control.server.macs = {"box1": MAC}  # type: ignore[attr-defined]
+        self.control.server.upstreams = {"box1": [self.upstream.base]}  # type: ignore[attr-defined]
         proxy._ROUTES.clear()
+        proxy._UPSTREAMS.clear()
 
     # -- helpers ------------------------------------------------------------
+
+    def uid(self, path: str, name: str = "box1", mac: str = MAC) -> str:
+        """The path with a sandbox's proof in front of it."""
+        return f"/s/{name}.{mac}{path}"
 
     def post(
         self,
         path: str,
         payload: object,
         headers: dict[str, str] | None = None,
+        identity: bool = True,
     ) -> tuple[int, dict[str, str], bytes]:
+        if identity and not path.startswith(("/s/", "/c/", "/healthz")):
+            path = self.uid(path)
         body = json.dumps(payload).encode()
         sent = {"Content-Type": "application/json"}
         sent.update(headers or {})
@@ -906,7 +1163,9 @@ class RouterTest(unittest.TestCase):
         connection.close()
         return result
 
-    def get(self, path: str) -> tuple[int, bytes]:
+    def get(self, path: str, identity: bool = True) -> tuple[int, bytes]:
+        if identity and not path.startswith(("/s/", "/c/", "/healthz")):
+            path = self.uid(path)
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
         connection.request("GET", path)
         response = connection.getresponse()
@@ -936,7 +1195,7 @@ class RouterTest(unittest.TestCase):
 
     def test_the_model_list_names_the_granted_models(self) -> None:
         with self.granted():
-            status, body = self.get("/s/box1/r/v1/models")
+            status, body = self.get(self.uid("/r/v1/models", name="box1"))
         self.assertEqual(status, 200)
         answer = json.loads(body)
         self.assertEqual(answer["object"], "list")
@@ -948,7 +1207,7 @@ class RouterTest(unittest.TestCase):
     def test_the_grants_are_fetched_with_the_node_token_and_cached(self) -> None:
         self.control.server.models = grants(self.upstream.base)  # type: ignore[attr-defined]
         for _ in range(2):
-            status, body = self.get("/s/box1/r/v1/models")
+            status, body = self.get(self.uid("/r/v1/models", name="box1"))
             self.assertEqual(status, 200)
             self.assertEqual(
                 [entry["id"] for entry in json.loads(body)["data"]], ["fast", "smart"]
@@ -963,14 +1222,14 @@ class RouterTest(unittest.TestCase):
         self.assertEqual(fetches[0]["authorization"], f"Bearer {ACCOUNTING_TOKEN}")
 
     def test_a_control_api_without_grants_lists_nothing(self) -> None:
-        status, body = self.get("/s/box1/r/v1/models")
+        status, body = self.get(self.uid("/r/v1/models", name="box1"))
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body), {"object": "list", "data": []})
 
     def test_a_granted_model_is_routed_with_its_own_key(self) -> None:
         with self.granted():
             status, _, _ = self.post(
-                "/s/box1/r/v1/chat/completions",
+                self.uid("/r/v1/chat/completions", name="box1"),
                 {"model": "fast", "messages": [{"role": "user", "content": "hi"}]},
                 headers={"Authorization": "Bearer sandbox-own"},
             )
@@ -983,7 +1242,7 @@ class RouterTest(unittest.TestCase):
     def test_the_callers_credential_stays_when_the_grant_has_none(self) -> None:
         with self.granted():
             self.post(
-                "/s/box1/r/v1/chat/completions",
+                self.uid("/r/v1/chat/completions", name="box1"),
                 {"model": "smart", "messages": [{"role": "user", "content": "hi"}]},
                 headers={"Authorization": "Bearer sandbox-own"},
             )
@@ -994,7 +1253,7 @@ class RouterTest(unittest.TestCase):
     def test_the_default_model_is_used_when_the_body_names_none(self) -> None:
         with self.granted():
             self.post(
-                "/s/box1/r/v1/chat/completions",
+                self.uid("/r/v1/chat/completions", name="box1"),
                 {"messages": [{"role": "user", "content": "hi"}]},
             )
         self.assertEqual(
@@ -1004,7 +1263,7 @@ class RouterTest(unittest.TestCase):
     def test_the_upstream_header_cannot_override_a_grant(self) -> None:
         with self.granted():
             status, _, _ = self.post(
-                "/s/box1/r/v1/chat/completions",
+                self.uid("/r/v1/chat/completions", name="box1"),
                 {"model": "smart", "messages": [{"role": "user", "content": "hi"}]},
                 headers={"X-Nestbox-Upstream": self.control.base},
             )
@@ -1014,7 +1273,7 @@ class RouterTest(unittest.TestCase):
     def test_an_ungranted_model_is_a_404_and_is_not_forwarded(self) -> None:
         with self.granted():
             status, _, body = self.post(
-                "/s/box1/r/v1/chat/completions",
+                self.uid("/r/v1/chat/completions", name="box1"),
                 {"model": "gpt-9", "messages": [{"role": "user", "content": "hi"}]},
             )
         self.assertEqual(status, 404)
@@ -1028,7 +1287,7 @@ class RouterTest(unittest.TestCase):
     def test_a_routed_request_still_gets_an_accounting_row(self) -> None:
         with self.granted():
             self.post(
-                "/s/box1/r/v1/chat/completions",
+                self.uid("/r/v1/chat/completions", name="box1"),
                 {"model": "fast", "messages": [{"role": "user", "content": "hi"}]},
             )
         row = self.wait_row(endpoint="/v1/chat/completions")
@@ -1142,7 +1401,12 @@ class ClusterFailoverTest(unittest.TestCase):
                 self.assertEqual(data["who"], "good")
                 self.assertEqual(response.getheader("x-nestbox-cluster-member"), "good")
                 self.assertGreater(proxy._UNHEALTHY[("cz", "dead")], time.monotonic())
-            self.assertEqual(rows[-1]["detail"]["install_id"], "good")
+                # The row is posted after the client has its answer, so wait for it
+                # inside the patch: the same shape as `wait_row`.
+                deadline = time.monotonic() + 5.0
+                while not rows and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertEqual(rows[-1]["detail"]["install_id"], "good")
         finally:
             front.shutdown()
             good.shutdown()

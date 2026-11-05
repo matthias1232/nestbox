@@ -586,11 +586,14 @@ def assert_mode(sandbox_id: str, name: str, agent: str, mode: str) -> None:
              f"{agent} carries no gateway key the launcher strips, so the probe proves nothing")
     elif mode == "gateway":
         base = seen.get(base_key, "unset") if base_key else "unset"
-        routed = f"/s/{name}/" in base
+        # The path must name the sandbox *and* prove it: `/s/<name>.<mac>/…`, where
+        # the mac is the 16 hex characters the control plane derives. Without it the
+        # accounting proxy answers 401 and the agent looks offline (ADR 0073).
+        routed = re.search(rf"/s/{re.escape(name)}\.[0-9a-f]{{16}}(?:/|$)", base) is not None
         check(f"launcher environment ({mode})", credential_state(agent, seen) == "set" and routed,
-              f"credential set, {base_key}={base} (the accounting proxy route for {name})",
+              f"credential set, {base_key}={base} (the proven accounting proxy route for {name})",
               f"credential {credential_state(agent, seen)}, {base_key}={base}; expected a credential and a base "
-              f"URL routed through the accounting proxy as /s/{name}/…")
+              f"URL routed through the accounting proxy as /s/{name}.<mac>/…")
     else:
         base = seen.get(base_key, "unset") if base_key else "unset"
         check(f"launcher environment ({mode})", credential_state(agent, seen) == "unset" and base == "unset",

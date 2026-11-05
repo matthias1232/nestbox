@@ -18,7 +18,9 @@ alert leaves, and closing the window refuses it again; (7) the same for
 the runtime really has: a lookup that worked before the rule and fails after it,
 with the event on channel ``dns``, where the sandbox resolves names, and a proxy
 request refused with ``reason: rule`` on channel ``tunnel`` where it does not;
-(9) Chrome loads the page through its debugging port without ``net::ERR_*``.
+(9) Chrome loads the page through its debugging port without ``net::ERR_*``;
+(10) the accounting proxy refuses a relay it was not configured for, and the refusal is an
+alert on channel ``accounting`` (ADR 0073).
 
 How a command reaches the inside of the sandbox follows the sandbox's runtime,
 which ``setup-sandbox`` reads from its row: a ``docker`` sandbox runs it through
@@ -1223,6 +1225,180 @@ def check_page() -> str:
     )
 
 
+
+# ---------------------------------------------------------------------------
+# Step 10: the accounting proxy is not a way around the chain
+# ---------------------------------------------------------------------------
+
+ACCOUNTING_PROBE = r'''
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+from urllib.parse import urlsplit
+
+# The sandbox's own model base URL is the identity: the control plane wrote the
+# sandbox's name and its mac into it, and nothing else in the container has them.
+# A pack with no model endpoint (a desktop) has none; the script then passes the
+# proxy origin and the name, and only the refusals can be shown.
+KEYS = ("OPENAI_BASE_URL", "ANTHROPIC_BASE_URL", "OPENAI_API_BASE")
+
+def base_url():
+    for key in KEYS:
+        value = os.environ.get(key, "")
+        if "/s/" in value:
+            return key, value
+    return "", ""
+
+def call(url, headers=None):
+    """One GET that ignores the sandbox's proxy: the point is the direct hop."""
+    request = urllib.request.Request(url, headers=headers or {}, method="GET")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=20) as answer:
+            return answer.status, answer.read(4096).decode("utf-8", "replace")
+    except urllib.error.HTTPError as error:
+        return error.code, error.read(4096).decode("utf-8", "replace")
+    except Exception as error:  # noqa: BLE001 - the step reports what happened
+        return 0, "%s: %s" % (type(error).__name__, error)
+
+arg_origin = sys.argv[1] if len(sys.argv) > 1 else ""
+arg_name = sys.argv[2] if len(sys.argv) > 2 else ""
+key, base = base_url()
+name, mac, origin = arg_name, "", arg_origin
+if base:
+    parts = urlsplit(base)
+    found = re.search(r"/s/([A-Za-z0-9][A-Za-z0-9._-]*?)(\.[0-9a-f]{16})?(?=/|$)", parts.path)
+    if found:
+        name, mac = found.group(1), (found.group(2) or "")
+        origin = "%s://%s" % (parts.scheme, parts.netloc)
+if not origin or not name:
+    print(json.dumps({"error": "no accounting proxy origin and no sandbox name"}))
+    raise SystemExit(0)
+
+# A mac that is not this sandbox's: the same 16 hex digits with the first one
+# changed, so it is wrong rather than a different, valid proof.
+wrong = ("f" if not mac.endswith("f") else "0") + mac[2:] if mac else "ffffffffffffffff"
+own = "/s/%s%s" % (name, mac)
+foreign = "%s%s/u/http/example.com/" % (origin, own)
+own_answer = call(foreign)
+no_mac = call("%s/s/%s/u/http/example.com/" % (origin, name))
+wrong_mac = call("%s/s/%s.%s/u/http/example.com/" % (origin, name, wrong))
+print(json.dumps({
+    "env": key or "(none)",
+    "name": name,
+    "origin": origin,
+    "has_mac": bool(mac),
+    "own_status": own_answer[0],
+    "own_body": own_answer[1][:200],
+    "no_mac_status": no_mac[0],
+    "no_mac_body": no_mac[1][:200],
+    "wrong_mac_status": wrong_mac[0],
+    "wrong_mac_body": wrong_mac[1][:200],
+}))
+'''
+
+def accounting_origin() -> str:
+    """Where a sandbox of this runtime reaches the accounting proxy."""
+    if RUNTIME == "openshell":
+        return "http://host.openshell.internal:18099"
+    return "http://accounting-proxy:8099"
+
+def check_accounting_bypass() -> str:
+    """Step 10: the accounting proxy refuses what it was not configured for.
+
+    Probes from inside the sandbox, with the sandbox's own model base URL as the
+    identity — so the run proves the real value the agent uses, not one the script
+    made up:
+
+    1. its own proven prefix with a foreign upstream (`/u/http/example.com/`) is
+       refused and `Example Domain` never arrives;
+    2. its name with a mac that is not its own is refused;
+    3. its name without a mac is refused.
+
+    With a mac the refusal is `403 upstream.not_allowed` and it must appear in
+    `/alerts` on channel `accounting`: a relay that was refused and left no trace
+    would be a refusal nobody can answer. A sandbox whose pack has no model
+    endpoint (a desktop) carries no proof, so only the two `401`s can be shown
+    there; the step then warns instead of pretending it proved the rest — run it
+    on an agent sandbox (`claude-01`) for the full set.
+
+    Nothing is created, so nothing has to be undone.
+    """
+    code, out, err = exec_py(
+        ACCOUNTING_PROBE, argument=f"{accounting_origin()} {SANDBOX_NAME}", timeout=120
+    )
+    assert code == 0, (
+        "the probe did not run inside the sandbox: "
+        f"{(err.strip().splitlines() or ['no output'])[-1][:200]}"
+    )
+    line = [row for row in out.splitlines() if row.strip().startswith("{")]
+    assert line, f"the probe printed no result: {(out + err)[:200]}"
+    result = json.loads(line[-1])
+    assert not result.get("error"), result["error"]
+
+    # Before ADR 0073 every one of these answered 200 with `Example Domain` in the
+    # body: the request left the appliance with no decision and no row.
+    probes = [
+        ("without a mac", result["no_mac_status"], result["no_mac_body"]),
+        ("with a foreign mac", result["wrong_mac_status"], result["wrong_mac_body"]),
+    ]
+    if result["has_mac"]:
+        probes.append(
+            ("with a foreign upstream", result["own_status"], result["own_body"])
+        )
+    for label, status, body in probes:
+        assert status != 200, (
+            f"the accounting proxy relayed {HOST} {label} (HTTP {status}): the bypass is open. "
+            f"{body[:120]!r}"
+        )
+        assert "Example Domain" not in body, f"{HOST} arrived {label}, so the request went out"
+
+    assert result["no_mac_status"] == 401, (
+        f"a path without a mac answered {result['no_mac_status']}, wanted 401"
+    )
+    assert result["wrong_mac_status"] == 401, (
+        f"a path with a foreign mac answered {result['wrong_mac_status']}, wanted 401"
+    )
+
+    if not result["has_mac"]:
+        raise Warning(
+            f"{result['name']} carries no model base URL, so it has no proof to present: the "
+            f"proxy answered 401 for {HOST} with no mac and with a foreign one (before ADR 0073 "
+            "both answered 200). Run this step on an agent sandbox (claude-01) for the 403 and "
+            "the alert, which need a mac"
+        )
+
+    own = result["own_status"]
+    assert own == 403, (
+        f"the accounting proxy answered {own} for a foreign upstream "
+        f"({result['own_body'][:120]!r}), wanted 403 upstream.not_allowed"
+    )
+
+    # The refusal has to be visible where an operator looks. Both the egress
+    # refusal and this one are rows for the same host; the channel tells them apart.
+    started = time.monotonic()
+    row = None
+    while time.monotonic() - started < ALERT_SETTLE:
+        for candidate in alert_rows(HOST):
+            if str(candidate.get("channel")) == "accounting":
+                row = candidate
+                break
+        if row is not None:
+            break
+        time.sleep(1)
+    assert row is not None, (
+        f"no alert on channel 'accounting' for {HOST} within {ALERT_SETTLE} s of the refusal: "
+        f"{newest_row(HOST)}"
+    )
+    return (
+        "the accounting proxy refused a foreign upstream under this sandbox's own proof (403, no "
+        "page), and refused a path without a mac and with a foreign one (401 each); the refusal is "
+        f"an alert on channel accounting (count {row.get('count')})"
+    )
+
 # ---------------------------------------------------------------------------
 # The run
 # ---------------------------------------------------------------------------
@@ -1329,6 +1505,7 @@ def main() -> int:
         ("allow-all", check_allow_all),
         ("dns-deny", check_dns_deny),
         ("chrome-page", check_page),
+        ("accounting-bypass", check_accounting_bypass),
     ]
     try:
         run("setup-sandbox", resolve_sandbox)

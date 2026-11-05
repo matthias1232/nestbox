@@ -412,6 +412,16 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/internal/accounting/models/{sandbox}",
             get(model_grants::internal_models),
         )
+        // ... and where it may relay to at all, which the mac in its path proves (ADR 0073).
+        .route(
+            "/api/v1/internal/accounting/upstreams/{sandbox}",
+            get(accounting::internal_upstreams),
+        )
+        // A relay the accounting proxy refused, so an operator can answer it.
+        .route(
+            "/api/v1/internal/accounting/denied",
+            post(accounting::internal_denied),
+        )
         // Content privacy (DLP): policy, a filter test, incidents, purge.
         .route(
             "/api/v1/privacy/settings",

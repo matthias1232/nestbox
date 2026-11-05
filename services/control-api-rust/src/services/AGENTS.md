@@ -69,7 +69,7 @@ that push (ADR 0053).
 | `auth_service.rs` | Login, logout, session validation, principal building |
 | `access_control.rs` | Permission evaluation and the refusal message |
 | `sandbox_service.rs` | Lifecycle, placement, bulk actions, and the proxy environment every sandbox receives; the list and detail compare a recipe sandbox's stored image with the recipe's current reference and report `image_update_available`, and `update_image` stores that reference and recreates the container in place |
-| `provider_service.rs` | Provider profiles with their probe status, the pending profile an install creates (by container name locally, by overlay address on a joined node), the in-use check on delete, and the reachable-only inference environment a sandbox receives |
+| `provider_service.rs` | Provider profiles with their probe status, the pending profile an install creates (by container name locally, by overlay address on a joined node), the in-use check on delete, and the reachable-only inference environment a sandbox receives. `environment_for_sandbox` appends the sandbox's accounting mac to the model base URLs last, so both the `/u/` and the `/r` form carry it (ADR 0073) |
 | `agent_service.rs` | Agents inside a sandbox: which packs may join, homes and their persistence, the supervisor command |
 | `policy_service.rs` | Validation, diff, scope rules, global override, and the egress decider (`check`: windows, rules, one evidence row; `authenticate_node`; `deployment`); `relay_proxy_hop` keeps the gateway's proxy hop a blind relay rather than an inspected endpoint |
 | `telemetry_service.rs` | Ingest (one event, and the proxy's access-log batch with bodies and MCP calls, including the `would_deny` verdict), live publish, history queries; `pull_openshell_events` keeps a consecutive-failure counter, debug for three tries then one warning (reset on success); honours `sandboxes.telemetry_mute_until` / `telemetry_mute_bodies_until` (B11), and a full mute still stores a denied network or DNS event without its bodies (P09, ADR 0066 addendum) |
@@ -367,7 +367,7 @@ uses to find it.
 | Service | Question it answers |
 |---|---|
 | `agent_auth_service` | which agent signs in how, how a change reaches a running agent, the sign-in rules that follow the mode, and the restart that waits for an idle agent |
-| `agent_launch_service` | the launcher, agentctl and env.sh written into a sandbox |
+| `agent_launch_service` | the launcher, agentctl and env.sh written into a sandbox; and the sandbox's accounting mac, its allow list and the refusal event the accounting proxy reports |
 | `agent_activity_service` | which tmux panes run an agent, and whether one is busy |
 | `egress_live_service` | switching a sandbox's proxy mode without a new container, the revert timer that switches it back (`revert_plan`, `revert_due`), and the `direct` exception that still rebuilds |
 | `agent_activity_service` | which tmux panes run an agent, whether one is busy, restarting a pane or a supervised agent, recent model traffic |
@@ -388,7 +388,7 @@ reinstall anything: the launcher reads `.nestbox/mode/<agent>` at start, and `wr
 that one line. `launcher_with_origin` puts the model base URLs' origin on `accounting-proxy:8099`
 in the launcher's gateway branch when the egress proxy shows this sandbox runs on Docker: the
 deploy-wide accounting address names the gateway and does not resolve in a container, so only the
-origin changes and the `/s/<sandbox>/…` path stays (ADR 0069). It is written into the launcher and
+origin changes and the `/s/<sandbox>.<mac>/…` path stays (ADR 0069, ADR 0073). It is written into the launcher and
 never into `env.sh`: the launcher is selected per mode, while `env.sh` is sourced by every login
 shell and holds only what is true in both modes — PATH, the proxy, the trust bundle (ADR 0055).
 `policy_service::sync_openshell_policies` pushes each sandbox's compiled policy and, while the rules
@@ -438,7 +438,7 @@ Control Center services (Wave 0 stubs returning `ApiError::internal("not built: 
 | `accounting_service.rs` | Request accounting: what a request used, what it cost, and what a window |
 | `agent_activity_service.rs` | What the agents in a sandbox are doing right now: their tmux panes, whether a |
 | `agent_auth_service.rs` | Switching an agent between the user's own subscription and the gateway; `run_pending_restarts` retries a waiting restart, warns at most once per 10 minutes per sandbox and agent, and clears the flag after 12 attempts with `node.runtime_unavailable` |
-| `agent_launch_service.rs` | The launcher inside a sandbox that starts each agent in its chosen sign-in |
+| `agent_launch_service.rs` | The launcher inside a sandbox that starts each agent in its chosen sign-in mode; also the accounting proxy's view of a sandbox — `sandbox_mac` (the truncated HMAC over its id under `vault_key`), `accounting_upstreams` (the bases it may relay to, and the `401` for a wrong mac), `record_refusal` (one `network` deny, channel `accounting`) and `mac_rewrite_for` (the launcher block that repairs a base URL written before the proof existed) (ADR 0073) |
 | `audit_service.rs` | Reading the audit trail. |
 | `backup_service.rs` | Backup and restore of persistent roots. |
 | `cudax_service.rs` | CUDA-X catalogue and per-node installation. |

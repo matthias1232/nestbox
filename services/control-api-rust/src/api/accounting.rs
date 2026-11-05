@@ -6,7 +6,7 @@
 //! count, a cost and a decision.
 
 use axum::Json;
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use serde::Deserialize;
 use utoipa::ToSchema;
@@ -512,6 +512,71 @@ async fn sandbox_id_by_name(
     id.ok_or_else(|| {
         ApiError::not_found(ErrorCode::NOT_FOUND, "No such sandbox in this environment.")
     })
+}
+
+// --- internal: what the proxy may relay, and the refusal it saw ------------
+
+/// The query of the upstreams call: the mac the sandbox path carries.
+#[derive(Debug, Deserialize)]
+pub struct UpstreamQuery {
+    #[serde(default)]
+    pub mac: Option<String>,
+}
+
+/// The upstream bases one sandbox may reach, for the accounting proxy.
+///
+/// The sandbox proves itself in the query: the mac is the value its own model base
+/// URLs carry, and a caller without the right one gets `401` before a single base
+/// is named (ADR 0073). The proxy caches the answer for 10 s, so this is called at
+/// most once per 10 s per sandbox.
+pub async fn internal_upstreams(
+    State(state): State<AppState>,
+    Path(sandbox): Path<String>,
+    Query(query): Query<UpstreamQuery>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    authorised(&headers)?;
+    let answer = crate::services::agent_launch_service::accounting_upstreams(
+        &state.services,
+        &sandbox,
+        query.mac.as_deref(),
+    )
+    .await?;
+    Ok(Json(answer))
+}
+
+/// One relay the accounting proxy refused.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct DeniedBody {
+    /// The sandbox whose request was refused, as the (now proven) path named it.
+    pub sandbox: String,
+    /// The destination that was asked for and is not allowed.
+    pub host: String,
+    #[serde(default)]
+    pub port: Option<i32>,
+    #[serde(default)]
+    pub protocol: Option<String>,
+}
+
+/// Record one refused relay as a `network` deny event, channel `accounting`.
+///
+/// A refusal has to leave a trace an operator can answer, so it enters the same
+/// telemetry path as a refusal at the egress proxy and reaches `GET /alerts`.
+pub async fn internal_denied(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<DeniedBody>,
+) -> Result<StatusCode, ApiError> {
+    authorised(&headers)?;
+    crate::services::agent_launch_service::record_refusal(
+        &state.services,
+        &body.sandbox,
+        &body.host,
+        body.port,
+        body.protocol.as_deref().unwrap_or("tcp"),
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]
