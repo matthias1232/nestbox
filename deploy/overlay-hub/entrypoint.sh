@@ -40,7 +40,17 @@ iptables -t nat -C POSTROUTING -o "$IFACE" -j MASQUERADE 2>/dev/null || iptables
 # the hub's services but nothing beyond it (ADR 0057). The overlay-to-overlay DROP above stays
 # rule #1: forwarding is allowed only between the overlay and whatever the hub itself uses.
 SUBNET="${HUB_IP%.*}.0/16"
-sysctl -w net.ipv4.ip_forward=1 >/dev/null
+# Forwarding is the host's setting, not this container's: Docker mounts
+# /proc/sys read-only even with NET_ADMIN, so `sysctl -w` answers "permission
+# denied" and `set -e` stopped the hub in a restart loop. The rules below are
+# installed either way; when the host has forwarding off, strict-locked nodes
+# reach the hub and nothing beyond it, which is worth one clear line.
+if [ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || echo 0)" != "1" ]; then
+  sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
+  if [ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || echo 0)" != "1" ]; then
+    echo "overlay-hub: net.ipv4.ip_forward is off on the host and this container cannot set it; a node with the strict egress lock will not reach anything beyond the hub. Set it on the host: sysctl -w net.ipv4.ip_forward=1" >&2
+  fi
+fi
 iptables -C FORWARD -i "$IFACE" ! -o "$IFACE" -j ACCEPT 2>/dev/null || iptables -I FORWARD 2 -i "$IFACE" ! -o "$IFACE" -j ACCEPT
 iptables -C FORWARD -o "$IFACE" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || iptables -I FORWARD 2 -o "$IFACE" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 iptables -t nat -C POSTROUTING -s "$SUBNET" ! -o "$IFACE" -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s "$SUBNET" ! -o "$IFACE" -j MASQUERADE
