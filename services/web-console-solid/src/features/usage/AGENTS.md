@@ -9,6 +9,9 @@
 
 Two rules the screen keeps: a missing price is `n/a`, and what an API key cost is
 never added to what a signed-in account (Claude, Codex) would cost at list price.
+"Missing" is `null` on the wire — the accounting service writes `NULL`, never `0`,
+for a call it could not price — so `money()` prints `n/a` for every non-number and
+`0.00` only for a zero the server really sent. `format.test.js` pins both rules.
 The numbers come from `GET /accounting/usage`, filled by the egress proxy reading
 model answers (inspecting modes) and by the accounting proxy.
 

@@ -38,6 +38,21 @@ checks this for every `Dockerfile` here; it runs without Docker.
 | `ubuntu-dev/` | the plain Ubuntu base a recipe starts from |
 | `test_sandbox_identity.py` | the sandbox identity rule, over every `Dockerfile` |
 
+## What every agent image carries
+
+Every image here that a **sandbox workload** runs (the `nestbox` uid 10001) carries
+`tmux` — the console's terminal tabs attach to their own session — and `graphify`,
+the local knowledge-graph MCP server. The `graphify` registry row (migration
+`0046`) has `packs = {}`, so it is offered in every pack, and a stdio server runs
+*inside* the sandbox: without the command on the image's `PATH` the server cannot
+start. The pin is `graphifyy==0.7.5` everywhere; a silent upgrade would change the
+graph format an agent reads. The Debian images use a venv in `/opt/graphify` (PEP
+668); the Alpine `git` image installs into the system Python, because Alpine does
+not mark itself externally managed.
+
+`mcp-hub/` and `media-mcp/` are services, not sandbox workloads (they run as
+`mcp` and `media`), so they carry neither.
+
 ## Running the tests
 
 ```bash
