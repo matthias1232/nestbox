@@ -18,6 +18,14 @@
 //                               awaited); it is sampled every `interval` ms, and a step that never
 //                               turns true fails with the last value it returned. Defaults:
 //                               timeout 15000, interval 250.
+//   { "expectPopout": { "url": "<part of the address>", "selector": "<css>", "timeout": <ms> } }
+//                               a new window the page opened has that address and that element;
+//                               it is closed again, so a scenario leaves no window behind
+//
+// A dialog the page raises (a `confirm` before a destructive action) is accepted and printed as
+// DIALOG, because the renderer is blocked until somebody answers and a click that stays pending
+// proves nothing. A click on an SVG element (a topology card is one) dispatches a MouseEvent:
+// SVG elements have no `click()` of their own.
 //
 // Tests find bugs, so this runner never repairs a page: a FAIL is reported, a screenshot is
 // written to /tmp/cc-smoke/<name>.png, and the process exits 1. Console errors are listed with
@@ -35,7 +43,8 @@
 // env: LOGIN_EMAIL, LOGIN_PASSWORD, MEMBER_EMAIL, MEMBER_PASSWORD, SMOKE_BASE, SMOKE_OUT,
 //      CHROME (path to the headless binary), SMOKE_STOP=1 (stop at the first failing step),
 //      SMOKE_RETRY=0 (do not retry a page the browser never rendered), SMOKE_DEBUG=1 (cookies,
-//      Set-Cookie headers, per-step state)
+//      Set-Cookie headers, per-step state), SMOKE_STACK=1 (the whole stack of an exception, not
+//      only its first line)
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
@@ -114,6 +123,12 @@ ws.onmessage = (message) => {
     pending.delete(data.id);
   } else if (data.method) {
     events.push(data);
+    // A page that asks "really?" blocks its own renderer until somebody answers; the smoke run
+    // answers yes and says so, because a click that silently stays pending proves nothing.
+    if (data.method === 'Page.javascriptDialogOpening') {
+      console.log(`DIALOG ${String(data.params?.message || '').slice(0, 100)} (accepted)`);
+      send('Page.handleJavaScriptDialog', { accept: true }, data.sessionId, 5000).catch(() => {});
+    }
   }
 };
 
@@ -186,6 +201,49 @@ async function open(path) {
     if (events.slice(mark).some((event) => event.method === 'Page.loadEventFired')) return;
   }
   throw new Error(`the page did not finish loading: ${path}`);
+}
+
+/**
+ * Check a window the page opened, then close it.
+ *
+ * A pop-out is a page of its own: its address contains `url` and the element `selector` appears
+ * in it before `timeout`. It is found through the browser's target list, because the page that
+ * opened it cannot reach into it. The window is closed again, so the next scenario starts with
+ * one tab and no leftover stream.
+ */
+async function checkPopout(spec) {
+  const url = String(fill(spec.url || ''));
+  const selector = String(spec.selector || '');
+  const timeout = Number(spec.timeout) || 20000;
+  const interval = Number(spec.interval) || 250;
+  const deadline = Date.now() + timeout;
+  let page = null;
+  while (!page) {
+    const list = await send('Target.getTargets');
+    page = (list?.targetInfos || []).find((info) => info.type === 'page'
+      && info.targetId !== targetId && String(info.url).includes(url));
+    if (page || Date.now() >= deadline) break;
+    await sleep(interval);
+  }
+  if (!page) return { ok: false, reason: `no new page with ${url} appeared within ${timeout} ms` };
+  try {
+    const attached = await send('Target.attachToTarget', { targetId: page.targetId, flatten: true });
+    const popSession = attached.sessionId;
+    await send('Runtime.enable', {}, popSession);
+    let last = null;
+    while (Date.now() < deadline) {
+      const answer = await send('Runtime.evaluate', {
+        expression: `!!document.querySelector(${JSON.stringify(selector)})`,
+        returnByValue: true,
+      }, popSession, 10000);
+      last = answer?.result?.value;
+      if (last === true) return { ok: true };
+      await sleep(interval);
+    }
+    return { ok: false, reason: `${selector} is not in the new page (${JSON.stringify(last)})` };
+  } finally {
+    await send('Target.closeTarget', { targetId: page.targetId }).catch(() => {});
+  }
 }
 
 /** Sign in through the API; the cookie stays in the profile for the following navigations. */
@@ -267,6 +325,9 @@ const describe = (step) => {
   if (kind === 'waitEval' && value && typeof value === 'object') {
     return `waitEval ${String(value.expr).slice(0, 60)}`;
   }
+  if (kind === 'expectPopout' && value && typeof value === 'object') {
+    return `expectPopout ${value.selector} in ${value.url}`;
+  }
   return `${kind} ${typeof value === 'string' ? value.slice(0, 90) : value}`;
 };
 
@@ -276,7 +337,9 @@ async function runStep(step) {
     const hit = await evaluate(`(() => {
       const el = document.querySelector(${JSON.stringify(step.click)});
       if (!el) return 'missing';
-      el.click();
+      // A topology card is an SVG <g>, which has no click() of its own.
+      if (typeof el.click === 'function') el.click();
+      else el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
       return 'clicked';
     })()`);
     return hit === 'clicked' ? { ok: true } : { ok: false, reason: 'no element matches' };
@@ -308,6 +371,9 @@ async function runStep(step) {
       await sleep(interval);
     }
     return { ok: false, reason: `still ${JSON.stringify(last)} after ${timeout} ms` };
+  }
+  if ('expectPopout' in step) {
+    return checkPopout(step.expectPopout);
   }
   if ('expectText' in step) {
     const text = await evaluate('document.body ? document.body.innerText : ""');
@@ -415,6 +481,7 @@ async function attemptScenario(scenario) {
   for (const exception of exceptions) {
     rows.push({ index: rows.length + 1, step: { exception: '' }, ok: false, reason: exception });
     console.log(`FAIL ${name} exception — ${String(exception).split('\n')[0]}`);
+    if (process.env.SMOKE_STACK) console.log(String(exception));
   }
   // A console message alone rarely says which line raised it, so each one is printed with its
   // stack in the scenario it belongs to: the count in the summary is only useful next to the

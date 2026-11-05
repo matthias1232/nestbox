@@ -755,6 +755,258 @@
     ]
   },
   {
+    "name": "22-views",
+    "path": "/",
+    "wait": 6000,
+    "note": "The three inventory views (Q4 row 7): each tab changes the tree. The view is read from the tab's aria-checked, the tree's root from the root row's data-kind. The infrastructure and workload views both start at the same data-center root, so the root kind alone does not separate them; the scenario asserts the checked tab, the root kind (data center, data center, organization) and the first child kind, which is what differs. The last step puts the sidebar back on Infra.",
+    "steps": [
+      {
+        "eval": "(() => { const tabs = [...document.querySelectorAll('.cc-view-tabs .nb-seg')]; const rows = [...document.querySelectorAll('.cc-tree .tree-row')]; return tabs.length === 3 && tabs[0].getAttribute('aria-checked') === 'true' && rows[0]?.dataset.kind === 'data_center' && rows.slice(1).some((row) => row.dataset.kind === 'site'); })()"
+      },
+      {
+        "click": ".cc-view-tabs .nb-seg:nth-child(2)"
+      },
+      {
+        "waitEval": {
+          "expr": "(() => { const tabs = [...document.querySelectorAll('.cc-view-tabs .nb-seg')]; const rows = [...document.querySelectorAll('.cc-tree .tree-row')]; return tabs[1].getAttribute('aria-checked') === 'true' && rows[0]?.dataset.kind === 'data_center' && rows.slice(1).some((row) => row.dataset.kind === 'user') && !rows.slice(1).some((row) => row.dataset.kind === 'site'); })()",
+          "timeout": 10000,
+          "interval": 250
+        }
+      },
+      {
+        "click": ".cc-view-tabs .nb-seg:nth-child(3)"
+      },
+      {
+        "waitEval": {
+          "expr": "(() => { const tabs = [...document.querySelectorAll('.cc-view-tabs .nb-seg')]; const rows = [...document.querySelectorAll('.cc-tree .tree-row')]; return tabs[2].getAttribute('aria-checked') === 'true' && rows[0]?.dataset.kind === 'organization' && rows.slice(1).some((row) => row.dataset.kind === 'model'); })()",
+          "timeout": 10000,
+          "interval": 250
+        }
+      },
+      {
+        "click": ".cc-view-tabs .nb-seg:nth-child(1)"
+      },
+      {
+        "waitEval": {
+          "expr": "(() => { const tabs = [...document.querySelectorAll('.cc-view-tabs .nb-seg')]; const rows = [...document.querySelectorAll('.cc-tree .tree-row')]; return tabs[0].getAttribute('aria-checked') === 'true' && rows[0]?.dataset.kind === 'data_center' && rows.slice(1).some((row) => row.dataset.kind === 'site'); })()",
+          "timeout": 10000,
+          "interval": 250
+        }
+      }
+    ]
+  },
+  {
+    "name": "23-model-remove",
+    "path": "/box/{{desktop01}}",
+    "wait": 8000,
+    "note": "Q4 row 4: a model granted in the workbox Models card and revoked again through the card, so the sandbox ends exactly as it was found. The grant is a sandbox grant on a name of its own, so the card offers Remove and no agent's model changes. The add form appears only after the provider's own model list has been read (which takes seconds), so the scenario waits for it instead of sleeping. The witness is the row plus the sandbox's effective list (GET /api/v1/sandboxes/{id}/models, the list the card shows); /models/offered lists what the provider serves and never changes when a grant is revoked, so it cannot witness a revoke.",
+    "steps": [
+      {
+        "eval": "(() => !![...document.querySelectorAll('.wb-card')].find((card) => card.querySelector('h2')?.textContent.trim() === 'Models'))()"
+      },
+      {
+        "eval": "(() => { const card = [...document.querySelectorAll('.wb-card')].find((card) => card.querySelector('h2')?.textContent.trim() === 'Models'); const button = card && card.querySelector('.wb-card-head button'); if (!button) return false; button.click(); return true; })()"
+      },
+      {
+        "waitEval": {
+          "expr": "(() => { const card = [...document.querySelectorAll('.wb-card')].find((card) => card.querySelector('h2')?.textContent.trim() === 'Models'); const input = card && card.querySelector('input[placeholder=\"the name the agents use\"]'); const select = card && card.querySelector('select'); return !!input && !!select && !!select.value; })()",
+          "timeout": 45000,
+          "interval": 500
+        }
+      },
+      {
+        "eval": "(() => { const card = [...document.querySelectorAll('.wb-card')].find((card) => card.querySelector('h2')?.textContent.trim() === 'Models'); const input = card && card.querySelector('input[placeholder=\"the name the agents use\"]'); if (!input) return false; input.focus(); return document.activeElement === input; })()"
+      },
+      {
+        "type": "smoke-r2-12-model"
+      },
+      {
+        "eval": "(() => { const card = [...document.querySelectorAll('.wb-card')].find((card) => card.querySelector('h2')?.textContent.trim() === 'Models'); const input = card && card.querySelector('input[placeholder=\"the name the agents use\"]'); if (!input || input.value !== 'smoke-r2-12-model') return false; const id = location.pathname.split('/').filter(Boolean).pop(); if (!/^[0-9a-f-]{36}$/.test(id)) return false; window.__smokeSandbox = id; return true; })()"
+      },
+      {
+        "eval": "(() => { const card = [...document.querySelectorAll('.wb-card')].find((card) => card.querySelector('h2')?.textContent.trim() === 'Models'); const button = card && card.querySelector('form.draft-card button[type=\"submit\"]'); if (!button) return false; button.click(); return true; })()"
+      },
+      {
+        "waitEval": {
+          "expr": "(() => !![...document.querySelectorAll('.wb-card tbody tr')].find((row) => row.querySelector('td strong')?.textContent.trim() === 'smoke-r2-12-model'))()",
+          "timeout": 20000,
+          "interval": 500
+        }
+      },
+      {
+        "eval": "(async () => { const answer = await fetch('/api/v1/sandboxes/' + window.__smokeSandbox + '/models', { headers: { 'x-nestbox-environment': '{{default}}' } }); if (answer.status !== 200) return false; const rows = await answer.json(); return Array.isArray(rows) && rows.some((row) => row.model_name === 'smoke-r2-12-model'); })()"
+      },
+      {
+        "eval": "(() => { const row = [...document.querySelectorAll('.wb-card tbody tr')].find((row) => row.querySelector('td strong')?.textContent.trim() === 'smoke-r2-12-model'); const button = row && row.querySelector('button.danger'); if (!button) return false; button.click(); return true; })()"
+      },
+      {
+        "waitEval": {
+          "expr": "(() => ![...document.querySelectorAll('.wb-card tbody tr')].find((row) => row.querySelector('td strong')?.textContent.trim() === 'smoke-r2-12-model'))()",
+          "timeout": 20000,
+          "interval": 500
+        }
+      },
+      {
+        "eval": "(async () => { const answer = await fetch('/api/v1/sandboxes/' + window.__smokeSandbox + '/models', { headers: { 'x-nestbox-environment': '{{default}}' } }); if (answer.status !== 200) return false; const rows = await answer.json(); return Array.isArray(rows) && !rows.some((row) => row.model_name === 'smoke-r2-12-model'); })()"
+      }
+    ]
+  },
+  {
+    "name": "24-topology",
+    "path": "/",
+    "wait": 6000,
+    "note": "Q4 row 8, three parts in one run. A sandbox that has no open refusal is picked from the tree, so its own counter starts at 0; one deny is ingested for it (a random host, so no earlier run's 15-minute window carries it) and its home-map card counts the refusal within 20 s without a reload, because the inventory follows the alert stream. A card click navigates (a site card opens the site page). The cluster graph's panel has the Policies button, which opens the policies view. The deny stays in telemetry, as in 21 and 22; the page is put back on Home. The cluster page is opened from the menu, the way a person reaches it; this build raises an uncaught TypeError there before the graph draws, which is a finding about the cluster page and not about the button (see reports/R2-12.md).",
+    "steps": [
+      {
+        "eval": "(async () => { const answer = await fetch('/api/v1/inventory/tree', { headers: { 'x-nestbox-environment': '{{default}}' } }); if (answer.status !== 200) return false; const tree = await answer.json(); let pick = null; (function walk(node) { if (!node || pick) return; if (node.kind === 'sandbox' && node.status === 'running' && !(Number(node.alerts) > 0)) pick = node; (node.children || []).forEach(walk); })(tree.root || tree); if (!pick) return false; const card = [...document.querySelectorAll('.home-map .topo-card')].find((item) => (item.getAttribute('aria-label') || '').startsWith('sandbox ' + pick.name + ',')); if (!card) return false; const read = () => Number(((card.querySelector('.card-state')?.textContent || '').match(/([0-9]+) alerts/) || [])[1] || 0); if (read() !== 0) return false; window.__smokeSandboxId = pick.id; window.__smokeCardName = pick.name; return true; })()"
+      },
+      {
+        "eval": "(async () => { const salt = Math.random().toString(36).slice(2, 8); const host = 'smoke-r212-topo-' + salt + '.example.org'; const uuid = () => 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => { const r = Math.random() * 16 | 0; const v = c === 'x' ? r : (r & 0x3 | 0x8); return v.toString(16); }); const body = { kind: 'network', id: uuid(), environment_id: '{{default}}', sandbox_id: window.__smokeSandboxId, ts: new Date().toISOString(), direction: 'outbound', protocol: 'tls', source: '10.0.0.2', destination: host, port: 443, decision: 'deny', channel: 'proxy', enforcement: 'enforced' }; const answer = await fetch('/api/v1/telemetry/ingest', { method: 'POST', headers: { 'content-type': 'application/json', 'x-csrf-token': window.__nestboxCsrf || '', 'x-nestbox-environment': '{{default}}' }, body: JSON.stringify(body) }); return answer.status === 202 || answer.status === 200; })()"
+      },
+      {
+        "waitEval": {
+          "expr": "(() => { const card = [...document.querySelectorAll('.home-map .topo-card')].find((item) => (item.getAttribute('aria-label') || '').startsWith('sandbox ' + window.__smokeCardName + ',')); if (!card) return false; const count = Number(((card.querySelector('.card-state')?.textContent || '').match(/([0-9]+) alerts/) || [])[1] || 0); return count >= 1; })()",
+          "timeout": 20000,
+          "interval": 500
+        }
+      },
+      {
+        "click": ".home-map .topo-card.kind-site"
+      },
+      {
+        "waitEval": {
+          "expr": "location.pathname.startsWith('/site/') && !!document.querySelector('.page')",
+          "timeout": 8000,
+          "interval": 250
+        }
+      },
+      {
+        "key": "ctrl+k"
+      },
+      {
+        "wait": 500
+      },
+      {
+        "type": "cluster health"
+      },
+      {
+        "wait": 2000
+      },
+      {
+        "key": "Enter"
+      },
+      {
+        "waitEval": {
+          "expr": "location.pathname === '/cluster' && document.querySelectorAll('.topo-card').length > 0",
+          "timeout": 15000,
+          "interval": 500
+        }
+      },
+      {
+        "click": ".topo-card.kind-sandbox"
+      },
+      {
+        "waitEval": {
+          "expr": "(() => { const panel = document.querySelector('.topo-panel'); return !!panel && panel.querySelectorAll('.actions button').length >= 2; })()",
+          "timeout": 5000,
+          "interval": 250
+        }
+      },
+      {
+        "click": ".topo-panel .actions button:nth-of-type(2)"
+      },
+      {
+        "waitEval": {
+          "expr": "location.pathname === '/policies' && document.body.innerText.includes('Network rules')",
+          "timeout": 8000,
+          "interval": 250
+        }
+      },
+      {
+        "key": "ctrl+k"
+      },
+      {
+        "wait": 500
+      },
+      {
+        "type": "home"
+      },
+      {
+        "wait": 2000
+      },
+      {
+        "key": "Enter"
+      },
+      {
+        "waitEval": {
+          "expr": "location.pathname === '/' && !!document.querySelector('.home-map')",
+          "timeout": 10000,
+          "interval": 250
+        }
+      }
+    ]
+  },
+  {
+    "name": "25-popout",
+    "path": "/sandboxes/{{desktop01}}?tab=console",
+    "wait": 8000,
+    "note": "Q4 row 13: both pop-outs are opened from the console toolbar, each new window is checked and closed again, so nothing is left behind. The console remembers the last mode per sandbox, so the scenario selects Shell first and does not depend on what an earlier scenario left. The shell pop-out must carry the xterm screen (.xterm-rows); the desktop pop-out must carry the noVNC <canvas>. A desktop stream that stays at 'Connecting\u2026' is reported, not hidden: the canvas exists before the stream answers.",
+    "steps": [
+      {
+        "click": ".console-toolbar .nb-seg:nth-child(1)"
+      },
+      {
+        "waitEval": {
+          "expr": "(() => !!document.querySelector('.xterm-rows') && !!document.querySelector('.console-toolbar [aria-label=\"Pop out\"]') && !!document.querySelector('.terminal-tab'))()",
+          "timeout": 30000,
+          "interval": 500
+        }
+      },
+      {
+        "click": ".console-toolbar [aria-label=\"Pop out\"]"
+      },
+      {
+        "expectPopout": {
+          "url": "/terminal/",
+          "selector": ".xterm-rows",
+          "timeout": 30000,
+          "interval": 500
+        }
+      },
+      {
+        "click": ".console-toolbar .nb-seg:nth-child(2)"
+      },
+      {
+        "waitEval": {
+          "expr": "!document.querySelector('.xterm-rows') && !!document.querySelector('canvas')",
+          "timeout": 25000,
+          "interval": 500
+        }
+      },
+      {
+        "click": ".console-toolbar [aria-label=\"Pop out\"]"
+      },
+      {
+        "expectPopout": {
+          "url": "/desktop",
+          "selector": "canvas",
+          "timeout": 30000,
+          "interval": 500
+        }
+      },
+      {
+        "click": ".console-toolbar .nb-seg:nth-child(1)"
+      },
+      {
+        "waitEval": {
+          "expr": "!!document.querySelector('.xterm-rows')",
+          "timeout": 25000,
+          "interval": 500
+        }
+      }
+    ]
+  },
+  {
     "name": "20-member",
     "path": "/my",
     "wait": 6000,

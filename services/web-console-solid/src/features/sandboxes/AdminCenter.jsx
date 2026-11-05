@@ -268,9 +268,9 @@ export default function AdminCenter(props) {
               <Show when={sandbox().runtime?.image_update_available}>
                 {' '}<span
                   class="badge warn"
-                  title={`Running ${sandbox().runtime?.image_id || 'an unknown image'}, this node serves ${sandbox().runtime?.current_image_id || 'an unknown image'} now`}
+                  title={`A newer image exists than the one this container was created with. Running ${sandbox().runtime?.image_id || 'an unknown image'}, this node serves ${sandbox().runtime?.current_image_id || 'an unknown image'} now. Choose Update image to move to it; a restart keeps the old one.`}
                 >
-                  <i />restart to update
+                  <i />update available
                 </span>
               </Show>{' '}
               · {sandbox().node_name || 'local'} · <span class="mono">{address()}</span>
