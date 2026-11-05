@@ -460,8 +460,8 @@ static_resources:
                               uri: http://control-api:8000
                               cluster: control_api
                               # The policy check is one database read; 1 s was too tight under
-                          # load and a timeout answers 403 with no decision and no alert.
-                          timeout: 3s
+                              # load and a timeout answers 403 with no decision and no alert.
+                              timeout: 3s
                             path_prefix: /api/v1/internal/policy/check
                             authorization_request:
                               headers_to_add:
