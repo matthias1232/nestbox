@@ -8,7 +8,7 @@
 // Allow 15 min (the one primary) · Allow now · Draft rule · Ignore. The table row keeps the
 // full answer list, because there is room for it.
 import { For, Show } from 'solid-js';
-import { answers, ageOf } from './alertAnswers.js';
+import { answers, ageOf, reasonNote } from './alertAnswers.js';
 import '../styles/primitives.css';
 
 // The card's four answers, in display order; the first one is the primary button.
@@ -78,6 +78,9 @@ export default function AlertPopup(props) {
               (<span class="mono">{props.alert.channel || 'refused'}</span>, {props.alert.count || 1}×)
             </span>
           </p>
+          <Show when={reasonNote(props.alert)}>
+            <p class="small muted">{reasonNote(props.alert)}</p>
+          </Show>
           {actions()}
         </div>
       }
@@ -87,7 +90,12 @@ export default function AlertPopup(props) {
         <td>
           <a href="#" onClick={openSandbox}>{props.alert.sandbox_name || 'sandbox'}</a>
         </td>
-        <td><span class="badge bad"><i />{props.alert.channel || 'refused'}</span></td>
+        <td>
+          <span class="badge bad"><i />{props.alert.channel || 'refused'}</span>
+          <Show when={reasonNote(props.alert)}>
+            <div class="small muted">{reasonNote(props.alert)}</div>
+          </Show>
+        </td>
         <td class="mono small">{props.alert.count || 1}× · {ageOf(props.alert.last_at)}</td>
         <td>{actions()}</td>
       </tr>

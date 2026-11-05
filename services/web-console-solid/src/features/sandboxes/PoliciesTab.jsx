@@ -11,6 +11,7 @@ import * as proxyApi from '../../api/proxies.js';
 import StatusBadge from '../../components/StatusBadge.jsx';
 import { NetworkRuleForm, DnsRuleForm } from '../policies/RuleForms.jsx';
 import { MODES as NETWORK_MODES } from '../workbox/network.js';
+import { gatewayEgressLimit } from './gatewayEgress.js';
 
 // What each mode means here, where an operator reads before choosing. The labels
 // come from `features/workbox/network.js`, so the user's card and this admin tab
@@ -68,6 +69,9 @@ export default function PoliciesTab(props) {
     <section class="tab-panel">
       <Show when={failure()}><p class="error">{failure()}</p></Show>
       <Show when={message()}><p class="notice">{message()}</p></Show>
+      <Show when={gatewayEgressLimit(props.sandbox)}>
+        <p class="small muted" data-testid="gateway-egress-limit">{gatewayEgressLimit(props.sandbox)}</p>
+      </Show>
 
       <h3>Policy</h3>
       <p class="small">

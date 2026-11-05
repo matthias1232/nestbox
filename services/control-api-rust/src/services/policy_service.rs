@@ -2060,9 +2060,67 @@ fn relay_proxy_hop(document: &mut serde_json::Value, host: &str, port: u16) {
     }
 }
 
+/// Ensure a compiled policy contains the relay endpoint for the egress proxy.
+///
+/// [`relay_proxy_hop`] rewrites an entry a rule already produced; it cannot add
+/// one. A compile whose rule set lacks the gateway proxy rule therefore yields
+/// a policy in which OpenShell's policy DNS has no name for
+/// `host.openshell.internal`: the sandbox fails in the resolver before a byte
+/// reaches Envoy, which looks like a broken proxy address and records no
+/// decision (ADR 0069, amendment 2026-11-05).
+///
+/// Only `sync_openshell_policies` calls this, and it only compiles policies for
+/// sandboxes it found on a gateway, so the hop is mandatory here by
+/// construction. Adding it makes the applied policy independent of the
+/// deploy-wide runtime flag that gates [`gateway_proxy_rules`].
+fn ensure_proxy_hop(document: &mut serde_json::Value, host: &str, port: u16) {
+    relay_proxy_hop(document, host, port);
+    let Some(root) = document.as_object_mut() else {
+        return;
+    };
+    let policies = root
+        .entry("network_policies")
+        .or_insert_with(|| serde_json::json!({}));
+    let Some(policies) = policies.as_object_mut() else {
+        return;
+    };
+    if policies
+        .values()
+        .any(|rule| names_endpoint(rule, host, port))
+    {
+        return;
+    }
+    let mut key = "nb_egress_proxy".to_string();
+    let mut suffix = 1;
+    while policies.contains_key(&key) {
+        key = format!("nb_egress_proxy_relay_{suffix}");
+        suffix += 1;
+    }
+    policies.insert(
+        key,
+        serde_json::json!({
+            "binaries": [{ "path": "/**" }],
+            "endpoints": [{ "host": host, "port": port, "tls": "skip" }],
+            "name": "Egress proxy"
+        }),
+    );
+}
+
+/// Whether one compiled policy entry names this exact host and port.
+fn names_endpoint(rule: &serde_json::Value, host: &str, port: u16) -> bool {
+    rule.get("endpoints")
+        .and_then(|value| value.as_array())
+        .is_some_and(|endpoints| {
+            endpoints.iter().any(|endpoint| {
+                endpoint.get("host").and_then(|value| value.as_str()) == Some(host)
+                    && endpoint.get("port").and_then(|value| value.as_u64()) == Some(u64::from(port))
+            })
+        })
+}
+
 #[cfg(test)]
 mod relay_tests {
-    use super::relay_proxy_hop;
+    use super::{ensure_proxy_hop, relay_proxy_hop};
 
     #[test]
     fn the_proxy_hop_is_relayed_without_inspection() {
@@ -2100,6 +2158,55 @@ mod relay_tests {
         relay_proxy_hop(&mut document, "host.openshell.internal", 18087);
         let accounting = &document["network_policies"]["nb_accounting_proxy"]["endpoints"][0];
         assert_eq!(accounting["protocol"], "tcp");
+    }
+
+    #[test]
+    fn a_policy_without_a_proxy_rule_still_gets_the_relay_hop() {
+        // This is the state a compile leaves when the deploy-wide runtime flag
+        // was unset: OpenShell's policy DNS has no name to answer for the proxy,
+        // so the sandbox fails in DNS before the proxy can decide anything.
+        let mut document = serde_json::json!({ "network_policies": {} });
+        ensure_proxy_hop(&mut document, "host.openshell.internal", 18087);
+        let endpoint = document["network_policies"]["nb_egress_proxy"]["endpoints"][0].clone();
+        assert_eq!(endpoint["host"], "host.openshell.internal");
+        assert_eq!(endpoint["port"], 18087);
+        assert_eq!(endpoint["tls"], "skip");
+        assert_eq!(endpoint.get("protocol"), None);
+    }
+
+    #[test]
+    fn a_policy_that_already_names_the_proxy_is_not_duplicated() {
+        let mut document = serde_json::json!({
+            "network_policies": {
+                "nb_egress_proxy": {
+                    "endpoints": [
+                        { "host": "host.openshell.internal", "port": 18087, "protocol": "tcp" }
+                    ]
+                }
+            }
+        });
+        ensure_proxy_hop(&mut document, "host.openshell.internal", 18087);
+        assert_eq!(
+            document["network_policies"]
+                .as_object()
+                .expect("network policies")
+                .len(),
+            1
+        );
+        assert_eq!(
+            document["network_policies"]["nb_egress_proxy"]["endpoints"][0].get("protocol"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_document_without_a_network_section_still_gets_the_hop() {
+        let mut document = serde_json::json!({ "version": 1 });
+        ensure_proxy_hop(&mut document, "host.openshell.internal", 18087);
+        assert_eq!(
+            document["network_policies"]["nb_egress_proxy"]["endpoints"][0]["port"],
+            18087
+        );
     }
 }
 
@@ -2180,7 +2287,7 @@ pub async fn sync_openshell_policies(ctx: &ServiceContext) -> Result<u64, ApiErr
             let mut compiled = crate::domain::openshell_policy::compile(&rules);
             let (proxy_host, proxy_port) =
                 crate::services::sandbox_service::openshell_proxy_endpoint();
-            relay_proxy_hop(&mut compiled.document, &proxy_host, proxy_port);
+            ensure_proxy_hop(&mut compiled.document, &proxy_host, proxy_port);
             // A sandbox whose rules are suspended gets the destinations it has
             // been seen reaching, in audit mode, on top of its own entries. The
             // fingerprint covers that addition, so switching in and out of the
