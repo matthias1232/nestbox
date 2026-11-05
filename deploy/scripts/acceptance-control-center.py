@@ -328,12 +328,57 @@ def check_help() -> str:
     return f"{len(entries)} entries, deploy-on-many-nodes.md served"
 
 
+# The content type each published asset must be served as, by file extension.
+ILLUSTRATION_TYPES = {".webp": "image/webp", ".mp4": "video/mp4"}
+
+
 def check_illustration() -> str:
-    """Check 11: the login illustration is served (warning only)."""
-    status, _ = raw("/illustrations/login.webp", auth=False)
-    if status != 200:
-        raise Warning(f"HTTP {status}; fine when D03 was skipped")
-    return "login.webp served"
+    """Check 11: every illustration in the table, and the login loop, is served whole.
+
+    D03 is part of the product now, so a missing, mis-typed or truncated asset is a
+    failure rather than a warning: an empty state without its picture is a blank
+    screen, not a degraded one. The list comes from the illustrations folder's own
+    AGENTS.md table, so a newly rendered asset is covered without editing this file.
+    """
+    names = illustration_assets()
+    for name in names:
+        mime = ILLUSTRATION_TYPES.get(pathlib.Path(name).suffix.lower())
+        assert mime, f"{name} has no expected content type in this check"
+        status, content_type, size = public_probe(f"/illustrations/{name}")
+        assert status == 200, f"{name} answered HTTP {status}"
+        served = content_type.split(";")[0].strip().lower()
+        assert served == mime, f"{name} served as {served or '(no content type)'}, wanted {mime}"
+        assert size >= 1024, f"{name} is {size} bytes, wanted at least 1024"
+    illustrations = sum(1 for name in names if name.lower().endswith(".webp"))
+    others = len(names) - illustrations
+    rest = "the login loop" if others == 1 else f"{others} other assets"
+    return f"{illustrations} illustrations and {rest} served, each over 1 KB"
+
+
+def illustration_assets() -> list[str]:
+    """The asset files the illustrations table publishes, in table order.
+
+    The table is the one list; a second copy here would go stale the first time
+    somebody renders another illustration.
+    """
+    folder = pathlib.Path(__file__).resolve().parents[2] / "services/web-console-solid/public/illustrations"
+    manifest = folder / "AGENTS.md"
+    assert manifest.is_file(), f"{manifest} is missing; the published assets are unknown"
+    text = manifest.read_text(encoding="utf-8")
+    names = re.findall(r"^\|\s*`([^`]+)`\s*\|", text, re.MULTILINE)
+    assert names, f"no asset rows in the table of {manifest}"
+    return names
+
+
+def public_probe(path: str, timeout: int = 60) -> tuple[int, str, int]:
+    """Fetch one public file without auth; returns (status, content type, byte count)."""
+    request = urllib.request.Request(BASE + path, headers={"accept": "*/*"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as answer:
+            return answer.status, answer.headers.get("content-type", ""), len(answer.read())
+    except urllib.error.HTTPError as error:
+        headers = error.headers
+        return error.code, headers.get("content-type", "") if headers else "", len(error.read())
 
 
 BUNDLE_STRINGS = ["inventory/tree", "`search${", "model-clusters", "alerts", "/quick", "permissions", "help/index.json", "viewBox", "Allow 15 min"]
