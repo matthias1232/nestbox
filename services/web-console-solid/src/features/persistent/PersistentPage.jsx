@@ -38,6 +38,12 @@ export default function PersistentPage() {
     if (window.confirm(message)) state.purge(root);
   }
 
+  function confirmRestoreArchived(root) {
+    const message = `Restore archived root "${root.slug}" to the list? Its directory at `
+      + `${root.host_path} is unchanged and becomes visible again.`;
+    if (window.confirm(message)) state.restoreArchived(root);
+  }
+
   return (
     <section class="page">
       <PageHeader
@@ -58,8 +64,8 @@ export default function PersistentPage() {
 
       <p class="muted small rp-page-note">
         Data never lives in an image: rebuilding a sandbox keeps its roots, and a new sandbox from
-        the same recipe sees an empty root until it is mounted. Archived roots are hidden and
-        there is no restore in this phase.
+        the same recipe sees an empty root until it is mounted. Archived roots are hidden and keep
+        their directory; open the archive to bring one back.
       </p>
 
       <Show when={!state.loading()} fallback={<p class="muted">Loading roots…</p>}>
@@ -135,6 +141,61 @@ export default function PersistentPage() {
         <MountsMatrix roots={state.items()} />
       </Show>
 
+      <div class="rp-actions">
+        <Show
+          when={state.showArchived()}
+          fallback={(
+            <button class="secondary" disabled={state.busy()} onClick={() => state.loadArchived()}>
+              Show archived
+            </button>
+          )}
+        >
+          <button class="secondary" disabled={state.busy()} onClick={() => state.hideArchived()}>
+            Hide archived
+          </button>
+        </Show>
+      </div>
+
+      <Show when={state.showArchived()}>
+        <h3>Archived roots</h3>
+        <Show
+          when={state.archived().length > 0}
+          fallback={<p class="muted small">No archived root. Archiving hides a root and keeps its data.</p>}
+        >
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr><th>Kind</th><th>Node</th><th>Slug</th><th>Host path</th><th>Archived</th><th class="narrow" /></tr>
+              </thead>
+              <tbody>
+                <For each={state.archived()}>
+                  {(root) => (
+                    <tr>
+                      <td class="small">{state.kindLabel(root.kind)}</td>
+                      <td class="small">{state.nodeLabel(root.node_id)}</td>
+                      <td class="mono">{root.slug}</td>
+                      <td class="mono small" title={root.host_path}>
+                        <span class="rp-ellipsis">{root.host_path}</span>
+                      </td>
+                      <td class="mono small">{root.archived_at || '—'}</td>
+                      <td class="narrow actions">
+                        <button
+                          class="tiny secondary"
+                          disabled={state.busy()}
+                          onClick={() => confirmRestoreArchived(root)}
+                        >
+                          Restore
+                        </button>
+                      </td>
+                    </tr>
+                  )}
+                </For>
+              </tbody>
+            </table>
+          </div>
+        </Show>
+      </Show>
+
       <form class="editor rp-create" onSubmit={state.create}>
         <h3>Create a root</h3>
         <p class="muted small">
@@ -193,6 +254,7 @@ export default function PersistentPage() {
           onDismount={confirmDismount}
           onArchive={confirmArchive}
           onPurge={confirmPurge}
+          onRestored={() => state.load()}
         />
       </Show>
     </section>

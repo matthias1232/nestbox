@@ -51,4 +51,6 @@ Restyle (F25): `PersistentPage.jsx` uses the shared `PageHeader` (title, subtitl
 | File | Purpose |
 |---|---|
 | `BackupsSection.jsx` | Backups of one persistent root: take one, see the list, restore, delete. |
+| `SnapshotsSection.jsx` | The scheduled snapshots of one root, and restoring one into a new folder (never over the source). |
+| `PersistentPage.jsx` also shows the archived roots behind one click, with `restore_archived`. |
 | `MountsMatrix.jsx` | Folders × sandboxes: the whole map at a glance. |

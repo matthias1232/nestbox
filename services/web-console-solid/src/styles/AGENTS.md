@@ -17,7 +17,7 @@ a new colour asks for a token; it does not invent a hex value.
 | `policies.css` | The policies page: the column that keeps the table and its empty state together (V27); imported by `features/policies/PoliciesPage.jsx` |
 | `providers-status.css` | Provider status, install origin, and the in-use refusal |
 | `sandbox-resources.css` | The create form's node budget and the Agents tab |
-| `recipes-persist.css` | Recipe table, editor, and detail; persistent roots and their mounts |
+| `recipes-persist.css` | Recipe table, editor, and detail; persistent roots, their mounts, and the snapshot-restore box |
 | `builder.css` | The builder's sections: baseline, tools, agents, resources, node, mounts |
 | `controls.css` | Workbox primitives: switch, segmented, countdown, dialog, banner, presence dots; imported by those components |
 | `workbox-sessions.css` | The shared terminal tab strip with its per-tab menu and SSH line, the desktop panel (measured height, `full` in a pop-out, `:fullscreen` on the screen itself, a canvas that does not add a baseline gap), the console frame in fullscreen, and the two pop-out layouts; imported by `TerminalTab`, `DesktopTab`, `SessionsPanel` and the pop-outs |

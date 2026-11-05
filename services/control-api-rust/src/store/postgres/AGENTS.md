@@ -45,7 +45,7 @@ the codebase where SQL appears.
 | `environments.rs` | Environments, clusters, nodes, overview counts |
 | `providers.rs` | Provider profiles, secret references; `set_endpoint` corrects the address once a server on a joined node reports where it is published |
 | `agent_packs.rs` | Baselines, agent packs, and the tool catalog (global data, no tenant filter) |
-| `persistent_roots.rs` | Persistent roots, mounts, and the agents inside a sandbox |
+| `persistent_roots.rs` | Persistent roots, mounts, and the agents inside a sandbox; usage writes do not touch `updated_at`, the archived list and its restore, and one root's row for a snapshot restored into a new folder |
 | `recipes.rs` | Recipes, the build outcome, applying a template, and the link from a sandbox to its recipe |
 | `image_templates.rs` | Saved builder selections, their sharing rule and the one default per environment |
 | `audit.rs` | Append-only audit writes |

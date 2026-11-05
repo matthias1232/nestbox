@@ -78,8 +78,10 @@ pub async fn create(
     scope.commit().await.map_err(ApiError::from)?;
 
     let id = Uuid::new_v4();
+    // The archive is written on the node that holds the folder, not on whichever runner this
+    // process happens to talk to. `root.node_id` is that node (A14).
     let (bytes, sha256) = ctx
-        .runtime
+        .runtime_for(root.node_id)
         .backup_create(&root.host_path, &id.to_string())
         .await
         .map_err(runtime_error)?;
@@ -151,7 +153,7 @@ pub async fn restore(
     }
 
     let answer = ctx
-        .runtime
+        .runtime_for(root.node_id)
         .backup_restore(&backup.id.to_string(), &root.host_path, &backup.sha256, replace)
         .await
         .map_err(runtime_error)?;
@@ -179,7 +181,11 @@ pub async fn delete(ctx: &ServiceContext, principal: &Principal, backup_id: Uuid
     })?;
     scope.commit().await.map_err(ApiError::from)?;
     // The archive first: a row without a file is harmless, a file without a row is a leak.
-    ctx.runtime.backup_delete(&backup.id.to_string()).await.map_err(runtime_error)?;
+    // The archive lives on the node that took it, which is the node recorded with the backup.
+    ctx.runtime_for(backup.node_id)
+        .backup_delete(&backup.id.to_string())
+        .await
+        .map_err(runtime_error)?;
     let mut scope = TenantScope::begin_for(&ctx.pool, principal).await.map_err(ApiError::from)?;
     store::delete(&mut scope, backup_id).await.map_err(ApiError::from)?;
     audit(&mut scope, principal, "root.backup.delete", backup_id, serde_json::json!({ "root": backup.root_slug })).await?;

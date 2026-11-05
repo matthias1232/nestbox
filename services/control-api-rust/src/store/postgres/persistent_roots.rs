@@ -43,6 +43,25 @@ pub async fn list_roots(scope: &mut TenantScope<'_>) -> Result<Vec<PersistentRoo
     rows.iter().map(row_to_root).collect()
 }
 
+/// Every archived root in this environment, newest archive first.
+///
+/// An archived root keeps its directory and its row; it only leaves the working list. This
+/// is the one query that shows the hidden ones, for restoring one (A14).
+pub async fn list_archived_roots(
+    scope: &mut TenantScope<'_>,
+) -> Result<Vec<PersistentRoot>, StoreError> {
+    let sql = format!(
+        "SELECT {ROOT_COLUMNS} FROM persistent_roots
+          WHERE environment_id = $1 AND archived_at IS NOT NULL
+          ORDER BY archived_at DESC"
+    );
+    let rows = sqlx::query(&sql)
+        .bind(scope.environment_id())
+        .fetch_all(scope.connection())
+        .await?;
+    rows.iter().map(row_to_root).collect()
+}
+
 /// One root by id.
 pub async fn get_root(scope: &mut TenantScope<'_>, id: Uuid) -> Result<PersistentRoot, StoreError> {
     let sql = format!(
@@ -90,13 +109,17 @@ pub async fn insert_root(
 }
 
 /// Record a usage measurement.
+///
+/// Only the measurement moves: `updated_at` keeps meaning "the record changed" (a move, an
+/// archive), so a node-delete check can compare it with the last snapshot without a `du` that
+/// runs every fifteen minutes looking like an edit (A14).
 pub async fn set_usage(
     scope: &mut TenantScope<'_>,
     id: Uuid,
     bytes_used: i64,
 ) -> Result<(), StoreError> {
     sqlx::query(
-        "UPDATE persistent_roots SET bytes_used = $3, measured_at = now(), updated_at = now()
+        "UPDATE persistent_roots SET bytes_used = $3, measured_at = now()
           WHERE environment_id = $1 AND id = $2",
     )
     .bind(scope.environment_id())
@@ -129,6 +152,26 @@ pub async fn remove_root(
             .execute(scope.connection())
             .await?
     };
+    if result.rows_affected() == 0 {
+        return Err(StoreError::NotFound);
+    }
+    Ok(())
+}
+
+/// Bring an archived root back into the working list.
+///
+/// The directory was never touched by the archive, so there is nothing to copy back; the
+/// record only has to stop being hidden. Refreshing `updated_at` is deliberate: the record
+/// changed, and a later node-delete check must not read the old time as "unchanged".
+pub async fn restore_root(scope: &mut TenantScope<'_>, id: Uuid) -> Result<(), StoreError> {
+    let result = sqlx::query(
+        "UPDATE persistent_roots SET archived_at = NULL, updated_at = now()
+          WHERE environment_id = $1 AND id = $2 AND archived_at IS NOT NULL",
+    )
+    .bind(scope.environment_id())
+    .bind(id)
+    .execute(scope.connection())
+    .await?;
     if result.rows_affected() == 0 {
         return Err(StoreError::NotFound);
     }

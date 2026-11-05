@@ -133,10 +133,10 @@ export function useSandboxes() {
     }
   }
 
-  async function destroy(id) {
+  async function destroy(id, keepData = true) {
     setError(null);
     try {
-      await api.remove(id);
+      await api.remove(id, keepData);
       await load({ cursor: null });
     } catch (failure) {
       setError(failure.message);

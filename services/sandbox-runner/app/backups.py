@@ -17,9 +17,11 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+import subprocess
 import tarfile
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
@@ -105,6 +107,44 @@ class BackupRequest(BaseModel):
     root_path: str
     backup_id: str
 
+def root_usage_bytes(path: str) -> int:
+    """Bytes in a directory tree, counted by `du` on this node.
+
+    The control plane measures a folder by asking the node that holds it; it never walks a
+    path itself. A missing folder is zero bytes, which is a fact about existence, not a leak.
+    """
+    if not os.path.isdir(path):
+        return 0
+    result = subprocess.run(
+        ["du", "-sb", "--", path], capture_output=True, text=True, timeout=300, check=False
+    )
+    if result.returncode != 0:
+        raise HTTPException(500, f"du failed on that root: {result.stderr.strip()}")
+    try:
+        return int(result.stdout.split()[0])
+    except (IndexError, ValueError) as exc:
+        raise HTTPException(500, "du returned no size") from exc
+
+def root_changed_since(path: str, since: datetime) -> bool:
+    """Whether any entry under a folder was written after `since`.
+
+    `find -newermt` stops at the first hit, so this is cheap on a folder that changed and
+    linear only when nothing did. A folder that is gone has nothing to lose.
+    """
+    if not os.path.isdir(path):
+        return False
+    stamp = since.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f UTC")
+    result = subprocess.run(
+        ["find", path, "-newermt", stamp, "-print", "-quit"],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise HTTPException(500, f"find failed on that root: {result.stderr.strip()}")
+    return bool(result.stdout.strip())
+
 
 @router.post("/v1/backups")
 def create_backup(body: BackupRequest) -> dict[str, object]:
@@ -156,3 +196,22 @@ def delete_backup(backup_id: str) -> dict[str, object]:
     if existed:
         os.unlink(archive)
     return {"deleted": existed}
+
+class UsageRequest(BaseModel):
+    root_path: str = Field(min_length=1, max_length=400)
+
+@router.post("/v1/roots/usage")
+def root_usage(body: UsageRequest) -> dict[str, object]:
+    """Measure one persistent root for the control plane's usage column (A14)."""
+    path = _root(body.root_path)
+    return {"root_path": path, "bytes": root_usage_bytes(path)}
+
+class ChangedRequest(BaseModel):
+    root_path: str = Field(min_length=1, max_length=400)
+    since: datetime
+
+@router.post("/v1/roots/changed")
+def root_changed(body: ChangedRequest) -> dict[str, object]:
+    """Say whether a root's data moved after a point in time, before a node is deleted (A14)."""
+    path = _root(body.root_path)
+    return {"root_path": path, "changed": root_changed_since(path, body.since)}

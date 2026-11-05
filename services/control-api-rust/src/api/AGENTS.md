@@ -55,7 +55,7 @@ The architecture test enforces the last two.
 | `packs.rs` | Baselines, agent packs, tool catalog with `?baseline=` resolution, and the live package catalogue |
 | `recipes.rs` | Recipe CRUD, build, instantiate, apply-template (`feat/recipes-build`) |
 | `image_templates.rs` | Image templates: list, default, create, read, replace, delete |
-| `persistent_roots.rs` | Roots, mount, dismount, usage |
+| `persistent_roots.rs` | Roots, mount, dismount, usage, the archived list and its restore, and restoring a snapshot into a new root |
 | `sandbox_agents.rs` | Agents inside a sandbox: list, add, remove with `keep_persistent` |
 | `jobs.rs` | Jobs, schedules |
 | `metrics.rs` | Resource history, node sample ingest, process table |

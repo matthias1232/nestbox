@@ -12,6 +12,7 @@ export default function DeleteNodeDialog(props) {
   const [stopOnly, setStopOnly] = createSignal(false);
   const [drainJob, setDrainJob] = createSignal(null);
   const [drained, setDrained] = createSignal(false);
+  const [archiveRoots, setArchiveRoots] = createSignal(true);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal(null);
   let panel;
@@ -19,8 +20,10 @@ export default function DeleteNodeDialog(props) {
   const others = () => (props.nodes || []).filter((n) => n.id !== props.node.id && n.status !== 'offline');
   const sandboxes = () => summary()?.sandboxes?.total ?? 0;
   const installs = () => (summary()?.installs || []).length;
+  const roots = () => summary()?.roots || [];
+  const unmountedRoots = () => roots().filter((root) => !root.mounted);
   const empty = () => Boolean(summary()?.empty) || drained();
-  const canDrain = () => stopOnly() || Boolean(target());
+  const canDrain = () => sandboxes() === 0 || stopOnly() || Boolean(target());
 
   async function loadSummary() {
     try { setSummary(await nodeOps.summary(props.node.id)); } catch (failure) { setError(failure.message); }
@@ -48,7 +51,11 @@ export default function DeleteNodeDialog(props) {
     setBusy(true);
     setError(null);
     try {
-      const answer = await nodeOps.drain(props.node.id, { to_node: stopOnly() ? null : target(), stop_only: stopOnly() });
+      const answer = await nodeOps.drain(props.node.id, {
+        to_node: stopOnly() || sandboxes() === 0 ? null : target(),
+        stop_only: stopOnly() || sandboxes() === 0,
+        archive_roots: archiveRoots(),
+      });
       setDrainJob(answer.job_id);
     } catch (failure) {
       setError(failure.message);
@@ -79,17 +86,39 @@ export default function DeleteNodeDialog(props) {
           <Show when={summary()} fallback={<p class="muted">Loading…</p>}>
             <Show when={!empty()} fallback={<p>Nothing runs on this node. It can be deleted now.</p>}>
               <p>
-                This node runs {sandboxes()} sandbox{sandboxes() === 1 ? '' : 'es'} and holds {installs()} model
-                install{installs() === 1 ? '' : 's'}. Drain first:
+                This node runs {sandboxes()} sandbox{sandboxes() === 1 ? '' : 'es'}, holds {installs()} model
+                install{installs() === 1 ? '' : 's'} and {roots().length} folder{roots().length === 1 ? '' : 's'}.
+                Drain first:
               </p>
-              <Show when={!drainJob()}>
-                <label class="field"><span>Move sandboxes to</span>
-                  <select value={target()} disabled={stopOnly()} onChange={(e) => setTarget(e.currentTarget.value)}>
-                    <option value="">Choose a node…</option>
-                    <For each={others()}>{(n) => <option value={n.name}>{n.display_name || n.name}</option>}</For>
-                  </select>
+              <Show when={unmountedRoots().length > 0}>
+                <p class="small">
+                  These folders are not mounted anywhere, so no move can take them along:
+                </p>
+                <ul class="small mono">
+                  <For each={unmountedRoots()}>{(root) => <li>{root.slug} · {root.host_path}</li>}</For>
+                </ul>
+                <label class="rp-check">
+                  <input
+                    type="checkbox"
+                    checked={archiveRoots()}
+                    onChange={(event) => setArchiveRoots(event.currentTarget.checked)}
+                  />
+                  <span>Archive these folders so the node can be emptied (data is kept)</span>
                 </label>
-                <Switch checked={stopOnly()} onChange={setStopOnly} label={stopOnly() ? 'Stop only: on' : 'Stop only: off'} />
+              </Show>
+              <Show when={!drainJob()}>
+                <Show
+                  when={sandboxes() > 0}
+                  fallback={<p class="muted small">No sandbox to move. Archiving the folders is all that is left.</p>}
+                >
+                  <label class="field"><span>Move sandboxes to</span>
+                    <select value={target()} disabled={stopOnly()} onChange={(e) => setTarget(e.currentTarget.value)}>
+                      <option value="">Choose a node…</option>
+                      <For each={others()}>{(n) => <option value={n.name}>{n.display_name || n.name}</option>}</For>
+                    </select>
+                  </label>
+                  <Switch checked={stopOnly()} onChange={setStopOnly} label={stopOnly() ? 'Stop only: on' : 'Stop only: off'} />
+                </Show>
                 <p class="muted small">Model installs are not moved; uninstall them from the Models tab before deleting the node.</p>
               </Show>
               <Show when={drainJob()}>
@@ -104,7 +133,9 @@ export default function DeleteNodeDialog(props) {
           <button type="button" class="secondary" onClick={() => props.onClose?.()}>Cancel</button>
           <Show when={summary() && !empty() && !drainJob()}>
             <button type="button" class="primary" disabled={busy() || !canDrain()} onClick={drain}>
-              {stopOnly() ? 'Stop all sandboxes' : 'Drain to the chosen node'}
+              {sandboxes() === 0
+                ? 'Archive the folders'
+                : stopOnly() ? 'Stop all sandboxes' : 'Drain to the chosen node'}
             </button>
           </Show>
           <button type="button" class="danger" disabled={busy() || !summary() || !empty()} onClick={remove}>

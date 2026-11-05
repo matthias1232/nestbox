@@ -17,6 +17,7 @@ import CreateSandboxWizard from './CreateSandboxWizard.jsx';
 import ConnectPanel from './ConnectPanel.jsx';
 import LoginBadge from '../../components/LoginBadge.jsx';
 import Countdown from '../../components/Countdown.jsx';
+import ConfirmDialog from '../../components/ConfirmDialog.jsx';
 import PresenceDots from '../../components/PresenceDots.jsx';
 import * as deck from '../../api/deck.js';
 import * as control from '../../api/control.js';
@@ -39,6 +40,7 @@ export default function SandboxListPage(props) {
   const allSelected = () => state.items().length > 0 && state.items().every((item) => isSelected(item.id));
   const [openId, setOpenId] = createSignal(null);
   const [creating, setCreating] = createSignal(false);
+  // The sandbox whose delete is being decided; `null` closes the dialog.
   // The sandbox whose connection details are open; `null` closes the drawer.
   const [connecting, setConnecting] = createSignal(null);
   const [created, setCreated] = createSignal(null);

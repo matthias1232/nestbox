@@ -218,3 +218,15 @@
   min-width: 12rem;
 }
 .rp-cell-on { background: color-mix(in srgb, var(--info) 12%, transparent); }
+
+/* Snapshots of one root: a table and the one careful action under it. */
+.rp-snapshots { margin-top: var(--space-5); }
+.rp-restore {
+  margin-top: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  background: var(--bg-inset);
+}
+.rp-restore .field { margin-bottom: var(--space-2); }
+.rp-restore .actions { margin-top: var(--space-2); }
+@media (max-width: 560px) { .rp-restore .actions { flex-wrap: wrap; } }

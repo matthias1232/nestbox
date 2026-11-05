@@ -27,6 +27,7 @@ use crate::domain::telemetry::LiveEvent;
 use crate::error::{ApiError, ErrorCode, StoreError};
 use crate::store::TenantScope;
 use crate::store::postgres::environments as env_store;
+use crate::store::postgres::persistent_roots as root_store;
 use crate::store::postgres::sandboxes as store;
 
 /// Which lifecycle action was requested.
@@ -1572,6 +1573,29 @@ pub async fn delete_with_reason(
         .map_err(ApiError::from)?;
     let sandbox = store::get(&mut scope, id).await.map_err(ApiError::from)?;
 
+    // The roots this sandbox mounts. Only the ones nothing else uses are candidates: a shared
+    // folder is not this delete's to remove.
+    let mounted = root_store::mounts_for_sandbox(&mut scope, id)
+        .await
+        .map_err(ApiError::from)?;
+    let mut removed_roots: Vec<String> = Vec::new();
+    if !keep_data {
+        for (mount, _) in &mounted {
+            let elsewhere = root_store::root_mounted_elsewhere(&mut scope, mount.root_id, id)
+                .await
+                .map_err(ApiError::from)?;
+            if elsewhere {
+                continue;
+            }
+            if let Ok(root) = root_store::get_root(&mut scope, mount.root_id).await {
+                root_store::remove_root(&mut scope, mount.root_id, false)
+                    .await
+                    .map_err(ApiError::from)?;
+                removed_roots.push(root.slug);
+            }
+        }
+    }
+
     // Removing the container first means a failure leaves the row, so the
     // operator can retry. Removing the row first would orphan a container.
     if let Err(error) = ctx.runtime.remove(&sandbox.name).await {
@@ -1586,6 +1610,9 @@ pub async fn delete_with_reason(
     let mut detail = serde_json::json!({ "name": sandbox.name, "keep_data": keep_data });
     if let Some(note) = reason_text(reason) {
         detail["reason"] = serde_json::json!(note);
+    }
+    if !removed_roots.is_empty() {
+        detail["removed_roots"] = serde_json::json!(removed_roots);
     }
     crate::store::postgres::audit::record(
         &mut scope,

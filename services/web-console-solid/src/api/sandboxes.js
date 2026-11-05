@@ -29,8 +29,16 @@ export function setStack(id, parentId) {
   return request(`sandboxes/${id}/stack`, { method: 'PUT', body: { parent_id: parentId } });
 }
 
-export function remove(id) {
-  return request(`sandboxes/${id}`, { method: 'DELETE' });
+/**
+ * Delete a sandbox. `keepData` (the default) leaves the records and the data of
+ * the folders this sandbox alone mounts; `false` also removes those records.
+ * The directories on the node are never deleted by the control plane.
+ */
+export function remove(id, keepData = true) {
+  return request(
+    `sandboxes/${id}${query({ keep_data: keepData ? undefined : 'false' })}`,
+    { method: 'DELETE' },
+  );
 }
 
 export function logs(id, tail = 200) {

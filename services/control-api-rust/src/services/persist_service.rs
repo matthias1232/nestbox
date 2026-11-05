@@ -189,6 +189,67 @@ pub async fn list(
     Ok(roots)
 }
 
+/// Every archived root, with where each one was mounted.
+///
+/// An archived root is hidden from the working list but still has its directory. The console
+/// shows this list behind one click, so "archive" can be undone (A14).
+pub async fn list_archived(
+    ctx: &ServiceContext,
+    principal: &Principal,
+) -> Result<Vec<PersistentRoot>, ApiError> {
+    require(principal, Permission::SandboxRead)?;
+
+    let mut scope = TenantScope::begin_for(&ctx.pool, principal)
+        .await
+        .map_err(ApiError::from)?;
+    let mut roots = store::list_archived_roots(&mut scope)
+        .await
+        .map_err(ApiError::from)?;
+    for root in &mut roots {
+        root.mounted_in = store::mounts_for_root(&mut scope, root.id)
+            .await
+            .map_err(ApiError::from)?;
+    }
+    scope.commit().await.map_err(ApiError::from)?;
+    Ok(roots)
+}
+
+/// Bring an archived root back into the working list.
+///
+/// This un-hides the record; the directory was never moved. An id without a row or one that
+/// is already visible answers `root.not_found`, because "restore" is not a no-op verb.
+pub async fn restore_archived(
+    ctx: &ServiceContext,
+    principal: &Principal,
+    id: Uuid,
+) -> Result<PersistentRoot, ApiError> {
+    require(principal, Permission::PersistWrite)?;
+
+    let mut scope = TenantScope::begin_for(&ctx.pool, principal)
+        .await
+        .map_err(ApiError::from)?;
+    store::restore_root(&mut scope, id)
+        .await
+        .map_err(|error| match error {
+            StoreError::NotFound => ApiError::not_found(
+                ErrorCode::ROOT_NOT_FOUND,
+                "No archived persistent root with that id.",
+            ),
+            other => ApiError::from(other),
+        })?;
+    let root = root_or_not_found(&mut scope, id).await?;
+    record_audit(
+        &mut scope,
+        principal,
+        "root.restore_archived",
+        id,
+        serde_json::json!({ "slug": root.slug, "host_path": root.host_path }),
+    )
+    .await?;
+    scope.commit().await.map_err(ApiError::from)?;
+    Ok(root)
+}
+
 /// One root, with where it is mounted.
 pub async fn get(
     ctx: &ServiceContext,

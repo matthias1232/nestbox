@@ -12,6 +12,16 @@ export function list() {
   return request('persistent-roots');
 }
 
+/** The archived roots: hidden from the working list, still on the node. */
+export function archived() {
+  return request('persistent-roots?archived=true');
+}
+
+/** Bring one archived root back into the working list; its directory was never moved. */
+export function restoreArchived(id) {
+  return request(`persistent-roots/${id}/restore`, { method: 'POST', body: {} });
+}
+
 /** One root with its mounts. */
 export function get(id) {
   return request(`persistent-roots/${id}`);
@@ -83,4 +93,20 @@ export function restoreBackup(id, { rootId = null, replace = false, force = fals
 /** Delete a backup and its archive on the node. */
 export function deleteBackup(id) {
   return request(`backups/${id}`, { method: 'DELETE' });
+}
+
+/** The snapshots of one root, newest first. */
+export function snapshots(rootId) {
+  return request(`persistent-roots/${rootId}/snapshots`);
+}
+
+/**
+ * Restore one snapshot into a new folder on the same node. `slug` names the new
+ * root; the source folder is not touched.
+ */
+export function restoreSnapshot(rootId, { snapshot, slug }) {
+  return request(`persistent-roots/${rootId}/snapshots`, {
+    method: 'POST',
+    body: { snapshot, slug },
+  });
 }

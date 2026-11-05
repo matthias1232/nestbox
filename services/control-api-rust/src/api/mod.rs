@@ -690,7 +690,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/sandbox-moves", get(node_join::moves))
         .route(
             "/api/v1/persistent-roots/{id}/snapshots",
-            get(node_join::root_snapshots),
+            get(node_join::root_snapshots).post(persistent_roots::restore_snapshot),
+        )
+        .route(
+            "/api/v1/persistent-roots/{id}/restore",
+            post(persistent_roots::restore_archived),
         )
         .route("/api/v1/snapshots/prune", post(node_join::prune_snapshots))
         .route("/api/v1/sandbox-moves/{id}", get(node_join::get_move))

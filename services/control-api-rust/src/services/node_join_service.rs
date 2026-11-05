@@ -562,6 +562,51 @@ pub async fn remove_if_empty(ctx: &ServiceContext, config: &Config, environment_
     Ok(true)
 }
 
+/// The folders on a node that changed after their last snapshot.
+///
+/// A node delete may only go ahead when the work on it has a copy somewhere. The check asks
+/// the node itself, because only the node can see file times; an unreachable node answers
+/// nothing and is left to the operator's judgement (A14, MT).
+async fn roots_changed_since_last_snapshot(
+    ctx: &ServiceContext,
+    principal: &Principal,
+    node_id: Uuid,
+) -> Result<Vec<String>, ApiError> {
+    let rows: Vec<(String, String, DateTime<Utc>, Option<DateTime<Utc>>)> = {
+        let mut scope = TenantScope::begin_for(&ctx.pool, principal).await.map_err(ApiError::from)?;
+        let rows = sqlx::query_as(
+            "SELECT r.slug, r.host_path, r.created_at,
+                    (SELECT max(s.taken_at) FROM root_snapshots s WHERE s.root_id = r.id) AS last_snapshot
+               FROM persistent_roots r
+              WHERE r.environment_id = $1 AND r.node_id = $2
+              ORDER BY r.slug",
+        )
+        .bind(scope.environment_id())
+        .bind(node_id)
+        .fetch_all(scope.connection())
+        .await
+        .map_err(db)?;
+        scope.commit().await.map_err(ApiError::from)?;
+        rows
+    };
+    let mut changed = Vec::new();
+    for (slug, host_path, created_at, last_snapshot) in rows {
+        let since = last_snapshot.unwrap_or(created_at);
+        if let Ok(true) = ctx
+            .runtime_for(node_id)
+            .root_changed_since(&host_path, since)
+            .await
+        {
+            changed.push(slug);
+        }
+    }
+    Ok(changed)
+}
+
+/// Remove a joined node: its row, its token and its place on the hub. Refused while sandboxes
+/// or installs still live there, because deleting the row would orphan them. An archived folder
+/// does not block the delete, but one that changed after its last snapshot does: that work would
+/// have no copy.
 /// Remove a joined node: its row, its token and its place on the hub. `NodeManage`, because
 /// taking a machine out is the same operator work as draining it; only a machine with no
 /// sandboxes, installs or persistent folders can go. Refused while data still lives there,
@@ -578,6 +623,16 @@ pub async fn remove(ctx: &ServiceContext, config: &Config, principal: &Principal
             .ok_or_else(|| ApiError::not_found(ErrorCode::NODE_NOT_FOUND, "node"))?;
     if !joined || env != Some(principal.environment_id) {
         return Err(ApiError::not_found(ErrorCode::NODE_NOT_FOUND, "node"));
+    }
+    let changed = roots_changed_since_last_snapshot(ctx, principal, node_id).await?;
+    if !changed.is_empty() {
+        return Err(ApiError::conflict(
+            ErrorCode::ROOT_IN_USE,
+            format!(
+                "These folders changed since their last snapshot: {}. Snapshot or archive them first; deleting the node would lose that work.",
+                changed.join(", ")
+            ),
+        ));
     }
     let busy: i64 = sqlx::query_scalar(
         "SELECT (SELECT count(*) FROM sandboxes WHERE node_id = $1 AND status <> 'deleted')

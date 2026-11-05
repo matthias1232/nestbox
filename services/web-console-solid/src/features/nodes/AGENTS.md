@@ -73,6 +73,9 @@ the only place those two facts are shown together.
 | `nodeWizard.test.js` | Its rules, run with `node --test` |
 | `JobProgress.jsx` | A job's step ticks, last log line and optional join-command copy box; polls every 3 s plus live `job` events |
 | `DeleteNodeDialog.jsx` | Delete a node (`NodeManage`): loads the summary and offers to drain first (move or stop only) when it is not empty |
+| `DeleteNodeDialog.jsx` | Delete a node: loads the summary, names the folders no sandbox mounts and offers to archive them, drains first (move or stop only) when it is not empty |
+| `JoinNode.jsx` | Add a machine by handing out a one-time join command |
+| `ConnectNode.jsx` | Add an existing machine by address: SSH login used once, WireGuard port, egress lock |
 | `TunnelBadge.jsx` | One node's tunnel as a badge: state word, handshake age, colour |
 | `tunnels.js` | Tunnel wording and colour: `tunnelLabel`, `ageText`, `tunnelTone`; no JSX |
 | `tunnels.test.js` | The wording rules, run with `node --test` |

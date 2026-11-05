@@ -28,7 +28,10 @@ use crate::domain::node_tunnel::ConnectNodeRequest;
 use crate::domain::telemetry::LiveEvent;
 use crate::error::{ApiError, ErrorCode, StoreError};
 use crate::store::TenantScope;
-use crate::store::postgres::{jobs as job_store, model_installs, node_gateway, nodes as node_store};
+use crate::store::postgres::{
+    jobs as job_store, model_installs, node_gateway, nodes as node_store,
+    persistent_roots as root_store,
+};
 
 /// How long the summary waits for a node's runner before it reports the load as unknown.
 const LOAD_TIMEOUT: Duration = Duration::from_secs(3);
@@ -54,6 +57,9 @@ struct DrainRequest {
     /// Stop the sandboxes instead of moving them.
     #[serde(default)]
     stop_only: bool,
+    /// Archive the folders that are not mounted anywhere, so the node can be emptied (A14).
+    #[serde(default)]
+    archive_roots: bool,
 }
 
 /// Where a quick-deployed node comes from. No `Debug`: the connect variant carries credentials.
@@ -250,7 +256,27 @@ pub async fn summary(ctx: &ServiceContext, principal: &Principal, id: Uuid) -> R
     .fetch_optional(scope.connection())
     .await
     .map_err(db)?;
+    let root_rows: Vec<(Uuid, String, String, String, bool)> = sqlx::query_as(
+        "SELECT r.id, r.slug, r.kind, r.host_path,
+                EXISTS (SELECT 1 FROM mounts m WHERE m.root_id = r.id AND m.status = 'mounted') AS mounted
+           FROM persistent_roots r
+          WHERE r.environment_id = $1 AND r.node_id = $2 AND r.archived_at IS NULL
+          ORDER BY r.slug",
+    )
+    .bind(environment_id)
+    .bind(id)
+    .fetch_all(scope.connection())
+    .await
+    .map_err(db)?;
     scope.commit().await.map_err(ApiError::from)?;
+    let roots: Vec<serde_json::Value> = root_rows
+        .into_iter()
+        .map(|(root_id, slug, kind, host_path, mounted)| {
+            serde_json::json!({
+                "id": root_id, "slug": slug, "kind": kind, "host_path": host_path, "mounted": mounted,
+            })
+        })
+        .collect();
 
     let tunnel = match tunnel {
         Some((state, handshake_at, rx, tx, lock)) => serde_json::json!({
@@ -283,6 +309,7 @@ pub async fn summary(ctx: &ServiceContext, principal: &Principal, id: Uuid) -> R
         },
         "tunnel": tunnel,
         "empty": empty,
+        "roots": roots,
     }))
 }
 
@@ -431,11 +458,56 @@ pub async fn drain(
     .map_err(db)?;
     let ids: Vec<Uuid> = sandboxes.iter().map(|(sandbox_id, _, _)| *sandbox_id).collect();
     let environment_id = scope.environment_id();
+
+    // Folders on this node that no sandbox mounts. They keep `nb_node_is_empty` false, and no
+    // move can take them anywhere, so a drain that ignores them leaves a node that can never be
+    // deleted. The request may archive them in the same step; the answer always names them so
+    // the console can offer it (A14).
+    let unmounted: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT r.id, r.slug FROM persistent_roots r
+          WHERE r.environment_id = $1 AND r.node_id = $2 AND r.archived_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM mounts m WHERE m.root_id = r.id AND m.status = 'mounted')
+          ORDER BY r.slug",
+    )
+    .bind(environment_id)
+    .bind(id)
+    .fetch_all(scope.connection())
+    .await
+    .map_err(db)?;
+    let unmounted_names: Vec<String> = unmounted.iter().map(|(_, slug)| slug.clone()).collect();
+    if request.archive_roots {
+        for (root_id, slug) in &unmounted {
+            root_store::remove_root(&mut scope, *root_id, true).await.map_err(|error| match error {
+                StoreError::NotFound => ApiError::not_found(ErrorCode::ROOT_NOT_FOUND, "root"),
+                other => ApiError::from(other),
+            })?;
+            crate::store::postgres::audit::record(
+                &mut scope,
+                crate::store::postgres::audit::NewAuditEvent {
+                    actor_id: Some(principal.user_id),
+                    actor_label: &principal.display_name,
+                    kind: "root.archive",
+                    subject_type: Some("persistent_root"),
+                    subject_id: Some(*root_id),
+                    detail: &serde_json::json!({ "slug": slug, "reason": "node drain" }),
+                    request_id: None,
+                },
+            )
+            .await
+            .map_err(ApiError::from)?;
+        }
+    }
     let job = job_store::create(
         &mut scope,
         JobKind::NodeDrain,
         &ids,
-        &serde_json::json!({ "node": node.name, "to_node": target_name, "stop_only": request.stop_only }),
+        &serde_json::json!({
+            "node": node.name,
+            "to_node": target_name,
+            "stop_only": request.stop_only,
+            "unmounted_roots": unmounted_names.clone(),
+            "archived_roots": if request.archive_roots { unmounted_names.clone() } else { Vec::<String>::new() },
+        }),
         None,
         Some(principal.user_id),
     )
@@ -487,7 +559,12 @@ pub async fn drain(
         tracker.finish(serde_json::json!({ "moved": moved, "stopped": stopped, "failed": failed })).await;
     });
 
-    Ok(serde_json::json!({ "job_id": job.id, "total": ids.len() }))
+    Ok(serde_json::json!({
+        "job_id": job.id,
+        "total": ids.len(),
+        "unmounted_roots": unmounted_names.clone(),
+        "archived_roots": if request.archive_roots { unmounted_names } else { Vec::<String>::new() },
+    }))
 }
 
 /// Stop one sandbox for a drain; a sandbox that is not running counts as done.

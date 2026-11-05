@@ -338,6 +338,19 @@ impl RuntimeAdapter for RuntimeRouter {
     async fn host_load(&self) -> Result<serde_json::Value, RuntimeError> {
         self.local.host_load().await
     }
+    async fn root_usage(
+        &self,
+        root_path: &str,
+    ) -> Result<crate::domain::runtime::RootUsageFact, RuntimeError> {
+        self.local.root_usage(root_path).await
+    }
+    async fn root_changed_since(
+        &self,
+        root_path: &str,
+        since: chrono::DateTime<chrono::Utc>,
+    ) -> Result<bool, RuntimeError> {
+        self.local.root_changed_since(root_path, since).await
+    }
     async fn update_resources(
         &self,
         name: &str,
@@ -352,6 +365,10 @@ impl RuntimeAdapter for RuntimeRouter {
             .update_resources(name, memory_bytes, memory_reservation_bytes, cpus, cpu_shares, pids_limit)
             .await
     }
+    // Backups are named by a root path, and a path does not say which node it is on. A caller
+    // that knows the node (every real one does) takes that node's adapter from
+    // `runtime_for(root.node_id)`; these three trait methods stay for a single-machine runtime
+    // and must not be used to reach a joined node (see the A14 report).
     async fn backup_create(&self, root_path: &str, backup_id: &str) -> Result<(i64, String), RuntimeError> {
         self.local.backup_create(root_path, backup_id).await
     }

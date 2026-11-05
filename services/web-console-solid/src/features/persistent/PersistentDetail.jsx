@@ -9,6 +9,7 @@ import { For, Show } from 'solid-js';
 import Drawer from '../../components/Drawer.jsx';
 import { usageLabel } from './usePersistent.js';
 import BackupsSection from './BackupsSection.jsx';
+import SnapshotsSection from './SnapshotsSection.jsx';
 
 export default function PersistentDetail(props) {
   const root = () => props.root;
@@ -147,6 +148,7 @@ export default function PersistentDetail(props) {
         </Show>
       </Show>
 
+      <SnapshotsSection root={root()} onRestored={props.onRestored} />
       <BackupsSection root={root()} />
 
       <h3>Archive or delete</h3>
