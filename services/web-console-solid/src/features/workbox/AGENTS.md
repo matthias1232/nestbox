@@ -27,6 +27,7 @@ evaluation windows, plus live chats, the topology and the shared terminals.
 | `TopologyPanel.jsx` | the live topology of the sandbox: re-reads the deck at most every two seconds while the shared telemetry stream reports traffic for this sandbox (it holds `wantTelemetry()` while mounted) |
 | `ModelsCard.jsx` | the models the sandbox may use, with warm-up |
 | `models.js`, `models.test.js` | the card's logic: readiness badges, scope labels, who may manage |
+| `modelPicker.js`, `modelPicker.test.js` | the provider's model list for the grant form: `offeredForProfile` (one profile's models, nothing when the list could not be read) and `matchModels` (case-insensitive search, capped at `MAX_MATCHES`, with the full count); tested with `node --test modelPicker.test.js` |
 | `MoveDialog.jsx` | preflight and progress of a move to another node |
 | `move.js` | the nine move steps, their state map from events and polls, the node order |
 | `useLive.js` | the workbox's filter on the app's one state stream (`useLive().on('control'/'models')`), per sandbox; opens no connection of its own |
@@ -59,7 +60,7 @@ state stream, so a page or pop-out keeps one stream and no more.
 | `LiveLogCard.jsx` | 300 px live log of this sandbox with a red lane (`AlertPopup inline`), filter chips, Pause and pop-out; each row shows time, decision, kind, the destination (or hostname / model and status), protocol and binary |
 | `RulesFromLogCard.jsx` | "N destinations were seen, M would have been refused" and the bulk-draft button |
 | `NetworkCard.jsx` | now only the open evaluation windows and the recreate hint; the mode switch moved to the strip |
-| `ModelsCard.jsx` | "Add model" (in the card head, right of the title) offers the models the user holds and this sandbox lacks, with "Another endpoint" as the old free form |
+| `ModelsCard.jsx` | "Add model" (in the card head, right of the title) offers the models the user holds and this sandbox lacks, with "Another endpoint" as the old free form; that form now also lists the chosen profile's own models in a searchable, capped picker (`modelPicker.js`), without taking the free text away |
 | `MyBoxesPage.jsx` | box cards with status, node, allow-all badge and Open / Shell / Desktop |
 
 Note: `SessionsPanel.jsx` now renders `components/ConsoleFrame.jsx` under the presence line.
@@ -102,3 +103,9 @@ nothing changes.
 With no grant, `ModelsCard` says which agents use the gateway and offers the provider's own list
 (`GET /sandboxes/{id}/models/offered`, read from each reachable profile's `/models`). Agents in
 subscription mode are named as using their account's models. The list is never merged into grants.
+
+That same list also feeds the "Add model" form: with "Another endpoint" chosen, the chosen
+profile's models appear in a searchable picker (`modelPicker.js`), capped at `MAX_MATCHES` with the
+full count named. The name field above it stays free text, so a model the provider does not list
+can still be typed, and when the list cannot be loaded the form behaves exactly as it did before.
+When grants exist the list itself stays reachable: it sits in one `details` element, folded away.
