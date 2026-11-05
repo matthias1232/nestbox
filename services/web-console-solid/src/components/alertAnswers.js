@@ -36,6 +36,24 @@ export function windowBody(alert, minutes) {
   };
 }
 
+// What a refusal reason says about who refused, when the reason is the
+// platform's and not a Nestbox rule.
+//
+// OpenShell's own policy resolver reports `policy_dns_ineligible` (and the
+// occasional `policy_dns_upstream_*`) for names the applied policy does not
+// name. The alert is stored like any other DNS refusal, but no Nestbox rule
+// made it and there is no rule to point at; saying so keeps an operator from
+// answering a platform lookup with a rule that can never match (ADR 0052,
+// amendment 2026-11-05). Returns null for reasons a Nestbox decision owns.
+export function reasonNote(alert) {
+  const reason = String(alert?.reason || '');
+  if (!reason.startsWith('policy_dns_')) return null;
+  return (
+    `OpenShell's policy resolver refused this lookup (${reason}); it is the ` +
+    'platform resolver, not a Nestbox rule, so no rule_id applies.'
+  );
+}
+
 // The network event a rule draft is made from.
 export function draftEvent(alert) {
   return {

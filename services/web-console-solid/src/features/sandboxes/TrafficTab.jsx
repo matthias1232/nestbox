@@ -5,6 +5,7 @@ import * as deck from '../../api/deck.js';
 import * as policies from '../../api/policies.js';
 import StatusBadge from '../../components/StatusBadge.jsx';
 import { usePolling } from '../../components/Poll.js';
+import { gatewayEgressLimit } from './gatewayEgress.js';
 
 const WINDOWS = ['5m', '15m', '1h', '6h', '24h'];
 
@@ -69,6 +70,9 @@ export default function TrafficTab(props) {
       </div>
       <Show when={error()}><p class="error">{error()}</p></Show>
       <Show when={message()}><p class="notice">{message()} <Show when={undo()}><button class="tiny secondary" onClick={revert}>Undo</button></Show></p></Show>
+      <Show when={gatewayEgressLimit(props.sandbox)}>
+        <p class="small muted" data-testid="gateway-egress-limit">{gatewayEgressLimit(props.sandbox)}</p>
+      </Show>
       <Show when={(data()?.items || []).length} fallback={<p class="muted">No request in this window. Run something in the sandbox that reaches the network and it appears here within seconds.</p>}>
         <div class="table-scroll">
           <table class="dense">

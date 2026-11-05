@@ -71,7 +71,7 @@ that push (ADR 0053).
 | `sandbox_service.rs` | Lifecycle, placement, bulk actions, and the proxy environment every sandbox receives; the list and detail compare a recipe sandbox's stored image with the recipe's current reference and report `image_update_available`, and `update_image` stores that reference and recreates the container in place. `act_with_reason`, `recreate_with_reason` and `delete_with_reason` record the operator's optional reason in the audit (`sandbox.start|stop|restart`, `sandbox.recreate`, `sandbox.delete`), and delete writes the `keep_data` answer there too |
 | `provider_service.rs` | Provider profiles with their probe status, the pending profile an install creates (by container name locally, by overlay address on a joined node), the in-use check on delete, and the reachable-only inference environment a sandbox receives |
 | `agent_service.rs` | Agents inside a sandbox: which packs may join, homes and their persistence, the supervisor command |
-| `policy_service.rs` | Validation, diff, scope rules, global override, and the egress decider (`check`: windows, rules, one evidence row; `authenticate_node`; `deployment`); `relay_proxy_hop` keeps the gateway's proxy hop a blind relay rather than an inspected endpoint |
+| `policy_service.rs` | Validation, diff, scope rules, global override, and the egress decider (`check`: windows, rules, one evidence row; `authenticate_node`; `deployment`); `relay_proxy_hop` keeps the gateway's proxy hop a blind relay rather than an inspected endpoint; `ensure_proxy_hop` adds that entry when no rule supplied it |
 | `telemetry_service.rs` | Ingest (one event, and the proxy's access-log batch with bodies and MCP calls, including the `would_deny` verdict), live publish, history queries; `pull_openshell_events` keeps a consecutive-failure counter, debug for three tries then one warning (reset on success); honours `sandboxes.telemetry_mute_until` / `telemetry_mute_bodies_until` (B11), and a full mute still stores a denied network or DNS event without its bodies (P09, ADR 0066 addendum) |
 | `traffic_service.rs` | Traffic rows with window counts, per sandbox and for the whole environment (the Live traffic page), the map, one body, MCP calls, effective rules with the deployment comparison, live edges for the cluster graph (`feat/live-traffic`) |
 | `geography_service.rs` | RDAP lookup per destination host, cached; runs after a traffic read and never blocks it |
@@ -165,6 +165,10 @@ Four decisions worth keeping:
    without a request protocol; with a protocol OpenShell reads the proxy's
    absolute-form target and `CONNECT` as a request to itself and answers
    `request_authority_mismatch`, so nothing reaches Envoy (ADR 0069).
+   `ensure_proxy_hop` adds the relay entry when no rule produced one, because
+   OpenShell's policy DNS only answers names the applied policy names: without
+   the entry `host.openshell.internal` fails in DNS before Envoy (ADR 0069,
+   amendment 2026-11-05).
 
 `builder_service::instantiate` calls the same two functions. A recipe sandbox is
 created through a different path, and a path that forgot the proxy would be a

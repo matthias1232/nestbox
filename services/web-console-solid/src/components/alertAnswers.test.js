@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { answers, allowBody, denyBody, windowBody, draftEvent, ageOf } from './alertAnswers.js';
+import { answers, allowBody, denyBody, windowBody, draftEvent, ageOf, reasonNote } from './alertAnswers.js';
 
 const alert = {
   id: 'a1', sandbox_id: 's1', sandbox_name: 'research-01', host: 'api.example.net', port: 443,
@@ -34,6 +34,20 @@ test('an unknown channel opens the window on all channels', () => {
 
 test('the draft event keeps the destination', () => {
   assert.equal(draftEvent(alert).host, 'api.example.net');
+});
+
+test('a platform policy-DNS refusal says so and points at no rule', () => {
+  const note = reasonNote({ ...alert, channel: 'dns', reason: 'policy_dns_ineligible' });
+  assert.match(note, /OpenShell's policy resolver/);
+  assert.match(note, /not a Nestbox rule/);
+  assert.match(note, /no rule_id/);
+  assert.equal(reasonNote({ ...alert, reason: 'policy_dns_upstream_error_response' })?.includes('platform resolver'), true);
+});
+
+test('a Nestbox refusal has no platform note', () => {
+  assert.equal(reasonNote({ ...alert, reason: 'no_rule' }), null);
+  assert.equal(reasonNote({ ...alert, reason: 'rule' }), null);
+  assert.equal(reasonNote({}), null);
 });
 
 test('age reads in seconds, minutes and hours', () => {

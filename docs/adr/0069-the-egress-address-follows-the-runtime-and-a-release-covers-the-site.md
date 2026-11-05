@@ -67,6 +67,17 @@ not even dismiss. A single click looked like it did nothing.
   network namespace, so the loopback listener answers. Moving the publish to the bridge
   address would expose the proxy to every LAN host and answer a question nobody asked
   (ADR 0058: loopback only, never a LAN interface).
+* **The name is resolvable only after the policy is applied.** Policy DNS answers
+  a name because the *applied* policy names it, and a new sandbox starts from
+  `base_policy_file()` with `network_policies: {}`. The relay entry therefore
+  exists only after `sync_openshell_policies` has pushed the compiled policy; a
+  recreate followed immediately by a request fails in DNS with "Could not resolve
+  proxy: host.openshell.internal", before Envoy and before any decision. Measured
+  on `desktop-os` on 2026-11-05: the sandbox started at 20:43:58, the first push
+  happened at 21:06:12, and the name answered `198.18.0.9` afterwards.
+  `ensure_proxy_hop` guarantees the entry is in every compiled gateway policy;
+  the creation-to-push window remains and is named in ADR 0052's amendment
+  (2026-11-05).
 
 ## Why not the alternatives
 
