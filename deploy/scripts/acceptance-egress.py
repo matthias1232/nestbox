@@ -9,7 +9,10 @@
 
 The nine steps are the chain in ``docs/brain/egress-decision.md`` (ADR 0069), in
 the order it fails: (1) the proxy address agrees in ``~/.nestbox/env.sh``, in the
-container and in the running Chrome, and it resolves; (2) Chrome was started with
+container and in the running Chrome, and it resolves — read from Chrome's own
+environment where the runtime makes it readable, and from the ``--proxy-server``
+on its command line where it does not, because a gateway sandbox's exec session
+cannot open any process's environment; (2) Chrome was started with
 ``--proxy-server``; (3) ``~/.nestbox/ca-state`` is ``trusted``; (4) an unrouted
 host is refused, or the mode's own answer says it allows everything; (5) the
 refusal becomes an alert within 20 s; (6) a 15-minute window allows it and the
@@ -296,6 +299,56 @@ def chrome_pid() -> str:
     return out.strip().splitlines()[0].strip() if code == 0 and out.strip() else ""
 
 
+def chrome_proxy(pid: str) -> tuple[str, str]:
+    """The proxy Chrome was started with, and the read that produced it.
+
+    ``/proc/<pid>/environ`` is the direct evidence, but whether it answers is a
+    property of the runtime's user namespace, not of the user the process
+    prints: a ``docker`` exec session runs in the sandbox's own namespace and
+    reads it (measured on desktop-01, 2026-11-05), while a gateway
+    (``openshell``) exec session runs in a different user namespace, where the
+    environment of every sandbox process answers ``Permission denied`` and only
+    the command line is readable (measured on desktop-os, 2026-11-05). The
+    desktop launcher passes the same address as ``--proxy-server`` for exactly
+    the reason that a Chrome ignoring the variables must not go direct, so the
+    flag is the same claim about the same address over the channel that runtime
+    has. Neither read is weaker than the other, and when neither answers this
+    raises instead of assuming agreement.
+    """
+    env_code, env_out, env_err = exec_sh(f"tr '\\0' '\\n' < /proc/{pid}/environ")
+    if env_code == 0:
+        values = parse_env_output(env_out)
+        value = values.get("HTTPS_PROXY") or values.get("https_proxy") or ""
+        if value:
+            return value, "environment"
+        missing = "its environment names no HTTPS_PROXY"
+    else:
+        reason = (env_err.strip().splitlines() or ["no output"])[-1][:120]
+        missing = f"its environment answers {reason!r}"
+
+    code, out, _ = exec_sh(f"tr '\\0' '\\n' < /proc/{pid}/cmdline")
+    if code != 0:
+        # Chrome is restarted by its launcher whenever it exits, so the pid read a
+        # moment ago can be gone; ask for the current one before denying the claim.
+        current = chrome_pid()
+        if current and current != pid:
+            pid = current
+            code, out, _ = exec_sh(f"tr '\\0' '\\n' < /proc/{pid}/cmdline")
+    if code == 0:
+        for argument in out.splitlines():
+            if argument.startswith("--proxy-server="):
+                return argument.split("=", 1)[1], "command line (--proxy-server)"
+        raise AssertionError(
+            f"Chrome (pid {pid}) cannot be shown to use the proxy: {missing}, and its command "
+            "line carries no --proxy-server; without one of them there is no evidence that it "
+            "runs with the proxy env.sh names"
+        )
+    raise AssertionError(
+        f"Chrome (pid {pid}) cannot be shown to use the proxy: {missing}, and its command line "
+        "cannot be read either"
+    )
+
+
 def proxy_of(value: str) -> tuple[str, int]:
     """Host and port of a proxy URL, or the host and 3128 of a bare host."""
     text = value.strip()
@@ -501,34 +554,33 @@ def resolve_sandbox() -> str:
 
 
 def check_proxy_address() -> str:
-    """Step 1: env.sh, the container and Chrome name the same proxy, and it resolves."""
+    """Step 1: env.sh, the sandbox and Chrome name the same proxy, and it resolves."""
     env_file = parse_env_file(read_file("$HOME/.nestbox/env.sh"))
-    code, out, _ = exec_sh("env")
-    container = parse_env_output(out) if code == 0 else {}
-
-    pid = chrome_pid()
-    assert pid, "no Chrome process with --remote-debugging-port=9222 is running"
-    chrome_code, chrome_out, chrome_err = exec_sh(f"tr '\\0' '\\n' < /proc/{pid}/environ")
-    if chrome_code != 0:
-        reason = (chrome_err.strip().splitlines() or ["no output"])[-1][:120]
-        raise AssertionError(
-            f"the environment of the Chrome process ({pid}) cannot be read inside the sandbox "
-            f"({reason}); without it there is no evidence that Chrome runs with the proxy "
-            "env.sh names, and an unreadable environment is not agreement"
-        )
-    chrome = parse_env_output(chrome_out)
 
     def proxy_in(values: dict[str, str]) -> str:
         return values.get("HTTPS_PROXY") or values.get("https_proxy") or ""
 
     told = proxy_in(env_file)
-    inside = proxy_in(chrome)
-    container_value = proxy_in(container) if container else ""
     assert told, "~/.nestbox/env.sh names no HTTPS_PROXY"
-    assert inside, f"the Chrome process ({pid}) has no HTTPS_PROXY in its environment"
-    assert inside == told, f"env.sh says {told}, Chrome runs with {inside}"
-    if container_value:
-        assert container_value == told, f"env.sh says {told}, the container environment says {container_value}"
+
+    pid = chrome_pid()
+    assert pid, "no Chrome process with --remote-debugging-port=9222 is running"
+    inside, source = chrome_proxy(pid)
+    assert inside == told, f"env.sh says {told}, Chrome says {inside} in its {source}"
+    compared = [f"Chrome's {source}"]
+
+    if RUNTIME == "docker":
+        code, out, _ = exec_sh("env")
+        container = parse_env_output(out) if code == 0 else {}
+        container_value = proxy_in(container)
+        assert container_value == told, (
+            f"env.sh says {told}, the container environment says {container_value or 'nothing'}"
+        )
+        compared.append("the container")
+    # A gateway exec session is a process of its own namespace with an
+    # environment of its own (none of the sandbox's: measured on desktop-os,
+    # 2026-11-05), so it is not evidence about the sandbox and is not compared
+    # there; Chrome's own answer above is.
 
     host, port = proxy_of(told)
     resolve = (
@@ -543,7 +595,10 @@ def check_proxy_address() -> str:
         f"{(err.strip().splitlines() or ['no output'])[-1][:160]}"
     )
     address = out.strip().splitlines()[0] if out.strip() else "?"
-    return f"HTTPS_PROXY={told} in env.sh, Chrome and the container; {host} is {address}, port {port} open"
+    return (
+        f"HTTPS_PROXY={told} agrees in env.sh, {' and '.join(compared)}; "
+        f"{host} is {address}, port {port} open"
+    )
 
 
 # ---------------------------------------------------------------------------
