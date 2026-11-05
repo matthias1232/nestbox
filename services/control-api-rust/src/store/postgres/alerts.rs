@@ -5,7 +5,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use super::super::TenantScope;
-use crate::domain::alerts::{alert_id, AlertView};
+use crate::domain::alerts::{AlertView, alert_id};
 use crate::error::StoreError;
 
 /// The most alerts one call returns; an operator cannot read more than this anyway.

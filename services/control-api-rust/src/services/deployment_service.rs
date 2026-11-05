@@ -12,11 +12,11 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use super::{pack_service, require, sandbox_service, ServiceContext};
+use super::{ServiceContext, pack_service, require, sandbox_service};
 use crate::domain::auth::{Permission, Principal};
 use crate::domain::deployment_plan::{
-    self, DeploymentPlan, PlanBinding, PlanInput, PlanPort, PlanRole, PlanSandboxInput,
-    PlanSpec, PlannedSandbox,
+    self, DeploymentPlan, PlanBinding, PlanInput, PlanPort, PlanRole, PlanSandboxInput, PlanSpec,
+    PlannedSandbox,
 };
 use crate::domain::job::{JobKind, TargetState};
 use crate::domain::sandbox::{SandboxHealth, SandboxStatus};
@@ -137,9 +137,8 @@ pub async fn plan(
 
     let mut resolved = Vec::with_capacity(request.sandboxes.len());
     for entry in &request.sandboxes {
-        let role = PlanRole::parse(entry.role.trim()).ok_or_else(|| {
-            ApiError::validation("role is 'gateway' or 'agent'.")
-        })?;
+        let role = PlanRole::parse(entry.role.trim())
+            .ok_or_else(|| ApiError::validation("role is 'gateway' or 'agent'."))?;
         let baseline = entry
             .baseline_key
             .as_deref()
@@ -164,7 +163,14 @@ pub async fn plan(
         };
         let (image, reference_digest) = split_digest(&reference);
         let digest = reference_digest
-            .or_else(|| entry.image_digest.as_deref().map(str::trim).filter(|value| !value.is_empty()).map(str::to_string))
+            .or_else(|| {
+                entry
+                    .image_digest
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+            })
             .or_else(|| digest_on_node(&images, &image));
 
         let tools = if !entry.tools.is_empty() {
@@ -305,7 +311,9 @@ pub async fn run(
     require(principal, Permission::SandboxWrite)?;
     let sandboxes = checked_for_run(&request.plan)?;
 
-    let timeout = request.health_timeout_seconds.unwrap_or(DEFAULT_HEALTH_TIMEOUT_SECONDS);
+    let timeout = request
+        .health_timeout_seconds
+        .unwrap_or(DEFAULT_HEALTH_TIMEOUT_SECONDS);
     if timeout > MAX_HEALTH_TIMEOUT_SECONDS {
         return Err(ApiError::validation(format!(
             "health_timeout_seconds is at most {MAX_HEALTH_TIMEOUT_SECONDS}."
@@ -322,7 +330,9 @@ pub async fn run(
 
     // A name that is taken cannot be created, and saying so here names the
     // sandbox instead of failing the job after the gateway is already up.
-    let existing = sandbox_store::names(&mut scope).await.map_err(ApiError::from)?;
+    let existing = sandbox_store::names(&mut scope)
+        .await
+        .map_err(ApiError::from)?;
     if let Some((_, clash)) = existing
         .iter()
         .find(|(_, name)| sandboxes.iter().any(|sandbox| &sandbox.name == name))
@@ -414,7 +424,11 @@ pub async fn run(
 /// request would answer.
 fn checked_for_run(plan: &DeploymentPlan) -> Result<Vec<PlannedSandbox>, ApiError> {
     if !plan.valid || !plan.errors.is_empty() {
-        let messages: Vec<String> = plan.errors.iter().map(|error| error.message.clone()).collect();
+        let messages: Vec<String> = plan
+            .errors
+            .iter()
+            .map(|error| error.message.clone())
+            .collect();
         return Err(ApiError::validation(if messages.is_empty() {
             "The plan is not valid.".to_string()
         } else {
@@ -422,7 +436,9 @@ fn checked_for_run(plan: &DeploymentPlan) -> Result<Vec<PlannedSandbox>, ApiErro
         }));
     }
     if plan.sandboxes.is_empty() {
-        return Err(ApiError::validation("A deployment needs at least one sandbox."));
+        return Err(ApiError::validation(
+            "A deployment needs at least one sandbox.",
+        ));
     }
     for sandbox in &plan.sandboxes {
         for binding in &sandbox.bindings {
@@ -548,8 +564,15 @@ async fn execute(
             continue;
         }
 
-        target_state(&ctx, environment_id, job_id, step.target_id, TargetState::Running, None)
-            .await?;
+        target_state(
+            &ctx,
+            environment_id,
+            job_id,
+            step.target_id,
+            TargetState::Running,
+            None,
+        )
+        .await?;
         note(
             &ctx,
             environment_id,
@@ -626,9 +649,14 @@ async fn execute(
         }
 
         for binding in &sandbox.bindings {
-            let value =
-                write_binding(&ctx, environment_id, created_row.id, binding, &job.plan.sandboxes)
-                    .await?;
+            let value = write_binding(
+                &ctx,
+                environment_id,
+                created_row.id,
+                binding,
+                &job.plan.sandboxes,
+            )
+            .await?;
             note(
                 &ctx,
                 environment_id,
@@ -646,8 +674,15 @@ async fn execute(
             .await?;
         }
 
-        target_state(&ctx, environment_id, job_id, step.target_id, TargetState::Succeeded, None)
-            .await?;
+        target_state(
+            &ctx,
+            environment_id,
+            job_id,
+            step.target_id,
+            TargetState::Succeeded,
+            None,
+        )
+        .await?;
         note(
             &ctx,
             environment_id,
@@ -772,7 +807,11 @@ async fn write_binding(
     let value = binding
         .value
         .clone()
-        .or_else(|| plan.iter().find(|sandbox| sandbox.name == binding.to).map(address_of))
+        .or_else(|| {
+            plan.iter()
+                .find(|sandbox| sandbox.name == binding.to)
+                .map(address_of)
+        })
         .ok_or_else(|| {
             ApiError::validation(format!(
                 "The binding from {} points at {}, which is not in the plan.",
@@ -983,7 +1022,10 @@ mod tests {
             sandboxes: planned(),
         };
         let checked = checked_for_run(&input).expect("checked");
-        let names: Vec<&str> = checked.iter().map(|sandbox| sandbox.name.as_str()).collect();
+        let names: Vec<&str> = checked
+            .iter()
+            .map(|sandbox| sandbox.name.as_str())
+            .collect();
         assert_eq!(names, vec!["gateway-01", "hermes-01"]);
     }
 

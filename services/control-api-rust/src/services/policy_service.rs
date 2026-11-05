@@ -7,16 +7,16 @@
 use chrono::Utc;
 use uuid::Uuid;
 
-use super::{require, ServiceContext};
+use super::{ServiceContext, require};
 use crate::domain::auth::{Permission, Principal};
 use crate::domain::egress::{
-    decide, CheckRequest, CheckResponse, CompiledPolicy, Decision, DecisionReason, WindowChannel,
-    WindowMode,
+    CheckRequest, CheckResponse, CompiledPolicy, Decision, DecisionReason, WindowChannel,
+    WindowMode, decide,
 };
 use crate::domain::policy::{
-    apply_outcome, rules_from_document, validate_document, ApplyOutcome, DnsRule, EgressMode,
-    EgressModeSetting, Matcher, NetworkRule, Policy, PolicyAssignment, PolicyScope, PolicySection,
-    PolicyTemplate,
+    ApplyOutcome, DnsRule, EgressMode, EgressModeSetting, Matcher, NetworkRule, Policy,
+    PolicyAssignment, PolicyScope, PolicySection, PolicyTemplate, apply_outcome,
+    rules_from_document, validate_document,
 };
 use crate::error::{ApiError, ErrorCode};
 use crate::security::node_token;
@@ -41,10 +41,7 @@ pub struct PolicySaveResult {
 }
 
 /// List policies.
-pub async fn list(
-    ctx: &ServiceContext,
-    principal: &Principal,
-) -> Result<Vec<Policy>, ApiError> {
+pub async fn list(ctx: &ServiceContext, principal: &Principal) -> Result<Vec<Policy>, ApiError> {
     require(principal, Permission::PolicyRead)?;
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
         .await
@@ -86,7 +83,9 @@ pub async fn versions(
         .map_err(ApiError::from)?;
     // Reading the policy first turns "not found" and "no revisions" into two
     // different answers.
-    store::get(&mut scope, policy_id).await.map_err(ApiError::from)?;
+    store::get(&mut scope, policy_id)
+        .await
+        .map_err(ApiError::from)?;
     let rows = store::list_versions(&mut scope, policy_id)
         .await
         .map_err(ApiError::from)?;
@@ -180,9 +179,15 @@ pub async fn update(
         ));
     }
 
-    let policy = store::update(&mut scope, id, expected_version, spec, Some(principal.user_id))
-        .await
-        .map_err(ApiError::from)?;
+    let policy = store::update(
+        &mut scope,
+        id,
+        expected_version,
+        spec,
+        Some(principal.user_id),
+    )
+    .await
+    .map_err(ApiError::from)?;
     scope.commit().await.map_err(ApiError::from)?;
 
     Ok(PolicySaveResult {
@@ -277,11 +282,7 @@ fn diff_json(path: &str, before: &serde_json::Value, after: &serde_json::Value) 
 }
 
 /// Delete a policy.
-pub async fn delete(
-    ctx: &ServiceContext,
-    principal: &Principal,
-    id: Uuid,
-) -> Result<(), ApiError> {
+pub async fn delete(ctx: &ServiceContext, principal: &Principal, id: Uuid) -> Result<(), ApiError> {
     require(principal, Permission::PolicyWrite)?;
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
         .await
@@ -302,10 +303,15 @@ pub async fn delete(
     if !users.is_empty() {
         return Err(ApiError::conflict(
             ErrorCode::SANDBOX_INVALID_STATE,
-            format!("Sandboxes still use this policy: {}. Assign them another policy first.", users.join(", ")),
+            format!(
+                "Sandboxes still use this policy: {}. Assign them another policy first.",
+                users.join(", ")
+            ),
         ));
     }
-    store::delete(&mut scope, id).await.map_err(ApiError::from)?;
+    store::delete(&mut scope, id)
+        .await
+        .map_err(ApiError::from)?;
     scope.commit().await.map_err(ApiError::from)?;
     Ok(())
 }
@@ -319,7 +325,9 @@ pub async fn list_rules(
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
         .await
         .map_err(ApiError::from)?;
-    let rules = store::list_rules(&mut scope).await.map_err(ApiError::from)?;
+    let rules = store::list_rules(&mut scope)
+        .await
+        .map_err(ApiError::from)?;
     scope.commit().await.map_err(ApiError::from)?;
     Ok(rules)
 }
@@ -341,7 +349,9 @@ pub(crate) async fn require_sandbox_scope(
     }
     match sandbox_id {
         Some(id) if principal.can(Permission::SandboxPolicy) => {
-            sandbox_store::get(scope, id).await.map_err(ApiError::from)?;
+            sandbox_store::get(scope, id)
+                .await
+                .map_err(ApiError::from)?;
             Ok(())
         }
         _ => Err(ApiError::forbidden(Permission::PolicyWrite.code())),
@@ -376,13 +386,21 @@ pub async fn create_rule(
     principal: &Principal,
     rule: NetworkRule,
 ) -> Result<NetworkRule, ApiError> {
-    
     validate_rule(&rule)?;
 
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
         .await
         .map_err(ApiError::from)?;
-    require_sandbox_scope(&mut scope, principal, if rule.policy_id.is_some() { None } else { rule.sandbox_id }).await?;
+    require_sandbox_scope(
+        &mut scope,
+        principal,
+        if rule.policy_id.is_some() {
+            None
+        } else {
+            rule.sandbox_id
+        },
+    )
+    .await?;
     let created = store::insert_rule(&mut scope, &rule)
         .await
         .map_err(ApiError::from)?;
@@ -396,12 +414,16 @@ pub async fn delete_rule(
     principal: &Principal,
     id: Uuid,
 ) -> Result<(), ApiError> {
-    
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
         .await
         .map_err(ApiError::from)?;
-    { let owner = sandbox_of_row(&mut scope, "network_rules", id).await?; require_sandbox_scope(&mut scope, principal, owner).await?; }
-    store::delete_rule(&mut scope, id).await.map_err(ApiError::from)?;
+    {
+        let owner = sandbox_of_row(&mut scope, "network_rules", id).await?;
+        require_sandbox_scope(&mut scope, principal, owner).await?;
+    }
+    store::delete_rule(&mut scope, id)
+        .await
+        .map_err(ApiError::from)?;
     scope.commit().await.map_err(ApiError::from)?;
     Ok(())
 }
@@ -415,7 +437,11 @@ pub async fn delete_rule(
 /// "approve" mean the opposite of what the console shows, which is exactly the
 /// complaint that nothing could be released from the traffic view.
 fn draft_action_for(event: &serde_json::Value) -> &'static str {
-    match event.get("decision").and_then(|value| value.as_str()).unwrap_or("") {
+    match event
+        .get("decision")
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+    {
         "deny" | "blocked" | "default_deny" => "allow",
         _ => "deny",
     }
@@ -442,8 +468,6 @@ pub async fn draft_from_event(
     event: &serde_json::Value,
     sandbox_id: Option<Uuid>,
 ) -> Result<serde_json::Value, ApiError> {
-    
-
     let draft = serde_json::json!({
         "action": draft_action_for(event),
         // The traffic table names the destination `host`; older callers say
@@ -468,9 +492,16 @@ pub async fn draft_from_event(
 
     let id = store::insert_draft(
         &mut scope,
-        event.get("id").and_then(|v| v.as_str()).and_then(|s| Uuid::parse_str(s).ok()),
+        event
+            .get("id")
+            .and_then(|v| v.as_str())
+            .and_then(|s| Uuid::parse_str(s).ok()),
         source_kind,
-        if sandbox_id.is_some() { "sandbox" } else { "policy" },
+        if sandbox_id.is_some() {
+            "sandbox"
+        } else {
+            "policy"
+        },
         sandbox_id,
         &draft,
         None,
@@ -528,7 +559,9 @@ pub async fn deny_destination(
 ) -> Result<NetworkRule, ApiError> {
     let host = host.trim().to_ascii_lowercase();
     if host.is_empty() || host.contains(' ') || host.contains('/') {
-        return Err(ApiError::validation("A destination needs a plain host name."));
+        return Err(ApiError::validation(
+            "A destination needs a plain host name.",
+        ));
     }
     if let Some(port) = port {
         if !(1..=65535).contains(&port) {
@@ -540,9 +573,13 @@ pub async fn deny_destination(
         .await
         .map_err(ApiError::from)?;
     require_sandbox_scope(&mut scope, principal, Some(sandbox_id)).await?;
-    sandbox_store::get(&mut scope, sandbox_id).await.map_err(ApiError::from)?;
+    sandbox_store::get(&mut scope, sandbox_id)
+        .await
+        .map_err(ApiError::from)?;
 
-    let existing = store::list_rules(&mut scope).await.map_err(ApiError::from)?;
+    let existing = store::list_rules(&mut scope)
+        .await
+        .map_err(ApiError::from)?;
     if let Some(rule) = existing.into_iter().find(|rule| {
         rule.sandbox_id == Some(sandbox_id)
             && rule.enabled
@@ -586,7 +623,9 @@ pub async fn deny_destination(
         version: 1,
     };
     validate_rule(&rule)?;
-    let created = store::insert_rule(&mut scope, &rule).await.map_err(ApiError::from)?;
+    let created = store::insert_rule(&mut scope, &rule)
+        .await
+        .map_err(ApiError::from)?;
     scope.commit().await.map_err(ApiError::from)?;
     Ok(created)
 }
@@ -618,13 +657,16 @@ pub async fn allow_destination(
     protocol: Option<&str>,
     cover: Option<&str>,
 ) -> Result<NetworkRule, ApiError> {
-
     let host = host.trim().to_ascii_lowercase();
     if host.is_empty() || host.contains(' ') || host.contains('/') {
-        return Err(ApiError::validation("A destination needs a plain host name."));
+        return Err(ApiError::validation(
+            "A destination needs a plain host name.",
+        ));
     }
     if host.contains('*') {
-        return Err(ApiError::validation("A release names one host, not a pattern."));
+        return Err(ApiError::validation(
+            "A release names one host, not a pattern.",
+        ));
     }
     if let Some(port) = port {
         if !(1..=65535).contains(&port) {
@@ -632,7 +674,11 @@ pub async fn allow_destination(
         }
     }
     let site = !matches!(cover, Some("host"));
-    let patterns = if site { site_patterns(&host) } else { vec![host.clone()] };
+    let patterns = if site {
+        site_patterns(&host)
+    } else {
+        vec![host.clone()]
+    };
     // Covering the site means every port and every protocol: a page's subresources
     // decide for themselves, and a rule that repeats the alert's port would miss
     // the next one.
@@ -644,9 +690,13 @@ pub async fn allow_destination(
     require_sandbox_scope(&mut scope, principal, Some(sandbox_id)).await?;
     // The caller must be able to see the sandbox: another user's sandbox is not
     // theirs to open, whatever their policy permission.
-    sandbox_store::get(&mut scope, sandbox_id).await.map_err(ApiError::from)?;
+    sandbox_store::get(&mut scope, sandbox_id)
+        .await
+        .map_err(ApiError::from)?;
 
-    let existing = store::list_rules(&mut scope).await.map_err(ApiError::from)?;
+    let existing = store::list_rules(&mut scope)
+        .await
+        .map_err(ApiError::from)?;
     let mut created: Option<NetworkRule> = None;
     for pattern in &patterns {
         let rule = match existing.iter().find(|rule| {
@@ -702,8 +752,8 @@ pub async fn allow_destination(
     }
     // `patterns` is never empty: a host is either widened to two entries or kept as
     // one. The error is here so the function has no unreachable unwrap.
-    let created = created
-        .ok_or_else(|| ApiError::validation("A destination needs a plain host name."))?;
+    let created =
+        created.ok_or_else(|| ApiError::validation("A destination needs a plain host name."))?;
     scope.commit().await.map_err(ApiError::from)?;
     Ok(created)
 }
@@ -749,28 +799,23 @@ pub async fn decide_draft(
     approve: bool,
     reason: Option<&str>,
 ) -> Result<serde_json::Value, ApiError> {
-    
-
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
         .await
         .map_err(ApiError::from)?;
-    { let owner = sandbox_of_row(&mut scope, "rule_drafts", id).await?; require_sandbox_scope(&mut scope, principal, owner).await?; }
+    {
+        let owner = sandbox_of_row(&mut scope, "rule_drafts", id).await?;
+        require_sandbox_scope(&mut scope, principal, owner).await?;
+    }
 
-    let decided = store::decide_draft(
-        &mut scope,
-        id,
-        approve,
-        reason,
-        Some(principal.user_id),
-    )
-    .await
-    .map_err(|error| match error {
-        crate::error::StoreError::VersionConflict => ApiError::conflict(
-            ErrorCode::DRAFT_NOT_PENDING,
-            "This draft has already been decided.",
-        ),
-        other => ApiError::from(other),
-    })?;
+    let decided = store::decide_draft(&mut scope, id, approve, reason, Some(principal.user_id))
+        .await
+        .map_err(|error| match error {
+            crate::error::StoreError::VersionConflict => ApiError::conflict(
+                ErrorCode::DRAFT_NOT_PENDING,
+                "This draft has already been decided.",
+            ),
+            other => ApiError::from(other),
+        })?;
 
     if approve {
         let draft = &decided.draft;
@@ -811,7 +856,11 @@ pub async fn decide_draft(
             environment_id: principal.environment_id,
             policy_id: None,
             sandbox_id: decided.target_id,
-            name: if host.is_empty() { "from-event".to_string() } else { host.clone() },
+            name: if host.is_empty() {
+                "from-event".to_string()
+            } else {
+                host.clone()
+            },
             action,
             host,
             port,
@@ -874,9 +923,8 @@ pub async fn open_window(
             }
         }
     }
-    let mode = WindowMode::parse(mode).ok_or_else(|| {
-        ApiError::validation("A window mode is bypass or audit.")
-    })?;
+    let mode = WindowMode::parse(mode)
+        .ok_or_else(|| ApiError::validation("A window mode is bypass or audit."))?;
     let channel = WindowChannel::parse(channel).ok_or_else(|| {
         ApiError::validation("A window channel is all, proxy, dns, mcp, gateway or openshell.")
     })?;
@@ -893,7 +941,11 @@ pub async fn open_window(
     let (id, expires_at) = store::open_window(
         &mut scope,
         sandbox_id,
-        if sandbox_id.is_some() { "sandbox" } else { "environment" },
+        if sandbox_id.is_some() {
+            "sandbox"
+        } else {
+            "environment"
+        },
         reason,
         minutes,
         mode.as_str(),
@@ -920,17 +972,18 @@ pub async fn open_window(
 
     // A window that changes what a sandbox may reach is a control change the
     // console and every other viewer hear about at once.
-    ctx.bus.publish(crate::domain::telemetry::LiveEvent::SandboxControlChanged {
-        sandbox_id,
-        environment_id: principal.environment_id,
-        what: "window".to_string(),
-        detail: serde_json::json!({
-            "id": id,
-            "mode": mode.as_str(),
-            "channel": channel.as_str(),
-            "expires_at": expires_at,
-        }),
-    });
+    ctx.bus
+        .publish(crate::domain::telemetry::LiveEvent::SandboxControlChanged {
+            sandbox_id,
+            environment_id: principal.environment_id,
+            what: "window".to_string(),
+            detail: serde_json::json!({
+                "id": id,
+                "mode": mode.as_str(),
+                "channel": channel.as_str(),
+                "expires_at": expires_at,
+            }),
+        });
 
     Ok(serde_json::json!({
         "id": id,
@@ -954,7 +1007,9 @@ pub async fn windows(
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
         .await
         .map_err(ApiError::from)?;
-    let rows = store::list_windows(&mut scope).await.map_err(ApiError::from)?;
+    let rows = store::list_windows(&mut scope)
+        .await
+        .map_err(ApiError::from)?;
     scope.commit().await.map_err(ApiError::from)?;
     Ok(rows)
 }
@@ -965,11 +1020,13 @@ pub async fn close_window(
     principal: &Principal,
     id: Uuid,
 ) -> Result<(), ApiError> {
-    
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
         .await
         .map_err(ApiError::from)?;
-    { let owner = sandbox_of_row(&mut scope, "traffic_windows", id).await?; require_sandbox_scope(&mut scope, principal, owner).await?; }
+    {
+        let owner = sandbox_of_row(&mut scope, "traffic_windows", id).await?;
+        require_sandbox_scope(&mut scope, principal, owner).await?;
+    }
     store::revoke_window(&mut scope, id)
         .await
         .map_err(ApiError::from)?;
@@ -979,15 +1036,19 @@ pub async fn close_window(
     let ctx2 = ctx.clone();
     tokio::spawn(async move {
         if let Err(error) = sync_openshell_policies(&ctx2).await {
-            tracing::warn!(code = error.code.0, "OpenShell policies not pushed after a window closed");
+            tracing::warn!(
+                code = error.code.0,
+                "OpenShell policies not pushed after a window closed"
+            );
         }
     });
-    ctx.bus.publish(crate::domain::telemetry::LiveEvent::SandboxControlChanged {
-        sandbox_id: None,
-        environment_id: principal.environment_id,
-        what: "window".to_string(),
-        detail: serde_json::json!({ "closed": id }),
-    });
+    ctx.bus
+        .publish(crate::domain::telemetry::LiveEvent::SandboxControlChanged {
+            sandbox_id: None,
+            environment_id: principal.environment_id,
+            what: "window".to_string(),
+            detail: serde_json::json!({ "closed": id }),
+        });
     Ok(())
 }
 
@@ -1063,8 +1124,6 @@ pub async fn create_dns_rule(
     principal: &Principal,
     rule: DnsRule,
 ) -> Result<DnsRule, ApiError> {
-    
-
     let pattern = rule.pattern.trim().to_string();
     if pattern.is_empty() {
         return Err(ApiError::validation("A DNS rule needs a pattern."));
@@ -1081,13 +1140,19 @@ pub async fn create_dns_rule(
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
         .await
         .map_err(ApiError::from)?;
-    require_sandbox_scope(&mut scope, principal, if rule.policy_id.is_some() { None } else { rule.sandbox_id }).await?;
-    let created = store::insert_dns_rule(
+    require_sandbox_scope(
         &mut scope,
-        &DnsRule { pattern, ..rule },
+        principal,
+        if rule.policy_id.is_some() {
+            None
+        } else {
+            rule.sandbox_id
+        },
     )
-    .await
-    .map_err(ApiError::from)?;
+    .await?;
+    let created = store::insert_dns_rule(&mut scope, &DnsRule { pattern, ..rule })
+        .await
+        .map_err(ApiError::from)?;
     scope.commit().await.map_err(ApiError::from)?;
     Ok(created)
 }
@@ -1098,11 +1163,13 @@ pub async fn delete_dns_rule(
     principal: &Principal,
     id: Uuid,
 ) -> Result<(), ApiError> {
-    
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
         .await
         .map_err(ApiError::from)?;
-    { let owner = sandbox_of_row(&mut scope, "dns_rules", id).await?; require_sandbox_scope(&mut scope, principal, owner).await?; }
+    {
+        let owner = sandbox_of_row(&mut scope, "dns_rules", id).await?;
+        require_sandbox_scope(&mut scope, principal, owner).await?;
+    }
     store::delete_dns_rule(&mut scope, id)
         .await
         .map_err(ApiError::from)?;
@@ -1149,7 +1216,6 @@ pub(crate) async fn set_egress_mode_rebuilding(
     mode: EgressMode,
     trust_ca_ref: Option<String>,
 ) -> Result<EgressModeSetting, ApiError> {
-    
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
         .await
         .map_err(ApiError::from)?;
@@ -1200,7 +1266,9 @@ pub(crate) async fn set_egress_mode_rebuilding(
     // change uses, with the same visible consequence (its non-persistent files
     // are gone, its persistent roots survive).
     if sandbox.status == crate::domain::sandbox::SandboxStatus::Running {
-        if let Err(error) = crate::services::sandbox_service::recreate(ctx, principal, sandbox.id).await {
+        if let Err(error) =
+            crate::services::sandbox_service::recreate(ctx, principal, sandbox.id).await
+        {
             tracing::warn!(
                 sandbox = %sandbox.name,
                 code = error.code.0,
@@ -1330,7 +1398,9 @@ pub async fn assign_policy_to_sandbox(
         .map_err(ApiError::from)?;
     // A policy that does not exist here is a 404 before the row is written:
     // assigning by guessed id must not attach a neighbour's policy.
-    store::get(&mut scope, policy_id).await.map_err(ApiError::from)?;
+    store::get(&mut scope, policy_id)
+        .await
+        .map_err(ApiError::from)?;
     let assignment = store::assign_policy(&mut scope, sandbox.id, policy_id)
         .await
         .map_err(ApiError::from)?;
@@ -1349,7 +1419,9 @@ pub async fn unassign_policy_from_sandbox(
         .await
         .map_err(ApiError::from)?;
     // The sandbox must be one this caller may see: someone else's is a not-found.
-    sandbox_store::get(&mut scope, sandbox_id).await.map_err(ApiError::from)?;
+    sandbox_store::get(&mut scope, sandbox_id)
+        .await
+        .map_err(ApiError::from)?;
     store::unassign_policy(&mut scope, sandbox_id)
         .await
         .map_err(ApiError::from)?;
@@ -1367,7 +1439,9 @@ pub async fn policy_of_sandbox(
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
         .await
         .map_err(ApiError::from)?;
-    sandbox_store::get(&mut scope, sandbox_id).await.map_err(ApiError::from)?;
+    sandbox_store::get(&mut scope, sandbox_id)
+        .await
+        .map_err(ApiError::from)?;
     let assignment = store::assignment_for_sandbox(&mut scope, sandbox_id)
         .await
         .map_err(ApiError::from)?;
@@ -1412,14 +1486,9 @@ pub async fn create_template(
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
         .await
         .map_err(ApiError::from)?;
-    let template = store::insert_template(
-        &mut scope,
-        name.trim(),
-        description,
-        spec,
-    )
-    .await
-    .map_err(ApiError::from)?;
+    let template = store::insert_template(&mut scope, name.trim(), description, spec)
+        .await
+        .map_err(ApiError::from)?;
     scope.commit().await.map_err(ApiError::from)?;
     Ok(template)
 }
@@ -1447,11 +1516,7 @@ pub async fn safe_defaults(
 /// that already carries an assignment is left alone (the caller named one), and
 /// a failure to assign must not fail the create, because a sandbox without a
 /// policy is the same thing it was before this feature.
-pub async fn apply_safe_defaults(
-    ctx: &ServiceContext,
-    environment_id: Uuid,
-    sandbox_id: Uuid,
-) {
+pub async fn apply_safe_defaults(ctx: &ServiceContext, environment_id: Uuid, sandbox_id: Uuid) {
     let mut scope = match TenantScope::begin(&ctx.pool, environment_id).await {
         Ok(scope) => scope,
         Err(error) => {
@@ -1526,7 +1591,9 @@ pub async fn rules_for_sandbox(
         .await
         .map_err(ApiError::from)?;
     // Only for a sandbox this caller may see: another user's rules name their hosts.
-    sandbox_store::get(&mut scope, sandbox_id).await.map_err(ApiError::from)?;
+    sandbox_store::get(&mut scope, sandbox_id)
+        .await
+        .map_err(ApiError::from)?;
     let rules = effective_rules(&mut scope, sandbox_id, principal.environment_id).await?;
     scope.commit().await.map_err(ApiError::from)?;
     Ok(rules)
@@ -1652,9 +1719,7 @@ pub async fn check(ctx: &ServiceContext, input: CheckInput) -> Result<CheckOutco
 
     if request.host.trim().is_empty() {
         return Ok(CheckOutcome {
-            response: refusal(
-                "The proxy sent no host, so no rule can be matched.".to_string(),
-            ),
+            response: refusal("The proxy sent no host, so no rule can be matched.".to_string()),
             cache_hit,
         });
     }
@@ -1715,7 +1780,9 @@ pub async fn check(ctx: &ServiceContext, input: CheckInput) -> Result<CheckOutco
         },
     };
     let mut rules = crate::domain::policy::rules_for_sandbox_view(
-        store::list_rules(&mut scope).await.map_err(ApiError::from)?,
+        store::list_rules(&mut scope)
+            .await
+            .map_err(ApiError::from)?,
         sandbox_id,
         governing.as_ref().map(|policy| policy.id),
     );
@@ -1773,7 +1840,9 @@ pub async fn check(ctx: &ServiceContext, input: CheckInput) -> Result<CheckOutco
         .unwrap_or_else(crate::domain::egress::default_egress_mode);
     // A sandbox whose proxy is switched off allows every connection and records
     // it: the rules still ran for `would_deny`, but they cannot block (ADR 0053).
-    let allows_everything = sandbox_mode.map(|mode| mode.allows_everything()).unwrap_or(false);
+    let allows_everything = sandbox_mode
+        .map(|mode| mode.allows_everything())
+        .unwrap_or(false);
     if allows_everything {
         response = crate::domain::egress::allow_everything(response);
     }
@@ -1786,7 +1855,9 @@ pub async fn check(ctx: &ServiceContext, input: CheckInput) -> Result<CheckOutco
     // must not resolve is not reachable by any network rule or window. (An allow
     // DNS rule adds nothing; the network rules still decide.)
     if response.decision != Decision::Deny && !allows_everything {
-        let dns_rules = store::list_dns_rules(&mut scope).await.map_err(ApiError::from)?;
+        let dns_rules = store::list_dns_rules(&mut scope)
+            .await
+            .map_err(ApiError::from)?;
         if let Some(blocked) = crate::domain::policy::dns_rule_for(
             &dns_rules,
             sandbox_id,
@@ -1884,8 +1955,6 @@ pub async fn deployment(
     Ok(deployment)
 }
 
-
-
 /// The allow rule that lets a gateway sandbox reach the egress proxy.
 ///
 /// Empty on the Docker runtime, where the sandbox reaches `egress-proxy:3128`
@@ -1914,8 +1983,14 @@ mod draft_tests {
 
     #[test]
     fn a_connect_keeps_its_protocol() {
-        assert_eq!(protocol_from(Some("tcp")), crate::domain::policy::RuleProtocol::Tcp);
-        assert_eq!(protocol_from(None), crate::domain::policy::RuleProtocol::Rest);
+        assert_eq!(
+            protocol_from(Some("tcp")),
+            crate::domain::policy::RuleProtocol::Tcp
+        );
+        assert_eq!(
+            protocol_from(None),
+            crate::domain::policy::RuleProtocol::Rest
+        );
     }
 }
 
@@ -1928,7 +2003,9 @@ fn openshell_proxy_rules(sandbox_id: Uuid, environment_id: Uuid) -> Vec<NetworkR
 /// The allow rule for the accounting proxy, when model traffic is routed there.
 fn accounting_proxy_rules(sandbox_id: Uuid, environment_id: Uuid) -> Vec<NetworkRule> {
     match crate::services::provider_service::accounting_proxy_url() {
-        Some(url) => crate::domain::policy::rules_for_accounting_proxy(&url, sandbox_id, environment_id),
+        Some(url) => {
+            crate::domain::policy::rules_for_accounting_proxy(&url, sandbox_id, environment_id)
+        }
         None => Vec::new(),
     }
 }
@@ -1961,7 +2038,9 @@ fn relay_proxy_hop(document: &mut serde_json::Value, host: &str, port: u16) {
         return;
     };
     for rule in policies.values_mut() {
-        let Some(endpoints) = rule.get_mut("endpoints").and_then(|value| value.as_array_mut())
+        let Some(endpoints) = rule
+            .get_mut("endpoints")
+            .and_then(|value| value.as_array_mut())
         else {
             continue;
         };
@@ -2032,13 +2111,25 @@ async fn attached_mcp_rules(
     environment_id: Uuid,
 ) -> Result<Vec<NetworkRule>, ApiError> {
     use crate::store::postgres::mcp as mcp_store;
-    let attached = mcp_store::list_attachments(scope, sandbox_id).await.map_err(ApiError::from)?;
-    let registry = mcp_store::list_servers(scope).await.map_err(ApiError::from)?;
+    let attached = mcp_store::list_attachments(scope, sandbox_id)
+        .await
+        .map_err(ApiError::from)?;
+    let registry = mcp_store::list_servers(scope)
+        .await
+        .map_err(ApiError::from)?;
     let servers: Vec<_> = registry
         .into_iter()
-        .filter(|server| attached.iter().any(|a| a.enabled && a.server_key == server.key))
+        .filter(|server| {
+            attached
+                .iter()
+                .any(|a| a.enabled && a.server_key == server.key)
+        })
         .collect();
-    Ok(crate::domain::policy::rules_from_mcp(&servers, sandbox_id, environment_id))
+    Ok(crate::domain::policy::rules_from_mcp(
+        &servers,
+        sandbox_id,
+        environment_id,
+    ))
 }
 
 /// Push every OpenShell sandbox's compiled policy to its gateway when it changed.
@@ -2053,14 +2144,15 @@ pub async fn sync_openshell_policies(ctx: &ServiceContext) -> Result<u64, ApiErr
     static PUSHED: OnceLock<Mutex<HashMap<Uuid, String>>> = OnceLock::new();
     let pushed = PUSHED.get_or_init(|| Mutex::new(HashMap::new()));
 
-    let facts = ctx
-        .runtime
-        .list()
-        .await
-        .map_err(|error| ApiError::conflict(ErrorCode::SANDBOX_INVALID_STATE, error.to_string()))?;
+    let facts =
+        ctx.runtime.list().await.map_err(|error| {
+            ApiError::conflict(ErrorCode::SANDBOX_INVALID_STATE, error.to_string())
+        })?;
     let on_gateway: std::collections::HashSet<String> = facts
         .into_iter()
-        .filter(|fact| fact.container_name.starts_with("openshell-default--") && fact.status == "running")
+        .filter(|fact| {
+            fact.container_name.starts_with("openshell-default--") && fact.status == "running"
+        })
         .map(|fact| fact.name)
         .collect();
     if on_gateway.is_empty() {
@@ -2075,12 +2167,16 @@ pub async fn sync_openshell_policies(ctx: &ServiceContext) -> Result<u64, ApiErr
         let mut scope = TenantScope::begin(&ctx.pool, environment_id)
             .await
             .map_err(ApiError::from)?;
-        let rows: Vec<(Uuid, String)> = sqlx::query_as("SELECT id, name FROM sandboxes WHERE status = 'running'")
-            .fetch_all(scope.connection())
-            .await
-            .map_err(|error| ApiError::from(crate::error::StoreError::Database(error)))?;
+        let rows: Vec<(Uuid, String)> =
+            sqlx::query_as("SELECT id, name FROM sandboxes WHERE status = 'running'")
+                .fetch_all(scope.connection())
+                .await
+                .map_err(|error| ApiError::from(crate::error::StoreError::Database(error)))?;
         let mut work = Vec::new();
-        for (id, name) in rows.into_iter().filter(|(_, name)| on_gateway.contains(name)) {
+        for (id, name) in rows
+            .into_iter()
+            .filter(|(_, name)| on_gateway.contains(name))
+        {
             let rules = effective_rules(&mut scope, id, environment_id).await?;
             let mut compiled = crate::domain::openshell_policy::compile(&rules);
             let (proxy_host, proxy_port) =
@@ -2100,10 +2196,18 @@ pub async fn sync_openshell_policies(ctx: &ServiceContext) -> Result<u64, ApiErr
         scope.commit().await.map_err(ApiError::from)?;
         for (id, name, compiled, suspended) in work {
             let fingerprint = compiled.fingerprint();
-            if pushed.lock().map(|map| map.get(&id) == Some(&fingerprint)).unwrap_or(false) {
+            if pushed
+                .lock()
+                .map(|map| map.get(&id) == Some(&fingerprint))
+                .unwrap_or(false)
+            {
                 continue;
             }
-            match ctx.runtime.set_openshell_policy(&name, &compiled.document).await {
+            match ctx
+                .runtime
+                .set_openshell_policy(&name, &compiled.document)
+                .await
+            {
                 Ok(()) => {
                     if let Ok(mut map) = pushed.lock() {
                         map.insert(id, fingerprint);
@@ -2116,7 +2220,9 @@ pub async fn sync_openshell_policies(ctx: &ServiceContext) -> Result<u64, ApiErr
                         "pushed the OpenShell policy"
                     );
                 }
-                Err(error) => tracing::warn!(sandbox = %name, error = %error, "could not push the OpenShell policy"),
+                Err(error) => {
+                    tracing::warn!(sandbox = %name, error = %error, "could not push the OpenShell policy")
+                }
             }
         }
     }
@@ -2134,7 +2240,10 @@ async fn rules_suspended(scope: &mut TenantScope<'_>, sandbox_id: Uuid) -> Resul
     let mode = store::egress_mode_for_sandbox(scope, sandbox_id)
         .await
         .map_err(ApiError::from)?;
-    if mode.map(|setting| setting.mode.allows_everything()).unwrap_or(false) {
+    if mode
+        .map(|setting| setting.mode.allows_everything())
+        .unwrap_or(false)
+    {
         return Ok(true);
     }
     // `open_windows` filters by the database clock, so an expired window is gone
@@ -2142,9 +2251,12 @@ async fn rules_suspended(scope: &mut TenantScope<'_>, sandbox_id: Uuid) -> Resul
     let windows = egress_store::open_windows(scope, Some(sandbox_id))
         .await
         .map_err(ApiError::from)?;
-    Ok(windows
-        .iter()
-        .any(|window| matches!(window.channel, WindowChannel::All | WindowChannel::Openshell)))
+    Ok(windows.iter().any(|window| {
+        matches!(
+            window.channel,
+            WindowChannel::All | WindowChannel::Openshell
+        )
+    }))
 }
 
 /// The destinations a suspended sandbox may reach: every host its own rules
@@ -2167,15 +2279,10 @@ async fn suspended_hosts(
         .map(|rule| (rule.host.clone(), rule.port.unwrap_or(443)))
         .collect();
     let now = Utc::now();
-    let edges = traffic_store::map_edges(
-        scope,
-        sandbox_id,
-        now - chrono::Duration::days(7),
-        now,
-        500,
-    )
-    .await
-    .map_err(ApiError::from)?;
+    let edges =
+        traffic_store::map_edges(scope, sandbox_id, now - chrono::Duration::days(7), now, 500)
+            .await
+            .map_err(ApiError::from)?;
     for edge in edges {
         if !edge.host.is_empty() {
             hosts.push((edge.host, edge.port));
@@ -2185,8 +2292,6 @@ async fn suspended_hosts(
     hosts.dedup();
     Ok(hosts)
 }
-
-
 
 /// A copy of a policy under a new name, never global: a clone is a starting point an
 /// operator edits and assigns, not an override that appears by itself.
@@ -2199,7 +2304,9 @@ pub async fn clone_policy(
     require(principal, Permission::PolicyWrite)?;
     let name = name.trim();
     if name.is_empty() || name.len() > 120 {
-        return Err(ApiError::validation("A policy name is 1 to 120 characters."));
+        return Err(ApiError::validation(
+            "A policy name is 1 to 120 characters.",
+        ));
     }
     let source = get(ctx, principal, id).await?;
     create(ctx, principal, name, PolicyScope::Sandbox, &source.spec).await
@@ -2223,7 +2330,10 @@ pub async fn assign_policy_to_many(
     if sandbox_ids.is_empty() || sandbox_ids.len() > 200 {
         return Err(ApiError::validation("Name between 1 and 200 sandboxes."));
     }
-    let mut result = BulkResult { done: 0, failed: Vec::new() };
+    let mut result = BulkResult {
+        done: 0,
+        failed: Vec::new(),
+    };
     for sandbox_id in sandbox_ids {
         match assign_policy_to_sandbox(ctx, principal, *sandbox_id, policy_id).await {
             Ok(_) => result.done += 1,
@@ -2263,18 +2373,28 @@ pub async fn copy_rules(
         to_sandbox_ids.to_vec()
     };
     if to_sandbox_ids.is_empty() || to_sandbox_ids.len() > 200 {
-        return Err(ApiError::validation("Name between 1 and 200 target sandboxes, or choose all."));
+        return Err(ApiError::validation(
+            "Name between 1 and 200 target sandboxes, or choose all.",
+        ));
     }
     let all = list_rules(ctx, principal).await?;
     let sources: Vec<NetworkRule> = all
         .into_iter()
-        .filter(|rule| rule_ids.contains(&rule.id) || (from_sandbox_id.is_some() && rule.sandbox_id == from_sandbox_id))
+        .filter(|rule| {
+            rule_ids.contains(&rule.id)
+                || (from_sandbox_id.is_some() && rule.sandbox_id == from_sandbox_id)
+        })
         .collect();
     if sources.is_empty() {
-        return Err(ApiError::validation("There is no rule to copy: name rules, or a sandbox that has some."));
+        return Err(ApiError::validation(
+            "There is no rule to copy: name rules, or a sandbox that has some.",
+        ));
     }
     let targets: Vec<Option<Uuid>> = to_sandbox_ids.iter().map(|id| Some(*id)).collect();
-    let mut result = BulkResult { done: 0, failed: Vec::new() };
+    let mut result = BulkResult {
+        done: 0,
+        failed: Vec::new(),
+    };
     for target in targets {
         for source in &sources {
             if target.is_some() && target == source.sandbox_id {
@@ -2324,7 +2444,10 @@ mod site_pattern_tests {
 
     #[test]
     fn an_address_and_a_bare_label_stay_exact() {
-        assert_eq!(site_patterns("192.168.55.50"), vec!["192.168.55.50".to_string()]);
+        assert_eq!(
+            site_patterns("192.168.55.50"),
+            vec!["192.168.55.50".to_string()]
+        );
         assert_eq!(site_patterns("localhost"), vec!["localhost".to_string()]);
     }
 }

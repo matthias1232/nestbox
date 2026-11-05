@@ -19,8 +19,8 @@ use uuid::Uuid;
 use nestbox_control_api::domain::auth::{CredentialSource, Principal, Role};
 use nestbox_control_api::events::bus::LocalBus;
 use nestbox_control_api::runtime::fake::FakeRuntime;
-use nestbox_control_api::services::deployment_service::{self, PlanRequest, PlanSandboxRequest};
 use nestbox_control_api::services::ServiceContext;
+use nestbox_control_api::services::deployment_service::{self, PlanRequest, PlanSandboxRequest};
 
 const ENVIRONMENT: &str = "00000000-0000-0000-0000-000000000002";
 
@@ -31,7 +31,9 @@ fn uuid(value: &str) -> Uuid {
 async fn connect() -> Option<sqlx::PgPool> {
     let url = std::env::var("TEST_DATABASE_URL").ok()?;
     let pool = sqlx::PgPool::connect(&url).await.ok()?;
-    let _ = sqlx::query("DROP SCHEMA IF EXISTS public CASCADE").execute(&pool).await;
+    let _ = sqlx::query("DROP SCHEMA IF EXISTS public CASCADE")
+        .execute(&pool)
+        .await;
     let _ = sqlx::query("CREATE SCHEMA public").execute(&pool).await;
     let _ = sqlx::query(
         "DO $$BEGIN
@@ -134,7 +136,10 @@ async fn a_plan_is_valid_and_leaves_no_sandbox_row() {
     assert_eq!(plan.sandboxes[0].name, name);
     assert_eq!(plan.sandboxes[0].digest, digest);
     assert!(plan.sandboxes[0].image_ref.contains("@sha256:"));
-    assert!(!plan.sandboxes[0].ports.is_empty(), "the pack's port is carried");
+    assert!(
+        !plan.sandboxes[0].ports.is_empty(),
+        "the pack's port is carried"
+    );
     assert_eq!(count(&pool, &name).await, 0, "a plan created a row");
 }
 
@@ -164,6 +169,10 @@ async fn a_refused_plan_lists_its_errors_and_also_creates_nothing() {
     assert!(!plan.valid);
     assert!(plan.sandboxes.is_empty());
     assert!(plan.errors.iter().any(|error| error.code == "image_latest"));
-    assert!(plan.errors.iter().any(|error| error.code == "image_not_pinned"));
+    assert!(
+        plan.errors
+            .iter()
+            .any(|error| error.code == "image_not_pinned")
+    );
     assert_eq!(count(&pool, &name).await, 0);
 }

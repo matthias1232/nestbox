@@ -52,8 +52,8 @@ pub async fn tree(
                     &mut scope,
                     &crate::services::sandbox_service::own_proxy_hosts(),
                 )
-                    .await
-                    .map_err(ApiError::from)?;
+                .await
+                .map_err(ApiError::from)?;
                 if *role >= Role::Operator {
                     attach_budgets(&mut scope, &mut rows).await?;
                 }

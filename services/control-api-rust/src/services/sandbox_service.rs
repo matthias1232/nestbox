@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use super::pack_service;
 use super::policy_service;
-use super::{require, ServiceContext};
+use super::{ServiceContext, require};
 use crate::domain::auth::{Permission, Principal};
 use crate::domain::pagination::{ListParams, Page};
 use crate::domain::runtime::SandboxSpec;
@@ -95,7 +95,9 @@ pub async fn list(
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
         .await
         .map_err(ApiError::from)?;
-    let page = store::list(&mut scope, params).await.map_err(ApiError::from)?;
+    let page = store::list(&mut scope, params)
+        .await
+        .map_err(ApiError::from)?;
     // Names the list shows next to each sandbox: where it sits and who watches it.
     let clusters: std::collections::HashMap<Uuid, String> =
         sqlx::query_as::<_, (Uuid, String)>("SELECT id, name FROM clusters")
@@ -104,16 +106,18 @@ pub async fn list(
             .map_err(|error| ApiError::from(crate::error::StoreError::Database(error)))?
             .into_iter()
             .collect();
-    let owners: std::collections::HashMap<Uuid, (Uuid, String)> =
-        sqlx::query_as::<_, (Uuid, Uuid, String)>(
-            "SELECT s.id, u.id, u.display_name FROM sandboxes s JOIN users u ON u.id = s.owner_user_id",
-        )
-        .fetch_all(scope.connection())
-        .await
-        .map_err(|error| ApiError::from(crate::error::StoreError::Database(error)))?
-        .into_iter()
-        .map(|(sandbox, user, name)| (sandbox, (user, name)))
-        .collect();
+    let owners: std::collections::HashMap<Uuid, (Uuid, String)> = sqlx::query_as::<
+        _,
+        (Uuid, Uuid, String),
+    >(
+        "SELECT s.id, u.id, u.display_name FROM sandboxes s JOIN users u ON u.id = s.owner_user_id",
+    )
+    .fetch_all(scope.connection())
+    .await
+    .map_err(|error| ApiError::from(crate::error::StoreError::Database(error)))?
+    .into_iter()
+    .map(|(sandbox, user, name)| (sandbox, (user, name)))
+    .collect();
     let supervisors: std::collections::HashMap<Uuid, (String, String)> =
         sqlx::query_as::<_, (Uuid, String, String)>("SELECT id, name, status FROM supervisors")
             .fetch_all(scope.connection())
@@ -157,9 +161,16 @@ pub async fn list(
                 supervisor_name: supervisor.map(|(name, _)| name.clone()),
                 supervisor_status: supervisor.map(|(_, status)| status.clone()),
                 runtime_kind: live.map(|facts| {
-                    if facts.container_name.starts_with("openshell-default--") { "openshell" } else { "docker" }.to_string()
+                    if facts.container_name.starts_with("openshell-default--") {
+                        "openshell"
+                    } else {
+                        "docker"
+                    }
+                    .to_string()
                 }),
-                address: live.map(|facts| facts.ip.clone()).filter(|ip| !ip.is_empty()),
+                address: live
+                    .map(|facts| facts.ip.clone())
+                    .filter(|ip| !ip.is_empty()),
                 uptime_seconds: live.map(|facts| facts.uptime_seconds),
                 container_name: live.map(|facts| facts.container_name.clone()),
                 image_update_available: match recipe_images.get(&sandbox.id) {
@@ -264,8 +275,14 @@ pub fn apply_login_choice(environment: &mut BTreeMap<String, String>, login: Opt
         return;
     }
     for key in [
-        "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL",
-        "ANTHROPIC_SMALL_FAST_MODEL", "OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_MODEL",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_MODEL",
+        "ANTHROPIC_SMALL_FAST_MODEL",
+        "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
+        "OPENAI_MODEL",
     ] {
         environment.remove(key);
     }
@@ -275,7 +292,12 @@ pub fn apply_login_choice(environment: &mut BTreeMap<String, String>, login: Opt
 /// everything else stays under the sandbox's policy.
 pub fn own_login_hosts(pack_key: &str) -> &'static [&'static str] {
     match pack_key {
-        "claude-code" => &["claude.ai", "console.anthropic.com", "platform.claude.com", "api.anthropic.com"],
+        "claude-code" => &[
+            "claude.ai",
+            "console.anthropic.com",
+            "platform.claude.com",
+            "api.anthropic.com",
+        ],
         _ => &[],
     }
 }
@@ -300,19 +322,29 @@ async fn check_stack_lead(
         return Ok(());
     };
     if Some(lead_id) == member {
-        return Err(ApiError::validation("A sandbox cannot be part of its own stack."));
+        return Err(ApiError::validation(
+            "A sandbox cannot be part of its own stack.",
+        ));
     }
-    let lead = store::get(scope, lead_id).await.map_err(|error| match error {
-        StoreError::NotFound => ApiError::validation("The stack's lead sandbox does not exist."),
-        other => ApiError::from(other),
-    })?;
+    let lead = store::get(scope, lead_id)
+        .await
+        .map_err(|error| match error {
+            StoreError::NotFound => {
+                ApiError::validation("The stack's lead sandbox does not exist.")
+            }
+            other => ApiError::from(other),
+        })?;
     if lead.parent_id.is_some() {
         return Err(ApiError::validation(
             "That sandbox is itself a member of a stack. A stack has one lead and its members, nothing deeper.",
         ));
     }
     if let Some(member_id) = member {
-        if store::member_count(scope, member_id).await.map_err(ApiError::from)? > 0 {
+        if store::member_count(scope, member_id)
+            .await
+            .map_err(ApiError::from)?
+            > 0
+        {
             return Err(ApiError::validation(
                 "This sandbox leads a stack of its own. Move its members first.",
             ));
@@ -421,7 +453,10 @@ pub fn health_from_runtime(facts: &crate::domain::runtime::RuntimeFacts) -> Sand
 /// to change when a second agent pack arrives, and so the test suite can assert
 /// the list deliberately.
 pub fn pack_needs_inference(pack_key: &str) -> bool {
-    matches!(pack_key, "hermes" | "claude-code" | "opencode" | "openchamber")
+    matches!(
+        pack_key,
+        "hermes" | "claude-code" | "opencode" | "openchamber"
+    )
 }
 
 /// The proxy URL used when a node does not name one.
@@ -544,10 +579,7 @@ pub fn openshell_proxy_endpoint() -> (String, u16) {
     let without_scheme = url.split("://").nth(1).unwrap_or(&url);
     let authority = without_scheme.split('/').next().unwrap_or(without_scheme);
     match authority.rsplit_once(':') {
-        Some((host, port)) => (
-            host.to_string(),
-            port.parse::<u16>().unwrap_or(18087),
-        ),
+        Some((host, port)) => (host.to_string(), port.parse::<u16>().unwrap_or(18087)),
         None => (authority.to_string(), 18087),
     }
 }
@@ -766,10 +798,19 @@ pub async fn create(
     request: CreateSandbox,
 ) -> Result<Sandbox, ApiError> {
     require(principal, Permission::SandboxWrite)?;
-    let requested_mode = match request.egress_mode.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+    let requested_mode = match request
+        .egress_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
         Some(value) => Some(
             crate::domain::policy::EgressMode::parse(value)
-                .ok_or_else(|| ApiError::validation("egress_mode is direct, forward_proxy, transparent or hybrid."))?
+                .ok_or_else(|| {
+                    ApiError::validation(
+                        "egress_mode is direct, forward_proxy, transparent or hybrid.",
+                    )
+                })?
                 .as_str()
                 .to_string(),
         ),
@@ -901,9 +942,11 @@ pub async fn create(
     if budget.ram_total_bytes > 0 {
         let wanted = crate::domain::runtime::memory_bytes(&request.memory_limit)
             .map_err(ApiError::validation)?;
-        budget.can_host(wanted, request.cpu_limit).map_err(|error| {
-            ApiError::unprocessable(ErrorCode::NODE_INSUFFICIENT_RESOURCES, error.message())
-        })?;
+        budget
+            .can_host(wanted, request.cpu_limit)
+            .map_err(|error| {
+                ApiError::unprocessable(ErrorCode::NODE_INSUFFICIENT_RESOURCES, error.message())
+            })?;
     }
 
     // Recorded in the spec as well as passed in the environment: "what was this
@@ -912,14 +955,14 @@ pub async fn create(
     // Per sandbox, not per deploy: the mode the caller asked for decides the
     // runtime, and the runtime decides which address can be resolved (see
     // `egress_proxy_url_for`).
-    let egress_proxy = egress_proxy_url_for(
-        requested_mode.as_deref().unwrap_or("forward_proxy"),
-    );
+    let egress_proxy = egress_proxy_url_for(requested_mode.as_deref().unwrap_or("forward_proxy"));
 
     let login = request.login.clone().filter(|value| !value.is_empty());
     if let Some(mode) = login.as_deref() {
         if !LOGIN_MODES.contains(&mode) {
-            return Err(ApiError::validation("Sign-in is 'gateway' or 'own_account'."));
+            return Err(ApiError::validation(
+                "Sign-in is 'gateway' or 'own_account'.",
+            ));
         }
         if mode == "own_account" && !pack_has_own_login(&request.pack_key) {
             return Err(ApiError::validation(
@@ -1030,7 +1073,9 @@ pub async fn create(
                 .await
                 .map_err(ApiError::from)?
                 .into_iter()
-                .find(|root| root.slug == slug && root.node_id == node.id && root.archived_at.is_none());
+                .find(|root| {
+                    root.slug == slug && root.node_id == node.id && root.archived_at.is_none()
+                });
             let root_id = match existing {
                 Some(root) => root.id,
                 None => {
@@ -1091,9 +1136,12 @@ pub async fn create(
     // which the default policy rightly does not allow. The rules are derived from the
     // agents' modes in one place (B02), so a mode switch and a create cannot disagree
     // about which hosts are open.
-    if let Err(error) =
-        crate::services::agent_auth_service::sync_login_rules(ctx, principal.environment_id, sandbox.id)
-            .await
+    if let Err(error) = crate::services::agent_auth_service::sync_login_rules(
+        ctx,
+        principal.environment_id,
+        sandbox.id,
+    )
+    .await
     {
         tracing::warn!(sandbox = %sandbox.name, code = error.code.0, "could not write the sign-in rules");
     }
@@ -1202,13 +1250,29 @@ pub async fn create(
             // A sandbox with a desktop gets its browser as an MCP server before
             // the agent's files are written, so the agent starts knowing it.
             if sandbox.pack_key == "desktop" || sandbox.image.contains("desktop") {
-                if let Err(error) = crate::services::mcp_service::attach(ctx, principal, sandbox.id, "chrome-browser", true).await {
+                if let Err(error) = crate::services::mcp_service::attach(
+                    ctx,
+                    principal,
+                    sandbox.id,
+                    "chrome-browser",
+                    true,
+                )
+                .await
+                {
                     tracing::warn!(sandbox = %sandbox.name, code = error.code.0, "could not attach the browser MCP");
                 }
                 // The browser drives pages; the desktop server drives the whole screen, every
                 // monitor, the windows and the input. A desktop sandbox gets both, so an agent
                 // never has to discover that half of its workspace is missing (U12).
-                if let Err(error) = crate::services::mcp_service::attach(ctx, principal, sandbox.id, "desktop-control", true).await {
+                if let Err(error) = crate::services::mcp_service::attach(
+                    ctx,
+                    principal,
+                    sandbox.id,
+                    "desktop-control",
+                    true,
+                )
+                .await
+                {
                     tracing::warn!(sandbox = %sandbox.name, code = error.code.0, "could not attach the desktop MCP");
                 }
             }
@@ -1216,7 +1280,15 @@ pub async fn create(
             // deployed (the same condition that put its address in the environment).
             // Attached before the files are written, so the hub is in them.
             if configured_environment.contains_key("NESTBOX_MCP_URL") {
-                if let Err(error) = crate::services::mcp_service::attach(ctx, principal, sandbox.id, "nestbox-hub", true).await {
+                if let Err(error) = crate::services::mcp_service::attach(
+                    ctx,
+                    principal,
+                    sandbox.id,
+                    "nestbox-hub",
+                    true,
+                )
+                .await
+                {
                     tracing::warn!(sandbox = %sandbox.name, code = error.code.0, "could not attach the MCP hub");
                 }
             }
@@ -1265,9 +1337,12 @@ pub async fn create(
 fn spawn_model_readiness(ctx: &ServiceContext, environment_id: Uuid, sandbox_id: Uuid) {
     let ctx = ctx.clone();
     tokio::spawn(async move {
-        if let Err(error) =
-            crate::services::model_readiness_service::ensure_ready_for_sandbox(&ctx, environment_id, sandbox_id)
-                .await
+        if let Err(error) = crate::services::model_readiness_service::ensure_ready_for_sandbox(
+            &ctx,
+            environment_id,
+            sandbox_id,
+        )
+        .await
         {
             tracing::warn!(sandbox = %sandbox_id, code = error.code.0, "models not made ready");
         }
@@ -1369,11 +1444,7 @@ pub async fn act(
 }
 
 /// Delete a sandbox and its container.
-pub async fn delete(
-    ctx: &ServiceContext,
-    principal: &Principal,
-    id: Uuid,
-) -> Result<(), ApiError> {
+pub async fn delete(ctx: &ServiceContext, principal: &Principal, id: Uuid) -> Result<(), ApiError> {
     require(principal, Permission::SandboxWrite)?;
 
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
@@ -1413,7 +1484,9 @@ pub async fn delete(
         .await
         .map_err(ApiError::from)?;
 
-    store::delete(&mut scope, id).await.map_err(ApiError::from)?;
+    store::delete(&mut scope, id)
+        .await
+        .map_err(ApiError::from)?;
     scope.commit().await.map_err(ApiError::from)?;
     Ok(())
 }
@@ -1435,7 +1508,9 @@ pub async fn logs(
     ctx.runtime
         .logs(&sandbox.name, tail)
         .await
-        .map_err(|error| ApiError::internal("The runtime did not return logs.").with_internal(error.to_string()))
+        .map_err(|error| {
+            ApiError::internal("The runtime did not return logs.").with_internal(error.to_string())
+        })
 }
 
 /// Run one command inside a sandbox.
@@ -1459,7 +1534,9 @@ pub async fn exec(
         ));
     }
     if command.iter().any(|part| part.contains('\0')) {
-        return Err(ApiError::validation("Command arguments must not contain NUL."));
+        return Err(ApiError::validation(
+            "Command arguments must not contain NUL.",
+        ));
     }
 
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
@@ -1470,7 +1547,10 @@ pub async fn exec(
         scope.commit().await.map_err(ApiError::from)?;
         return Err(ApiError::conflict(
             ErrorCode::SANDBOX_INVALID_STATE,
-            format!("Cannot run a command in a sandbox that is '{}'.", sandbox.status.as_str()),
+            format!(
+                "Cannot run a command in a sandbox that is '{}'.",
+                sandbox.status.as_str()
+            ),
         ));
     }
 
@@ -1498,10 +1578,9 @@ pub async fn exec(
                 ErrorCode::SANDBOX_NOT_FOUND,
                 "The runtime has no container for this sandbox.",
             ),
-            crate::runtime::RuntimeError::Rejected(message) => ApiError::conflict(
-                ErrorCode::SANDBOX_INVALID_STATE,
-                message,
-            ),
+            crate::runtime::RuntimeError::Rejected(message) => {
+                ApiError::conflict(ErrorCode::SANDBOX_INVALID_STATE, message)
+            }
             other => ApiError::internal("The runtime could not run the command.")
                 .with_internal(other.to_string()),
         })
@@ -1616,9 +1695,18 @@ mod tests {
 
     #[test]
     fn only_settled_runtime_states_resolve_a_transitional_row() {
-        assert_eq!(settled_status_from_runtime("running"), Some(SandboxStatus::Running));
-        assert_eq!(settled_status_from_runtime("exited"), Some(SandboxStatus::Stopped));
-        assert_eq!(settled_status_from_runtime("dead"), Some(SandboxStatus::Failed));
+        assert_eq!(
+            settled_status_from_runtime("running"),
+            Some(SandboxStatus::Running)
+        );
+        assert_eq!(
+            settled_status_from_runtime("exited"),
+            Some(SandboxStatus::Stopped)
+        );
+        assert_eq!(
+            settled_status_from_runtime("dead"),
+            Some(SandboxStatus::Failed)
+        );
         assert_eq!(settled_status_from_runtime("restarting"), None);
         assert_eq!(settled_status_from_runtime("removing"), None);
     }
@@ -1641,7 +1729,11 @@ mod tests {
     #[test]
     fn only_agent_packs_receive_an_inference_environment() {
         assert!(pack_needs_inference("hermes"));
-        assert!(pack_needs_inference("claude-code") && pack_needs_inference("opencode") && pack_needs_inference("openchamber"));
+        assert!(
+            pack_needs_inference("claude-code")
+                && pack_needs_inference("opencode")
+                && pack_needs_inference("openchamber")
+        );
         assert!(!pack_needs_inference("ubuntu-dev"));
         assert!(!pack_needs_inference("openclaw"));
     }
@@ -1650,20 +1742,29 @@ mod tests {
     fn a_gateway_with_an_address_goes_through_the_proxy_not_around_it() {
         use std::collections::BTreeMap;
         let mut environment: BTreeMap<String, String> = [
-            ("OPENAI_BASE_URL".to_string(), "http://10.90.92.30:20128/v1".to_string()),
+            (
+                "OPENAI_BASE_URL".to_string(),
+                "http://10.90.92.30:20128/v1".to_string(),
+            ),
             ("NO_PROXY".to_string(), "localhost,egress-proxy".to_string()),
         ]
         .into_iter()
         .collect();
         add_inference_bypass(&mut environment);
-        assert_eq!(environment.get("NO_PROXY").map(String::as_str), Some("localhost,egress-proxy"));
+        assert_eq!(
+            environment.get("NO_PROXY").map(String::as_str),
+            Some("localhost,egress-proxy")
+        );
     }
 
     #[test]
     fn the_inference_host_is_kept_out_of_the_proxy() {
         use std::collections::BTreeMap;
         let mut environment: BTreeMap<String, String> = [
-            ("OPENAI_BASE_URL".to_string(), "http://model-qwen3-1-7b:8080/v1".to_string()),
+            (
+                "OPENAI_BASE_URL".to_string(),
+                "http://model-qwen3-1-7b:8080/v1".to_string(),
+            ),
             ("NO_PROXY".to_string(), "localhost,egress-proxy".to_string()),
         ]
         .into_iter()
@@ -1685,7 +1786,10 @@ mod tests {
     #[test]
     fn the_control_plane_is_kept_out_of_the_proxy_too() {
         let mut environment: Vec<(String, String)> = vec![
-            ("NESTBOX_CONTROL_URL".to_string(), "http://control-api:8000".to_string()),
+            (
+                "NESTBOX_CONTROL_URL".to_string(),
+                "http://control-api:8000".to_string(),
+            ),
             ("NO_PROXY".to_string(), "localhost,egress-proxy".to_string()),
         ];
         add_env_url_bypass_vec(&mut environment, "NESTBOX_CONTROL_URL");
@@ -1713,8 +1817,9 @@ mod tests {
         )]
         .into_iter()
         .collect();
-        let egress: BTreeMap<String, String> =
-            egress_environment(DEFAULT_EGRESS_PROXY).into_iter().collect();
+        let egress: BTreeMap<String, String> = egress_environment(DEFAULT_EGRESS_PROXY)
+            .into_iter()
+            .collect();
         let env_sh = agent_proxy_environment(&mut environment, &egress);
         assert_eq!(env_sh.get("NO_PROXY"), environment.get("NO_PROXY"));
         assert_eq!(env_sh.get("no_proxy"), environment.get("no_proxy"));
@@ -1723,8 +1828,14 @@ mod tests {
             Some(DEFAULT_EGRESS_PROXY)
         );
         let bypass = env_sh.get("NO_PROXY").map(String::as_str).unwrap_or("");
-        assert!(bypass.contains("control-api"), "the control plane stays out: {bypass}");
-        assert!(bypass.contains("model-qwen3-1-7b"), "the model endpoint stays out: {bypass}");
+        assert!(
+            bypass.contains("control-api"),
+            "the control plane stays out: {bypass}"
+        );
+        assert!(
+            bypass.contains("model-qwen3-1-7b"),
+            "the model endpoint stays out: {bypass}"
+        );
         assert!(bypass.contains(proxy_host(DEFAULT_EGRESS_PROXY)));
     }
 
@@ -1733,8 +1844,14 @@ mod tests {
         let values = egress_environment(DEFAULT_EGRESS_PROXY);
         let keys: Vec<&str> = values.iter().map(|(key, _)| key.as_str()).collect();
         for key in [
-            "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY",
-            "all_proxy", "NO_PROXY", "no_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "NO_PROXY",
+            "no_proxy",
         ] {
             assert!(keys.contains(&key), "{key} is missing from {keys:?}");
         }
@@ -1792,8 +1909,17 @@ mod tests {
                 Some("/run/secrets/nestbox-ca-bundle.crt"),
                 "{mode:?}"
             );
-            for key in ["REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "AWS_CA_BUNDLE"] {
-                assert_eq!(value(key), Some("/run/secrets/nestbox-ca-bundle.crt"), "{mode:?} {key}");
+            for key in [
+                "REQUESTS_CA_BUNDLE",
+                "CURL_CA_BUNDLE",
+                "GIT_SSL_CAINFO",
+                "AWS_CA_BUNDLE",
+            ] {
+                assert_eq!(
+                    value(key),
+                    Some("/run/secrets/nestbox-ca-bundle.crt"),
+                    "{mode:?} {key}"
+                );
             }
         }
         // The constant and the mount point are one fact.
@@ -1805,7 +1931,11 @@ mod tests {
     fn direct_trusts_no_certificate_at_all() {
         // Nothing of ours is in the path, so nothing of ours is trusted.
         use crate::domain::policy::EgressMode;
-        let values = egress_environment_for(DEFAULT_EGRESS_PROXY, EgressMode::Direct, EGRESS_CA_IN_SANDBOX);
+        let values = egress_environment_for(
+            DEFAULT_EGRESS_PROXY,
+            EgressMode::Direct,
+            EGRESS_CA_IN_SANDBOX,
+        );
         for key in [
             "NODE_EXTRA_CA_CERTS",
             "SSL_CERT_FILE",
@@ -1843,10 +1973,14 @@ mod tests {
         let url = sandbox_proxy_url(crate::domain::policy::EgressMode::Direct, Some(&exit));
         assert_eq!(url.as_deref(), Some("http://192.168.55.1:22541"));
         // Without an exit, a direct sandbox is given no proxy.
-        assert_eq!(sandbox_proxy_url(crate::domain::policy::EgressMode::Direct, None), None);
+        assert_eq!(
+            sandbox_proxy_url(crate::domain::policy::EgressMode::Direct, None),
+            None
+        );
         // A proxied mode always points at the node's egress proxy.
         assert_eq!(
-            sandbox_proxy_url(crate::domain::policy::EgressMode::ForwardProxy, Some(&exit)).as_deref(),
+            sandbox_proxy_url(crate::domain::policy::EgressMode::ForwardProxy, Some(&exit))
+                .as_deref(),
             Some(DEFAULT_EGRESS_PROXY)
         );
     }
@@ -1867,7 +2001,10 @@ mod tests {
     #[test]
     fn the_proxy_host_is_extracted_from_whatever_url_shape_a_node_reports() {
         assert_eq!(proxy_host("http://egress-proxy:3128"), "egress-proxy");
-        assert_eq!(proxy_host("https://proxy.node.internal"), "proxy.node.internal");
+        assert_eq!(
+            proxy_host("https://proxy.node.internal"),
+            "proxy.node.internal"
+        );
         assert_eq!(proxy_host("http://10.90.92.30:3128/"), "10.90.92.30");
         // A bare host:port is not a URL the check constraint would accept, but
         // the parser must not mangle it into something that looks like an alias.
@@ -1923,7 +2060,6 @@ mod tests {
     }
 }
 
-
 /// What an operator may change on a running sandbox.
 #[derive(Debug, Default)]
 pub struct ResourceRequest {
@@ -1959,17 +2095,23 @@ pub async fn set_resources(
         .map_err(ApiError::validation)?;
     if let Some(cpus) = request.cpu_limit {
         if !(0.1..=64.0).contains(&cpus) {
-            return Err(ApiError::validation("CPU cores must be between 0.1 and 64."));
+            return Err(ApiError::validation(
+                "CPU cores must be between 0.1 and 64.",
+            ));
         }
     }
     if let Some(pids) = request.pids_limit {
         if !(32..=65536).contains(&pids) {
-            return Err(ApiError::validation("The process limit must be between 32 and 65536."));
+            return Err(ApiError::validation(
+                "The process limit must be between 32 and 65536.",
+            ));
         }
     }
     if let Some(shares) = request.cpu_shares {
         if !(2..=262_144).contains(&shares) {
-            return Err(ApiError::validation("CPU shares must be between 2 and 262144."));
+            return Err(ApiError::validation(
+                "CPU shares must be between 2 and 262144.",
+            ));
         }
     }
     let reservation = request
@@ -2012,7 +2154,8 @@ pub async fn set_resources(
         }
     }
     if let Some(wanted) = memory_bytes {
-        let budget = crate::services::node_service::free_budget(&mut scope, sandbox.node_id).await?;
+        let budget =
+            crate::services::node_service::free_budget(&mut scope, sandbox.node_id).await?;
         // The sandbox already holds its current memory; only growth is checked
         // against what the node has left.
         let current = sandbox
@@ -2024,7 +2167,9 @@ pub async fn set_resources(
         if budget.ram_total_bytes > 0 && wanted > current {
             budget
                 .can_host(wanted - current, request.cpu_limit.unwrap_or(0.0))
-                .map_err(|error| ApiError::unprocessable(ErrorCode::NODE_INSUFFICIENT_RESOURCES, error.message()))?;
+                .map_err(|error| {
+                    ApiError::unprocessable(ErrorCode::NODE_INSUFFICIENT_RESOURCES, error.message())
+                })?;
         }
     }
 
@@ -2046,7 +2191,9 @@ pub async fn set_resources(
             object.insert("pids_limit".into(), serde_json::json!(pids));
         }
     }
-    store::update_spec(&mut scope, id, &spec).await.map_err(ApiError::from)?;
+    store::update_spec(&mut scope, id, &spec)
+        .await
+        .map_err(ApiError::from)?;
     crate::store::postgres::audit::record(
         &mut scope,
         crate::store::postgres::audit::NewAuditEvent {
@@ -2102,15 +2249,20 @@ pub async fn set_resources(
 }
 
 /// The host's load, for the console's live strip.
-pub async fn host_load(ctx: &ServiceContext, principal: &Principal) -> Result<serde_json::Value, ApiError> {
+pub async fn host_load(
+    ctx: &ServiceContext,
+    principal: &Principal,
+) -> Result<serde_json::Value, ApiError> {
     require(principal, Permission::NodeRead)?;
     match tokio::time::timeout(std::time::Duration::from_secs(6), ctx.runtime.host_load()).await {
         Ok(Ok(value)) => Ok(value),
-        Ok(Err(error)) => Err(ApiError::internal("The runner did not report the host's load.").with_internal(error.to_string())),
+        Ok(Err(error)) => Err(
+            ApiError::internal("The runner did not report the host's load.")
+                .with_internal(error.to_string()),
+        ),
         Err(_) => Err(ApiError::internal("The runner did not answer in time.")),
     }
 }
-
 
 /// Write an agent's configuration files into a running sandbox.
 ///
@@ -2165,8 +2317,12 @@ fi"#;
         ];
         match ctx.runtime.exec(sandbox_name, &command, 20).await {
             Ok(result) if result.exit_code == Some(0) => written += 1,
-            Ok(result) => tracing::warn!(sandbox = sandbox_name, path = %file.path, exit = ?result.exit_code, "agent config not written"),
-            Err(error) => tracing::warn!(sandbox = sandbox_name, path = %file.path, error = %error, "agent config not written"),
+            Ok(result) => {
+                tracing::warn!(sandbox = sandbox_name, path = %file.path, exit = ?result.exit_code, "agent config not written")
+            }
+            Err(error) => {
+                tracing::warn!(sandbox = sandbox_name, path = %file.path, error = %error, "agent config not written")
+            }
         }
     }
     written
@@ -2278,7 +2434,6 @@ pub async fn reconfigure_pack(
     Ok(serde_json::json!({ "files_written": written }))
 }
 
-
 /// Recreate a sandbox's container with the mounts the database now says it has.
 ///
 /// A bind mount is fixed when a container is created, and Docker cannot add or
@@ -2309,15 +2464,17 @@ pub async fn recreate(
         ));
     }
     let defaults = pack_service::pack_defaults(&mut scope, &sandbox.pack_key, None).await?;
-    let mounts = crate::services::persist_service::mount_specs_for_sandbox(&mut scope, sandbox.id).await?;
+    let mounts =
+        crate::services::persist_service::mount_specs_for_sandbox(&mut scope, sandbox.id).await?;
     // The two answers the container has to be created with. Read here, inside
     // the transaction, because a recreate is exactly the moment they take
     // effect: Docker fixes a container's environment when it is created.
-    let egress_mode = crate::store::postgres::policies::egress_mode_for_sandbox(&mut scope, sandbox.id)
-        .await
-        .map_err(ApiError::from)?
-        .map(|setting| setting.mode)
-        .unwrap_or(crate::domain::policy::EgressMode::ForwardProxy);
+    let egress_mode =
+        crate::store::postgres::policies::egress_mode_for_sandbox(&mut scope, sandbox.id)
+            .await
+            .map_err(ApiError::from)?
+            .map(|setting| setting.mode)
+            .unwrap_or(crate::domain::policy::EgressMode::ForwardProxy);
     let egress_exit = crate::store::postgres::proxies::for_sandbox(&mut scope, sandbox.id)
         .await
         .map_err(ApiError::from)?
@@ -2328,8 +2485,16 @@ pub async fn recreate(
         .and_then(|value| value.as_str())
         .unwrap_or("1g")
         .to_string();
-    let cpu_limit = sandbox.spec.get("cpu_limit").and_then(|value| value.as_f64()).unwrap_or(1.0);
-    let pids_limit = sandbox.spec.get("pids_limit").and_then(|value| value.as_i64()).unwrap_or(256);
+    let cpu_limit = sandbox
+        .spec
+        .get("cpu_limit")
+        .and_then(|value| value.as_f64())
+        .unwrap_or(1.0);
+    let pids_limit = sandbox
+        .spec
+        .get("pids_limit")
+        .and_then(|value| value.as_i64())
+        .unwrap_or(256);
     // A recreate reproduces the container the row describes, not the pack's
     // defaults: a custom command, the GPU count and the resource figures
     // `set_resources` stored are part of what the operator chose.
@@ -2357,7 +2522,10 @@ pub async fn recreate(
         .get("memory_reservation")
         .and_then(|value| value.as_str())
         .map(str::to_string);
-    let cpu_shares = sandbox.spec.get("cpu_shares").and_then(|value| value.as_i64());
+    let cpu_shares = sandbox
+        .spec
+        .get("cpu_shares")
+        .and_then(|value| value.as_i64());
     crate::store::postgres::audit::record(
         &mut scope,
         crate::store::postgres::audit::NewAuditEvent {
@@ -2378,10 +2546,15 @@ pub async fn recreate(
     // launcher strips them per mode (ADR 0054), so switching a mode never needs the
     // container to be built again.
     let mut environment: Vec<(String, String)> =
-        crate::services::provider_service::environment_for_sandbox(ctx, principal.environment_id, &sandbox.pack_key, &sandbox.name)
-            .await
-            .map(|values| values.into_iter().collect())
-            .unwrap_or_default();
+        crate::services::provider_service::environment_for_sandbox(
+            ctx,
+            principal.environment_id,
+            &sandbox.pack_key,
+            &sandbox.name,
+        )
+        .await
+        .map(|values| values.into_iter().collect())
+        .unwrap_or_default();
     if let Some(proxy) = sandbox_proxy_url(egress_mode, egress_exit.as_ref()) {
         environment.extend(egress_environment_for(
             &proxy,
@@ -2418,7 +2591,15 @@ pub async fn recreate(
     };
     match ctx.runtime.create(spec).await {
         Ok(facts) => {
-            let _ = set_status(ctx, principal, sandbox.id, sandbox.version, SandboxStatus::Running, health_from_runtime(&facts)).await;
+            let _ = set_status(
+                ctx,
+                principal,
+                sandbox.id,
+                sandbox.version,
+                SandboxStatus::Running,
+                health_from_runtime(&facts),
+            )
+            .await;
             // The row has to say `running` first: the files are written into the
             // container, and `write_agent_files` refuses to guess when it is gone.
             if let Err(error) = write_agent_files(ctx, principal.environment_id, sandbox.id).await {
@@ -2429,7 +2610,15 @@ pub async fn recreate(
         }
         Err(error) => {
             tracing::error!(sandbox = %sandbox.name, error = %error, "recreate failed");
-            let _ = set_status(ctx, principal, sandbox.id, sandbox.version, SandboxStatus::Failed, SandboxHealth::Unhealthy).await;
+            let _ = set_status(
+                ctx,
+                principal,
+                sandbox.id,
+                sandbox.version,
+                SandboxStatus::Failed,
+                SandboxHealth::Unhealthy,
+            )
+            .await;
             Err(ApiError::internal("The sandbox could not be recreated; its container is gone. Start it again or recreate once more.").with_internal(error.to_string()))
         }
     }
@@ -2535,11 +2724,14 @@ pub async fn update_image(
 /// Cross-tenant maintenance like the builder's boot routine: environments are
 /// listed unscoped, and every write happens inside its tenant scope.
 pub async fn reconcile_all(ctx: &ServiceContext) -> Result<u64, ApiError> {
-    let facts = ctx.runtime.list().await.map_err(|error| {
-        ApiError::conflict(ErrorCode::SANDBOX_INVALID_STATE, error.to_string())
-    })?;
-    let index: std::collections::HashMap<String, crate::domain::runtime::RuntimeFacts> =
-        facts.into_iter().map(|fact| (fact.name.clone(), fact)).collect();
+    let facts =
+        ctx.runtime.list().await.map_err(|error| {
+            ApiError::conflict(ErrorCode::SANDBOX_INVALID_STATE, error.to_string())
+        })?;
+    let index: std::collections::HashMap<String, crate::domain::runtime::RuntimeFacts> = facts
+        .into_iter()
+        .map(|fact| (fact.name.clone(), fact))
+        .collect();
     let environments: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM environments")
         .fetch_all(&ctx.pool)
         .await
@@ -2549,16 +2741,17 @@ pub async fn reconcile_all(ctx: &ServiceContext) -> Result<u64, ApiError> {
         let mut scope = TenantScope::begin(&ctx.pool, environment_id)
             .await
             .map_err(ApiError::from)?;
-        let rows: Vec<(Uuid, String, i64)> = sqlx::query_as(
-            "SELECT id, name, version FROM sandboxes WHERE status = 'running'",
-        )
-        .fetch_all(scope.connection())
-        .await
-        .map_err(|error| ApiError::from(StoreError::Database(error)))?;
+        let rows: Vec<(Uuid, String, i64)> =
+            sqlx::query_as("SELECT id, name, version FROM sandboxes WHERE status = 'running'")
+                .fetch_all(scope.connection())
+                .await
+                .map_err(|error| ApiError::from(StoreError::Database(error)))?;
         scope.commit().await.map_err(ApiError::from)?;
 
         for (id, name, version) in rows {
-            let Some(fact) = index.get(&name) else { continue };
+            let Some(fact) = index.get(&name) else {
+                continue;
+            };
             if fact.status == "running" || settled_status_from_runtime(&fact.status).is_none() {
                 continue;
             }
@@ -2572,7 +2765,10 @@ pub async fn reconcile_all(ctx: &ServiceContext) -> Result<u64, ApiError> {
             let mut scope = TenantScope::begin(&ctx.pool, environment_id)
                 .await
                 .map_err(ApiError::from)?;
-            if store::update_status(&mut scope, id, version, status, health).await.is_ok() {
+            if store::update_status(&mut scope, id, version, status, health)
+                .await
+                .is_ok()
+            {
                 changed += 1;
                 tracing::info!(sandbox = %name, to = status.as_str(), "reconciled a sandbox with the runtime");
             }
@@ -2596,7 +2792,6 @@ pub async fn visible_ids(
     let _ = scope.commit().await;
     Some(ids.into_iter().collect())
 }
-
 
 // ---------------------------------------------------------------------------
 // Bringing back sandboxes that crashed
@@ -2638,7 +2833,9 @@ pub async fn heal_crashed(ctx: &ServiceContext) -> Result<u64, ApiError> {
     })?;
     let crashed: std::collections::HashSet<String> = facts
         .iter()
-        .filter(|fact| fact.container_name.starts_with("openshell-default--") && fact.status != "running")
+        .filter(|fact| {
+            fact.container_name.starts_with("openshell-default--") && fact.status != "running"
+        })
         .map(|fact| fact.name.clone())
         .collect();
     let running: std::collections::HashSet<String> = facts
@@ -2660,7 +2857,9 @@ pub async fn heal_crashed(ctx: &ServiceContext) -> Result<u64, ApiError> {
         .map_err(|error| ApiError::from(crate::error::StoreError::Database(error)))?;
     let mut healed = 0;
     for environment_id in environments {
-        let mut scope = TenantScope::begin(&ctx.pool, environment_id).await.map_err(ApiError::from)?;
+        let mut scope = TenantScope::begin(&ctx.pool, environment_id)
+            .await
+            .map_err(ApiError::from)?;
         // `failed` is included: when a workload dies the reconcile marks the sandbox
         // failed, and it is exactly the one to bring back. A sandbox that never
         // came up also lands here, which is why attempts are capped below.
@@ -2670,7 +2869,10 @@ pub async fn heal_crashed(ctx: &ServiceContext) -> Result<u64, ApiError> {
         .fetch_all(scope.connection())
         .await
         .map_err(|error| ApiError::from(crate::error::StoreError::Database(error)))?;
-        for (sandbox_id, name) in wanted.into_iter().filter(|(_, name)| crashed.contains(name)) {
+        for (sandbox_id, name) in wanted
+            .into_iter()
+            .filter(|(_, name)| crashed.contains(name))
+        {
             let due = match heal_state().lock() {
                 Ok(state) => state
                     .get(&name)
@@ -2686,7 +2888,9 @@ pub async fn heal_crashed(ctx: &ServiceContext) -> Result<u64, ApiError> {
             let attempts = heal_state()
                 .lock()
                 .map(|mut state| {
-                    let entry = state.entry(name.clone()).or_insert((0, std::time::Instant::now()));
+                    let entry = state
+                        .entry(name.clone())
+                        .or_insert((0, std::time::Instant::now()));
                     entry.0 += 1;
                     entry.1 = std::time::Instant::now();
                     entry.0
@@ -2761,18 +2965,21 @@ pub async fn write_agent_files(
     let mut scope = TenantScope::begin(&ctx.pool, environment_id)
         .await
         .map_err(ApiError::from)?;
-    let sandbox = store::get(&mut scope, sandbox_id).await.map_err(ApiError::from)?;
+    let sandbox = store::get(&mut scope, sandbox_id)
+        .await
+        .map_err(ApiError::from)?;
     if sandbox.status != SandboxStatus::Running {
         scope.commit().await.map_err(ApiError::from)?;
         return Ok(0);
     }
     // The mode is read here so the launcher's proxy variables match the container
     // the sandbox actually runs in, not the mode it was created with.
-    let egress_mode = crate::store::postgres::policies::egress_mode_for_sandbox(&mut scope, sandbox_id)
-        .await
-        .map_err(ApiError::from)?
-        .map(|setting| setting.mode)
-        .unwrap_or(crate::domain::policy::EgressMode::ForwardProxy);
+    let egress_mode =
+        crate::store::postgres::policies::egress_mode_for_sandbox(&mut scope, sandbox_id)
+            .await
+            .map_err(ApiError::from)?
+            .map(|setting| setting.mode)
+            .unwrap_or(crate::domain::policy::EgressMode::ForwardProxy);
     // A recipe sandbox holds more than one agent: its own pack and one per recipe
     // agent. Every pack is written, else the second agent keeps a stale config.
     let mut packs = vec![sandbox.pack_key.clone()];
@@ -2794,7 +3001,8 @@ pub async fn write_agent_files(
             &sandbox.name,
         )
         .await?;
-    let modes = crate::services::agent_auth_service::modes_for(ctx, environment_id, sandbox_id).await?;
+    let modes =
+        crate::services::agent_auth_service::modes_for(ctx, environment_id, sandbox_id).await?;
     crate::domain::agent_auth::strip_for_modes(&mut environment, &modes);
     // The address follows this sandbox's runtime, not the deploy-wide default:
     // a container in `transparent` runs on Docker even when new sandboxes go to an
@@ -2816,9 +3024,12 @@ pub async fn write_agent_files(
     // see the gateway key in its environment. A sandbox without a switchable agent
     // (a plain ubuntu-dev, a tool image) has nothing to launch, so nothing is written.
     if !modes.is_empty() {
-    if let Err(error) = crate::services::agent_launch_service::install(ctx, &sandbox.name, &modes, &egress_env).await {
-        tracing::warn!(sandbox = %sandbox.name, code = error.code.0, "agent launcher not installed");
-    }
+        if let Err(error) =
+            crate::services::agent_launch_service::install(ctx, &sandbox.name, &modes, &egress_env)
+                .await
+        {
+            tracing::warn!(sandbox = %sandbox.name, code = error.code.0, "agent launcher not installed");
+        }
     }
     Ok(written)
 }

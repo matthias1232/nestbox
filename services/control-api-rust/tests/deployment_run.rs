@@ -29,10 +29,10 @@ use nestbox_control_api::domain::runtime::{
 use nestbox_control_api::events::bus::LocalBus;
 use nestbox_control_api::runtime::fake::FakeRuntime;
 use nestbox_control_api::runtime::{BoxTerminal, RuntimeAdapter, RuntimeError};
+use nestbox_control_api::services::ServiceContext;
 use nestbox_control_api::services::deployment_service::{
     self, PlanRequest, PlanSandboxRequest, RunRequest,
 };
-use nestbox_control_api::services::ServiceContext;
 
 const ENVIRONMENT: &str = "00000000-0000-0000-0000-000000000002";
 
@@ -43,7 +43,9 @@ fn uuid(value: &str) -> Uuid {
 async fn connect() -> Option<sqlx::PgPool> {
     let url = std::env::var("TEST_DATABASE_URL").ok()?;
     let pool = sqlx::PgPool::connect(&url).await.ok()?;
-    let _ = sqlx::query("DROP SCHEMA IF EXISTS public CASCADE").execute(&pool).await;
+    let _ = sqlx::query("DROP SCHEMA IF EXISTS public CASCADE")
+        .execute(&pool)
+        .await;
     let _ = sqlx::query("CREATE SCHEMA public").execute(&pool).await;
     let _ = sqlx::query(
         "DO $$BEGIN
@@ -124,8 +126,20 @@ fn entry(name: &str, role: &str, pack: &str, image: &str, port: Option<i32>) -> 
 fn request() -> PlanRequest {
     PlanRequest {
         sandboxes: vec![
-            entry("gateway-01", "gateway", "openclaw", "ghcr.io/nestbox/openclaw", Some(18789)),
-            entry("hermes-01", "agent", "hermes", "ghcr.io/nestbox/hermes", None),
+            entry(
+                "gateway-01",
+                "gateway",
+                "openclaw",
+                "ghcr.io/nestbox/openclaw",
+                Some(18789),
+            ),
+            entry(
+                "hermes-01",
+                "agent",
+                "hermes",
+                "ghcr.io/nestbox/hermes",
+                None,
+            ),
         ],
         bindings: vec![PlanBinding {
             from: "hermes-01".into(),
@@ -173,7 +187,10 @@ async fn run_plan(
             .fetch_one(pool)
             .await
             .expect("the job row");
-        if matches!(status.as_str(), "succeeded" | "failed" | "partial" | "cancelled") {
+        if matches!(
+            status.as_str(),
+            "succeeded" | "failed" | "partial" | "cancelled"
+        ) {
             return (job_id, status);
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -209,16 +226,18 @@ async fn a_plan_creates_the_gateway_then_the_agent_and_writes_the_binding() {
         .into_iter()
         .map(|spec| spec.name)
         .collect();
-    assert_eq!(names, vec!["gateway-01".to_string(), "hermes-01".to_string()]);
+    assert_eq!(
+        names,
+        vec!["gateway-01".to_string(), "hermes-01".to_string()]
+    );
 
     // Every target succeeded, one per step of the plan.
-    let targets: Vec<String> = sqlx::query_scalar(
-        "SELECT state FROM job_targets WHERE job_id = $1 ORDER BY updated_at",
-    )
-    .bind(job_id)
-    .fetch_all(&pool)
-    .await
-    .expect("targets");
+    let targets: Vec<String> =
+        sqlx::query_scalar("SELECT state FROM job_targets WHERE job_id = $1 ORDER BY updated_at")
+            .bind(job_id)
+            .fetch_all(&pool)
+            .await
+            .expect("targets");
     assert_eq!(targets.len(), 2);
     assert!(targets.iter().all(|state| state == "succeeded"));
 
@@ -247,8 +266,14 @@ async fn a_plan_creates_the_gateway_then_the_agent_and_writes_the_binding() {
         .fetch_all(&pool)
         .await
         .expect("log lines");
-    assert!(log.iter().any(|line| line.contains("gateway-01") && line.contains("healthy")));
-    assert!(log.iter().any(|line| line.contains("bound hermes-01 to gateway-01")));
+    assert!(
+        log.iter()
+            .any(|line| line.contains("gateway-01") && line.contains("healthy"))
+    );
+    assert!(
+        log.iter()
+            .any(|line| line.contains("bound hermes-01 to gateway-01"))
+    );
 }
 
 #[tokio::test]
@@ -277,23 +302,24 @@ async fn an_unhealthy_gateway_stops_the_run_before_the_agent_exists() {
     let job_error = job_error.expect("a job error");
     assert!(job_error.contains("gateway-01"), "{job_error}");
 
-    let error: String = sqlx::query_scalar(
-        "SELECT error FROM job_targets WHERE job_id = $1 AND state = 'failed'",
-    )
-    .bind(job_id)
-    .fetch_one(&pool)
-    .await
-    .expect("a failed target");
+    let error: String =
+        sqlx::query_scalar("SELECT error FROM job_targets WHERE job_id = $1 AND state = 'failed'")
+            .bind(job_id)
+            .fetch_one(&pool)
+            .await
+            .expect("a failed target");
     assert!(error.contains("gateway-01"), "{error}");
 
-    let log: Vec<String> = sqlx::query_scalar(
-        "SELECT message FROM job_logs WHERE job_id = $1 AND level = 'error'",
-    )
-    .bind(job_id)
-    .fetch_all(&pool)
-    .await
-    .expect("log lines");
-    assert!(log.iter().any(|line| line.contains("gateway-01") && line.contains("Left in place")));
+    let log: Vec<String> =
+        sqlx::query_scalar("SELECT message FROM job_logs WHERE job_id = $1 AND level = 'error'")
+            .bind(job_id)
+            .fetch_all(&pool)
+            .await
+            .expect("log lines");
+    assert!(
+        log.iter()
+            .any(|line| line.contains("gateway-01") && line.contains("Left in place"))
+    );
 }
 
 /// A runtime that creates sandboxes and then reports the gateway as unhealthy.
@@ -335,7 +361,11 @@ impl RuntimeAdapter for UnhealthyGateway {
             id: format!("fake-{name}"),
             name: name.to_string(),
             status: "running".into(),
-            health: if name == GATEWAY { "unhealthy".into() } else { "unknown".into() },
+            health: if name == GATEWAY {
+                "unhealthy".into()
+            } else {
+                "unknown".into()
+            },
             ..RuntimeFacts::default()
         })
     }

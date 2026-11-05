@@ -5,13 +5,14 @@
 //! something about the domain, that `if` belongs in `services/`.
 
 pub mod access;
-pub mod alerts;
-pub mod bulk;
 pub mod accounting;
+pub mod agent_auth;
+pub mod alerts;
+pub mod auth;
+pub mod backups;
+pub mod bulk;
 pub mod chat_live;
 pub mod chats;
-pub mod agent_auth;
-pub mod auth;
 pub mod cluster;
 pub mod control;
 pub mod cudax;
@@ -27,33 +28,31 @@ pub mod jobs;
 pub mod mcp;
 pub mod media;
 pub mod metrics;
-pub mod model_grants;
 pub mod model_clusters;
+pub mod model_grants;
 pub mod model_readiness;
-pub mod move_preflight;
-pub mod mounts;
 pub mod models;
+pub mod mounts;
+pub mod move_preflight;
 pub mod node_connect;
 pub mod node_join;
-pub mod nodes;
 pub mod node_ops;
+pub mod nodes;
 pub mod oidc;
 pub mod packs;
-pub mod backups;
-pub mod persistent_roots;
 pub mod permissions;
+pub mod persistent_roots;
 pub mod policies;
 pub mod policy_preview;
 pub mod presence;
+pub mod principal;
 pub mod privacy;
 pub mod privacy_exceptions;
 pub mod privacy_refusal;
-pub mod principal;
 pub mod providers;
 pub mod proxies;
-pub mod quick_allow;
 pub mod quick;
-pub mod secrets;
+pub mod quick_allow;
 pub mod recipes;
 pub mod rule_bulk;
 pub mod sandbox_agents;
@@ -61,11 +60,12 @@ pub mod sandboxes;
 pub mod sandboxes_settings;
 pub mod sandboxes_terminal;
 pub mod sandboxes_vnc;
+pub mod search;
+pub mod secrets;
+pub mod stack;
 pub mod system;
 pub mod telemetry;
 pub mod tenancy;
-pub mod stack;
-pub mod search;
 pub mod topology;
 pub mod tours;
 pub mod traffic;
@@ -125,24 +125,48 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/auth/options", get(oidc::options))
         .route("/api/v1/auth/oidc/{provider}/start", get(oidc::start))
         .route("/api/v1/auth/oidc/{provider}/callback", get(oidc::callback))
-        .route("/api/v1/auth/invitations/{token}", get(tenancy::preview_invitation))
+        .route(
+            "/api/v1/auth/invitations/{token}",
+            get(tenancy::preview_invitation),
+        )
         // Customers, data centers, sites, grants, invitations
-        .route("/api/v1/organizations", get(tenancy::organizations).post(tenancy::create_customer))
-        .route("/api/v1/sites", get(tenancy::list_sites).post(tenancy::create_site))
+        .route(
+            "/api/v1/organizations",
+            get(tenancy::organizations).post(tenancy::create_customer),
+        )
+        .route(
+            "/api/v1/sites",
+            get(tenancy::list_sites).post(tenancy::create_site),
+        )
         .route("/api/v1/sites/{id}", delete(tenancy::delete_site))
         .route("/api/v1/sandboxes/{id}/grants", get(tenancy::list_grants))
         .route(
             "/api/v1/sandboxes/{id}/grants/{user_id}",
             put(tenancy::grant).delete(tenancy::revoke),
         )
-        .route("/api/v1/invitations", get(tenancy::list_invitations).post(tenancy::invite))
-        .route("/api/v1/invitations/{id}", delete(tenancy::revoke_invitation))
+        .route(
+            "/api/v1/invitations",
+            get(tenancy::list_invitations).post(tenancy::invite),
+        )
+        .route(
+            "/api/v1/invitations/{id}",
+            delete(tenancy::revoke_invitation),
+        )
         // Environments
         .route("/api/v1/users", get(users::list).post(users::create))
-        .route("/api/v1/users/{id}", axum::routing::put(users::update).delete(users::remove))
+        .route(
+            "/api/v1/users/{id}",
+            axum::routing::put(users::update).delete(users::remove),
+        )
         .route("/api/v1/users/{id}/password", post(users::set_password))
-        .route("/api/v1/environments", get(system::environments).post(tenancy::create_data_center))
-        .route("/api/v1/environments/current", get(system::current_environment))
+        .route(
+            "/api/v1/environments",
+            get(system::environments).post(tenancy::create_data_center),
+        )
+        .route(
+            "/api/v1/environments/current",
+            get(system::current_environment),
+        )
         // Sandboxes
         .route(
             "/api/v1/sandboxes",
@@ -157,45 +181,90 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/sandboxes/{id}/actions", post(sandboxes::action))
         .route("/api/v1/sandboxes/{id}/logs", get(sandboxes::logs))
         .route("/api/v1/sandboxes/{id}/exec", post(sandboxes::exec))
-        .route("/api/v1/sandboxes/{id}/inference", get(telemetry::sandbox_inference))
+        .route(
+            "/api/v1/sandboxes/{id}/inference",
+            get(telemetry::sandbox_inference),
+        )
         .route("/api/v1/sandboxes/{id}/rules", get(policies::sandbox_rules))
-        .route("/api/v1/sandboxes/{id}/allow", post(policies::allow_destination))
-        .route("/api/v1/sandboxes/{id}/deny", post(policies::deny_destination))
+        .route(
+            "/api/v1/sandboxes/{id}/allow",
+            post(policies::allow_destination),
+        )
+        .route(
+            "/api/v1/sandboxes/{id}/deny",
+            post(policies::deny_destination),
+        )
         // Which sandboxes belong together.
         .route("/api/v1/sandboxes/{id}/stack", put(sandboxes::put_stack))
-        .route("/api/v1/sandboxes/{id}/resources", put(sandboxes::put_resources))
+        .route(
+            "/api/v1/sandboxes/{id}/resources",
+            put(sandboxes::put_resources),
+        )
         .route("/api/v1/host/load", get(sandboxes::host_load))
-        .route("/api/v1/sandboxes/{id}/agent-config", post(sandboxes::reconfigure))
+        .route(
+            "/api/v1/sandboxes/{id}/agent-config",
+            post(sandboxes::reconfigure),
+        )
         // One sandbox's controls: agents' sign-in modes, egress mode, sessions.
         .route("/api/v1/sandboxes/control-overview", get(control::overview))
         .route("/api/v1/sandboxes/{id}/control", get(control::summary))
         .route("/api/v1/sandboxes/{id}/agents/auth", get(agent_auth::list))
-        .route("/api/v1/sandboxes/{id}/agents/activity", get(agent_auth::activity))
-        .route("/api/v1/sandboxes/{id}/agents/{agent}/auth", put(agent_auth::set))
-        .route("/api/v1/sandboxes/{id}/agents/{agent}/restart", post(agent_auth::restart))
+        .route(
+            "/api/v1/sandboxes/{id}/agents/activity",
+            get(agent_auth::activity),
+        )
+        .route(
+            "/api/v1/sandboxes/{id}/agents/{agent}/auth",
+            put(agent_auth::set),
+        )
+        .route(
+            "/api/v1/sandboxes/{id}/agents/{agent}/restart",
+            post(agent_auth::restart),
+        )
         .route("/api/v1/sandboxes/{id}/presence", get(presence::list))
-        .route("/api/v1/sandboxes/{id}/models", get(model_grants::sandbox_models))
-        .route("/api/v1/sandboxes/{id}/models/offered", get(model_grants::sandbox_offered))
-        .route("/api/v1/sandboxes/{id}/move-preflight", get(move_preflight::preflight))
+        .route(
+            "/api/v1/sandboxes/{id}/models",
+            get(model_grants::sandbox_models),
+        )
+        .route(
+            "/api/v1/sandboxes/{id}/models/offered",
+            get(model_grants::sandbox_offered),
+        )
+        .route(
+            "/api/v1/sandboxes/{id}/move-preflight",
+            get(move_preflight::preflight),
+        )
         .route("/api/v1/sandboxes/{id}/recreate", post(sandboxes::recreate))
         // Admin Center: resource history, processes, inventory
-        .route(
-            "/api/v1/internal/metrics/ingest",
-            post(metrics::ingest),
-        )
+        .route("/api/v1/internal/metrics/ingest", post(metrics::ingest))
         .route("/api/v1/sandboxes/{id}/metrics", get(metrics::metrics))
-        .route("/api/v1/sandboxes/login-sessions", get(access::login_overview))
+        .route(
+            "/api/v1/sandboxes/login-sessions",
+            get(access::login_overview),
+        )
         .route("/api/v1/sandboxes/{id}/processes", get(metrics::processes))
-        .route("/api/v1/sandboxes/{id}/live/{kind}", get(metrics::live_view))
-        .route("/api/v1/sandboxes/{id}/processes/{pid}/action", post(metrics::process_action))
-        .route("/api/v1/sandboxes/{id}/supervisor", get(cluster::sandbox_supervisor))
+        .route(
+            "/api/v1/sandboxes/{id}/live/{kind}",
+            get(metrics::live_view),
+        )
+        .route(
+            "/api/v1/sandboxes/{id}/processes/{pid}/action",
+            post(metrics::process_action),
+        )
+        .route(
+            "/api/v1/sandboxes/{id}/supervisor",
+            get(cluster::sandbox_supervisor),
+        )
         .route("/api/v1/sandboxes/{id}/inventory", get(inventory::get))
         .route(
             "/api/v1/sandboxes/{id}/inventory/refresh",
             post(inventory::refresh),
         )
         // Admin Center: terminal, SSH, ports, sessions
-        .route("/api/v1/sandboxes/{id}/desktop", get(sandboxes_vnc::desktop))
+        .route(
+            "/api/v1/sandboxes/{id}/desktop",
+            get(sandboxes_vnc::desktop),
+        )
         // The monitors of that desktop: which ones exist, how large, where.
         .route(
             "/api/v1/sandboxes/{id}/display",
@@ -228,13 +297,31 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v1/sandboxes/{id}/connect", get(access::connect))
         .route("/api/v1/sandboxes/{id}/ssh-access", get(access::ssh_access))
-        .route("/api/v1/sandboxes/{id}/ssh-keys", post(access::add_user_key))
-        .route("/api/v1/sandboxes/{id}/ssh-keys/{key}", delete(access::remove_user_key))
-        .route("/api/v1/sandboxes/{id}/ssh-credentials", post(access::issue_credential))
-        .route("/api/v1/sandboxes/{id}/ssh-credentials/{credential}", delete(access::revoke_credential))
-        .route("/api/v1/sandboxes/{id}/stack-topology", get(stack::stack_topology))
+        .route(
+            "/api/v1/sandboxes/{id}/ssh-keys",
+            post(access::add_user_key),
+        )
+        .route(
+            "/api/v1/sandboxes/{id}/ssh-keys/{key}",
+            delete(access::remove_user_key),
+        )
+        .route(
+            "/api/v1/sandboxes/{id}/ssh-credentials",
+            post(access::issue_credential),
+        )
+        .route(
+            "/api/v1/sandboxes/{id}/ssh-credentials/{credential}",
+            delete(access::revoke_credential),
+        )
+        .route(
+            "/api/v1/sandboxes/{id}/stack-topology",
+            get(stack::stack_topology),
+        )
         .route("/api/v1/system/components", get(stack::components))
-        .route("/api/v1/system/components/{service}/logs", get(stack::component_logs))
+        .route(
+            "/api/v1/system/components/{service}/logs",
+            get(stack::component_logs),
+        )
         .route(
             "/api/v1/system/components/{service}/limits",
             axum::routing::put(stack::set_component_limits),
@@ -243,7 +330,10 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/system/components/{service}/restart",
             post(stack::restart_component),
         )
-        .route("/api/v1/nodes/{id}/endpoint", put(access::put_node_endpoint))
+        .route(
+            "/api/v1/nodes/{id}/endpoint",
+            put(access::put_node_endpoint),
+        )
         .route("/api/v1/sandboxes/{id}/ssh-key", get(access::ssh_key))
         .route(
             "/api/v1/sandboxes/{id}/ssh-key/download",
@@ -275,10 +365,7 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/sandboxes/{id}/policies/effective",
             get(traffic::effective_policies),
         )
-        .route(
-            "/api/v1/sandboxes/{id}/mcp/calls",
-            get(traffic::mcp_calls),
-        )
+        .route("/api/v1/sandboxes/{id}/mcp/calls", get(traffic::mcp_calls))
         // MCP registry and sandbox attachments
         .route(
             "/api/v1/mcp/servers",
@@ -306,14 +393,20 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/accounting/overview", get(accounting::overview))
         .route("/api/v1/accounting/requests", get(accounting::requests))
         .route("/api/v1/accounting/usage", get(accounting::usage))
-        .route("/api/v1/accounting/prices", get(accounting::prices).put(accounting::put_price))
+        .route(
+            "/api/v1/accounting/prices",
+            get(accounting::prices).put(accounting::put_price),
+        )
         .route(
             "/api/v1/accounting/settings",
             get(accounting::get_settings).put(accounting::put_settings),
         )
         .route("/api/v1/accounting/purge", post(accounting::purge))
         // Internal: the accounting proxy is the only writer of these rows.
-        .route("/api/v1/internal/accounting/record", post(accounting::ingest))
+        .route(
+            "/api/v1/internal/accounting/record",
+            post(accounting::ingest),
+        )
         // The accounting proxy asks which models this sandbox may use and where they live.
         .route(
             "/api/v1/internal/accounting/models/{sandbox}",
@@ -324,7 +417,10 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/privacy/settings",
             get(privacy::get_settings).put(privacy::put_settings),
         )
-        .route("/api/v1/privacy/settings/{sandbox_id}", axum::routing::delete(privacy::clear_settings))
+        .route(
+            "/api/v1/privacy/settings/{sandbox_id}",
+            axum::routing::delete(privacy::clear_settings),
+        )
         .route("/api/v1/privacy/inspect", post(privacy::inspect))
         .route("/api/v1/privacy/incidents", get(privacy::get_incidents))
         .route("/api/v1/privacy/overview", get(privacy::dlp_overview))
@@ -382,8 +478,14 @@ pub fn router(state: AppState) -> Router {
         // appliance's media token and names the sandbox it renders for.
         .route("/api/v1/internal/media/render", post(media::bridge_render))
         .route("/api/v1/internal/media/info", get(media::bridge_info))
-        .route("/api/v1/internal/media/renders/{id}/asset", get(media::bridge_asset))
-        .route("/api/v1/internal/ssh-sessions", post(access::ssh_session_event))
+        .route(
+            "/api/v1/internal/media/renders/{id}/asset",
+            get(media::bridge_asset),
+        )
+        .route(
+            "/api/v1/internal/ssh-sessions",
+            post(access::ssh_session_event),
+        )
         .route(
             "/api/v1/internal/policy/check",
             any(policies::internal_check),
@@ -405,11 +507,16 @@ pub fn router(state: AppState) -> Router {
             post(telemetry::internal_batch),
         )
         // Policies
-        .route("/api/v1/policies", get(policies::list).post(policies::create))
+        .route(
+            "/api/v1/policies",
+            get(policies::list).post(policies::create),
+        )
         .route("/api/v1/policies/global", get(policies::global))
         .route(
             "/api/v1/policies/{id}",
-            get(policies::get).put(policies::update).delete(policies::delete),
+            get(policies::get)
+                .put(policies::update)
+                .delete(policies::delete),
         )
         .route("/api/v1/policies/{id}/diff", get(policies::diff))
         .route("/api/v1/policies/{id}/versions", get(policies::versions))
@@ -456,8 +563,14 @@ pub fn router(state: AppState) -> Router {
         )
         // Everything a period of observation denied or only recorded, as drafts.
         .route("/api/v1/rule-drafts/bulk", post(rule_bulk::create))
-        .route("/api/v1/rule-drafts/{id}/approve", post(policies::approve_draft))
-        .route("/api/v1/rule-drafts/{id}/reject", post(policies::reject_draft))
+        .route(
+            "/api/v1/rule-drafts/{id}/approve",
+            post(policies::approve_draft),
+        )
+        .route(
+            "/api/v1/rule-drafts/{id}/reject",
+            post(policies::reject_draft),
+        )
         .route(
             "/api/v1/traffic-windows",
             get(policies::windows).post(policies::open_window),
@@ -485,10 +598,7 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/supervisors",
             get(cluster::supervisors).post(cluster::create_supervisor),
         )
-        .route(
-            "/api/v1/supervisors/{id}",
-            patch(cluster::bind_supervisor),
-        )
+        .route("/api/v1/supervisors/{id}", patch(cluster::bind_supervisor))
         .route(
             "/api/v1/internal/supervisors/{id}/report",
             post(cluster::report_supervisor),
@@ -514,7 +624,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/proxies", get(proxies::list).post(proxies::create))
         .route(
             "/api/v1/proxies/{id}",
-            get(proxies::get).put(proxies::update).delete(proxies::delete),
+            get(proxies::get)
+                .put(proxies::update)
+                .delete(proxies::delete),
         )
         .route(
             "/api/v1/sandboxes/{id}/proxy",
@@ -525,7 +637,10 @@ pub fn router(state: AppState) -> Router {
             put(proxies::put_provider_proxy),
         )
         .route("/api/v1/secrets", get(secrets::list).post(secrets::put))
-        .route("/api/v1/secrets/{id}", axum::routing::delete(secrets::delete))
+        .route(
+            "/api/v1/secrets/{id}",
+            axum::routing::delete(secrets::delete),
+        )
         // Models
         .route("/api/v1/models", get(models::catalog))
         .route("/api/v1/models/installed", get(models::installed))
@@ -537,12 +652,24 @@ pub fn router(state: AppState) -> Router {
         // CUDA-X libraries
         .route("/api/v1/cuda-x/components", get(cudax::components))
         .route("/api/v1/cuda-x/installs", get(cudax::installs))
-        .route("/api/v1/cuda-x/components/{key}/assign", post(cudax::assign))
-        .route("/api/v1/cuda-x/components/{key}/install", post(cudax::install))
-        .route("/api/v1/cuda-x/components/{key}/remove", post(cudax::remove))
+        .route(
+            "/api/v1/cuda-x/components/{key}/assign",
+            post(cudax::assign),
+        )
+        .route(
+            "/api/v1/cuda-x/components/{key}/install",
+            post(cudax::install),
+        )
+        .route(
+            "/api/v1/cuda-x/components/{key}/remove",
+            post(cudax::remove),
+        )
         .route("/api/v1/models/{key}/install", post(models::install))
         .route("/api/v1/models/{key}/uninstall", post(models::uninstall))
-        .route("/api/v1/models/{key}/install", patch(models::update_install))
+        .route(
+            "/api/v1/models/{key}/install",
+            patch(models::update_install),
+        )
         .route("/api/v1/models/{key}/logs", get(models::logs))
         .route("/api/v1/models/{key}/metrics", get(models::metrics))
         // Load the model now and answer one tiny request, so the next real one is fast.
@@ -556,9 +683,15 @@ pub fn router(state: AppState) -> Router {
         // Nodes
         .route("/api/v1/nodes", get(nodes::list))
         .route("/api/v1/sandboxes/{id}/move", post(node_join::move_sandbox))
-        .route("/api/v1/sandboxes/{id}/recover", post(node_join::recover_sandbox))
+        .route(
+            "/api/v1/sandboxes/{id}/recover",
+            post(node_join::recover_sandbox),
+        )
         .route("/api/v1/sandbox-moves", get(node_join::moves))
-        .route("/api/v1/persistent-roots/{id}/snapshots", get(node_join::root_snapshots))
+        .route(
+            "/api/v1/persistent-roots/{id}/snapshots",
+            get(node_join::root_snapshots),
+        )
         .route("/api/v1/snapshots/prune", post(node_join::prune_snapshots))
         .route("/api/v1/sandbox-moves/{id}", get(node_join::get_move))
         .route("/api/v1/registry/images", get(images::registry))
@@ -570,20 +703,35 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/join/{token}", post(node_join::join))
         .route("/api/v1/node/compose", get(node_join::compose))
         .route("/api/v1/join/{token}/cloud-init", get(hosting::cloud_init))
-        .route("/api/v1/host-accounts", get(hosting::accounts).post(hosting::add_account))
-        .route("/api/v1/host-accounts/{id}", delete(hosting::remove_account))
+        .route(
+            "/api/v1/host-accounts",
+            get(hosting::accounts).post(hosting::add_account),
+        )
+        .route(
+            "/api/v1/host-accounts/{id}",
+            delete(hosting::remove_account),
+        )
         .route("/api/v1/host-accounts/{id}/types", get(hosting::types))
         .route("/api/v1/hosts", get(hosting::hosts).post(hosting::burst))
         .route("/api/v1/hosts/{id}", delete(hosting::destroy))
-        .route("/api/v1/nodes/{id}", get(nodes::get).delete(node_join::remove))
+        .route(
+            "/api/v1/nodes/{id}",
+            get(nodes::get).delete(node_join::remove),
+        )
         .route("/api/v1/nodes/{id}/sandboxes", get(nodes::sandboxes))
         .route("/api/v1/nodes/{id}/display", put(nodes::update_display))
         .route("/api/v1/nodes/{id}/probe", post(nodes::probe))
         // A machine joined by address, its tunnel state, and how it reaches the internet.
         .route("/api/v1/nodes/connect", post(node_connect::connect))
         .route("/api/v1/nodes/tunnels", get(node_connect::tunnels))
-        .route("/api/v1/nodes/{id}/egress-lock", put(node_connect::set_egress_lock))
-        .route("/api/v1/node/egress-lock", get(node_connect::node_egress_lock))
+        .route(
+            "/api/v1/nodes/{id}/egress-lock",
+            put(node_connect::set_egress_lock),
+        )
+        .route(
+            "/api/v1/node/egress-lock",
+            get(node_connect::node_egress_lock),
+        )
         // Builder catalogs
         .route("/api/v1/baselines", get(packs::baselines))
         .route("/api/v1/agent-packs", get(packs::agent_packs))
@@ -592,7 +740,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/recipes", get(recipes::list).post(recipes::create))
         .route(
             "/api/v1/recipes/{id}",
-            get(recipes::get).patch(recipes::update).delete(recipes::delete),
+            get(recipes::get)
+                .patch(recipes::update)
+                .delete(recipes::delete),
         )
         .route("/api/v1/recipes/{id}/build", post(recipes::build))
         .route(
@@ -614,7 +764,10 @@ pub fn router(state: AppState) -> Router {
                 .patch(image_templates::update)
                 .delete(image_templates::delete),
         )
-        .route("/api/v1/recipes/{id}/instantiate", post(recipes::instantiate))
+        .route(
+            "/api/v1/recipes/{id}/instantiate",
+            post(recipes::instantiate),
+        )
         // Persistent roots
         .route(
             "/api/v1/persistent-roots",
@@ -624,13 +777,28 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/persistent-roots/{id}",
             get(persistent_roots::get).delete(persistent_roots::delete),
         )
-        .route("/api/v1/persistent-roots/{id}/mount", post(persistent_roots::mount))
-        .route("/api/v1/persistent-roots/{id}/dismount", post(persistent_roots::dismount))
-        .route("/api/v1/persistent-roots/{id}/usage", get(persistent_roots::usage))
-        .route("/api/v1/persistent-roots/{id}/backups", get(backups::list_for_root).post(backups::create))
+        .route(
+            "/api/v1/persistent-roots/{id}/mount",
+            post(persistent_roots::mount),
+        )
+        .route(
+            "/api/v1/persistent-roots/{id}/dismount",
+            post(persistent_roots::dismount),
+        )
+        .route(
+            "/api/v1/persistent-roots/{id}/usage",
+            get(persistent_roots::usage),
+        )
+        .route(
+            "/api/v1/persistent-roots/{id}/backups",
+            get(backups::list_for_root).post(backups::create),
+        )
         .route("/api/v1/backups", get(backups::list_all))
         .route("/api/v1/backups/{id}/restore", post(backups::restore))
-        .route("/api/v1/backups/{id}", axum::routing::delete(backups::delete))
+        .route(
+            "/api/v1/backups/{id}",
+            axum::routing::delete(backups::delete),
+        )
         // Sandbox agents
         .route(
             "/api/v1/sandboxes/{id}/agents",
@@ -650,7 +818,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/inventory/tree", get(inventory_tree::tree))
         .route("/api/v1/search", get(search::search))
         .route("/api/v1/sandboxes/bulk", post(bulk::sandboxes))
-        .route("/api/v1/models/{key}/install-bulk", post(models::install_bulk))
+        .route(
+            "/api/v1/models/{key}/install-bulk",
+            post(models::install_bulk),
+        )
         .route(
             "/api/v1/model-clusters",
             get(model_clusters::list).post(model_clusters::create),
@@ -661,23 +832,37 @@ pub fn router(state: AppState) -> Router {
                 .put(model_clusters::update)
                 .delete(model_clusters::delete),
         )
-        .route("/api/v1/model-clusters/{id}/members", post(model_clusters::add_member))
+        .route(
+            "/api/v1/model-clusters/{id}/members",
+            post(model_clusters::add_member),
+        )
         .route(
             "/api/v1/model-clusters/{id}/members/{install_id}",
             delete(model_clusters::remove_member),
         )
-        .route("/api/v1/internal/accounting/clusters/{id}", get(model_clusters::internal_view))
+        .route(
+            "/api/v1/internal/accounting/clusters/{id}",
+            get(model_clusters::internal_view),
+        )
         .route("/api/v1/nodes/{id}/summary", get(node_ops::summary))
         .route("/api/v1/nodes/{id}/drain", post(node_ops::drain))
         .route("/api/v1/nodes/quick", post(node_ops::quick))
         .route("/api/v1/alerts", get(alerts::list))
-        .route("/api/v1/sandboxes/{id}/mounts", get(mounts::get).put(mounts::put))
+        .route(
+            "/api/v1/sandboxes/{id}/mounts",
+            get(mounts::get).put(mounts::put),
+        )
         .route("/api/v1/policies/preview", post(policy_preview::preview))
-        .route("/api/v1/policies/{id}/compiled", get(policy_preview::compiled))
+        .route(
+            "/api/v1/policies/{id}/compiled",
+            get(policy_preview::compiled),
+        )
         .route("/api/v1/sandboxes/{id}/quick", put(quick::set))
         .route(
             "/api/v1/permissions",
-            get(permissions::list).put(permissions::put).delete(permissions::delete),
+            get(permissions::list)
+                .put(permissions::put)
+                .delete(permissions::delete),
         )
         .route("/api/v1/users/me/tours", get(tours::list_seen))
         .route("/api/v1/users/me/tours/{tour}", put(tours::mark_seen))

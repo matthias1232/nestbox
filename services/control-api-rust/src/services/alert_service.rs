@@ -3,13 +3,13 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::{require, ServiceContext};
+use super::{ServiceContext, require};
 use crate::domain::alerts::AlertView;
 use crate::domain::auth::{Permission, Principal};
 use crate::domain::telemetry::{Decision, LiveEvent, TelemetryEvent};
 use crate::error::ApiError;
-use crate::store::postgres::alerts as alert_store;
 use crate::store::TenantScope;
+use crate::store::postgres::alerts as alert_store;
 
 /// Open alerts in the last `window_minutes`, optionally for one sandbox.
 ///
@@ -45,7 +45,9 @@ pub async fn publish_if_refused(
 ) {
     let own = crate::services::sandbox_service::own_proxy_hosts();
     for event in events {
-        let Some(alert) = alert_of(event, &own) else { continue };
+        let Some(alert) = alert_of(event, &own) else {
+            continue;
+        };
         let value = match serde_json::to_value(&alert) {
             Ok(value) => value,
             Err(error) => {
@@ -143,7 +145,10 @@ mod tests {
     #[test]
     fn a_refused_lookup_becomes_an_alert() {
         let alert = alert_of(&dns(Decision::Deny), &[]);
-        assert_eq!(alert.map(|a| (a.host, a.channel, a.count)), Some(("bad.example.net".into(), "dns".into(), 1)));
+        assert_eq!(
+            alert.map(|a| (a.host, a.channel, a.count)),
+            Some(("bad.example.net".into(), "dns".into(), 1))
+        );
     }
 
     #[test]
