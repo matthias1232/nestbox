@@ -182,4 +182,11 @@ async fn pump(browser: WebSocket, runner: crate::runtime::VncStream) {
         }
     };
     tokio::select! { _ = down => {}, _ = up => {} }
+    // Say goodbye on both sockets instead of dropping them. Dropping a half
+    // closes the TCP connection without a close frame: the runner kept its
+    // bridge alive until its own reader failed, and the browser saw every clean
+    // end as an unclean disconnect (1006) and reconnected against a stream that
+    // was already gone.
+    let _ = to_runner.close().await;
+    let _ = to_browser.close().await;
 }

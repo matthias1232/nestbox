@@ -12,9 +12,13 @@ approach as `test_terminal.py`. The module under test is the real file.
 from __future__ import annotations
 
 import os
+import socket as socket_module
 import sys
+import threading
+import time
 import types
 import unittest
+from unittest import mock
 
 # --- framework stand-ins ---------------------------------------------------
 
@@ -132,3 +136,75 @@ class BridgeTagTest(unittest.TestCase):
 
     def test_the_kill_command_names_exactly_one_tag(self) -> None:
         self.assertEqual(vnc.bridge_kill_command("abc123"), ["pkill", "-f", "nestbox-vnc-bridge-abc123"])
+
+
+class ExecStreamCloseTest(unittest.TestCase):
+    """Closing the exec socket must wake the read that is waiting in it.
+
+    `close` alone does not: the thread stays in `recv`, keeps one slot of the
+    loop's thread pool, and after a handful of viewers every `to_thread` in the
+    runner queued behind it. `shutdown` is what ends the read.
+    """
+
+    class Raw:
+        def __init__(self) -> None:
+            self.timeout = 60.0
+            self.shutdown_how = None
+            self.closed = False
+
+        def settimeout(self, value) -> None:
+            self.timeout = value
+
+        def shutdown(self, how) -> None:
+            self.shutdown_how = how
+
+        def close(self) -> None:
+            self.closed = True
+
+    def test_close_shuts_the_socket_down_before_closing_it(self) -> None:
+        raw = self.Raw()
+        stream = vnc.ExecStream(types.SimpleNamespace(_sock=raw))
+        stream.close()
+        self.assertEqual(raw.shutdown_how, socket_module.SHUT_RDWR)
+        self.assertTrue(raw.closed)
+
+    def test_fifty_closes_release_fifty_readers(self) -> None:
+        # The shape of the bug: one blocked reader per viewer, one slot of the
+        # thread pool each. Fifty sessions in a row must all end.
+        for _ in range(50):
+            left, right = socket_module.socketpair()
+            stream = vnc.ExecStream(types.SimpleNamespace(_sock=left))
+            finished = threading.Event()
+
+            def reader() -> None:
+                try:
+                    stream.read()
+                except (EOFError, OSError):
+                    pass
+                finished.set()
+
+            threading.Thread(target=reader, daemon=True).start()
+            time.sleep(0.002)
+            stream.close()
+            self.assertTrue(finished.wait(2), "a close left its reader blocked")
+            right.close()
+
+
+class GatewayCloseTest(unittest.TestCase):
+    def test_the_gateway_kill_is_run_and_waited_for(self) -> None:
+        # Starting a CLI and closing it at once killed only the CLI; the pkill
+        # never ran and every viewer left one bridge behind.
+        calls = []
+
+        def fake_exec(name, argv, *, workdir, timeout):
+            calls.append((name, argv, workdir, timeout))
+            return (0, "")
+
+        container = types.SimpleNamespace(
+            name="openshell-default--demo-1aaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        )
+        with mock.patch.object(vnc.osh, "exec_command", fake_exec):
+            vnc.close_bridge(container, "abc123")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], "demo")
+        self.assertEqual(calls[0][1], vnc.bridge_kill_command("abc123"))

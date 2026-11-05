@@ -55,6 +55,7 @@ export default function DesktopTab(props) {
   let rfb;
   let manualClose = false;
   let retryTimer = null;
+  let stallTimer = null;
   let sizeObserver = null;
   let cropObserver = null;
   let fillObserver = null;
@@ -251,6 +252,19 @@ export default function DesktopTab(props) {
     setRetryIn(0);
   }
 
+  // A WebSocket that never answers the upgrade emits no noVNC event at all, so
+  // the tab would sit on "Connecting…" for as long as the socket exists. The
+  // deadline turns that silence into a reason and (when reconnect is on) into
+  // another attempt.
+  const CONNECT_STALL_MS = 12000;
+
+  function cancelStall() {
+    if (stallTimer !== null) {
+      clearTimeout(stallTimer);
+      stallTimer = null;
+    }
+  }
+
   // Automatic reconnect: wait the configured delay, counting down in the status
   // line, then open the stream again. Cancelled when the tab goes away.
   function scheduleReconnect() {
@@ -311,8 +325,27 @@ export default function DesktopTab(props) {
     // An old connection's late events must not speak for the one that replaced
     // it: every handler checks that it still belongs to the current client.
     const current = () => client === rfb;
+    stallTimer = setTimeout(() => {
+      stallTimer = null;
+      if (!current() || state() === 'open') return;
+      // Nothing arrived: no noVNC event, no bytes, not even a close. End this
+      // attempt and say why, instead of showing "Connecting…" indefinitely.
+      rfb = null;
+      setClient(null);
+      setSize(null);
+      setState('closed');
+      setReason('the desktop did not answer within 12 seconds');
+      try { client.disconnect(); } catch { /* the upgrade never finished */ }
+      if (options().reconnect && running()) {
+        setNote('The desktop did not answer within 12 seconds. Retrying — see the status line.');
+        scheduleReconnect();
+      } else {
+        setNote('The desktop did not answer within 12 seconds. Reconnect when the sandbox is ready.');
+      }
+    }, CONNECT_STALL_MS);
     client.addEventListener('connect', () => {
       if (!current()) return;
+      cancelStall();
       setState('open');
       setReason(null);
       readSize();
@@ -322,6 +355,7 @@ export default function DesktopTab(props) {
     });
     client.addEventListener('disconnect', (event) => {
       if (!current()) return;
+      cancelStall();
       sizeObserver?.disconnect();
       sizeObserver = null;
       rfb = null;
@@ -347,6 +381,7 @@ export default function DesktopTab(props) {
 
   function disconnect() {
     cancelReconnect();
+    cancelStall();
     sizeObserver?.disconnect();
     sizeObserver = null;
     manualClose = true;

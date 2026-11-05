@@ -118,7 +118,10 @@ being read. Driving needs `SandboxExec`; `?view=1` needs only `SandboxRead`, and
 a caller without `SandboxExec` is view-only even without it — the runner then
 drops all input. Each connection is a `desktop` presence row, opened after the
 upgrade and closed when the stream ends; a failure there is logged and never
-ends the stream. `GET /sandboxes/{id}/live/{kind}` (in `metrics.rs`) is the read-only
+ends the stream. `pump` sends one close frame on each socket when either
+direction ends: dropping the halves closed the TCP connection without one, so
+the runner kept its bridge until its reader failed and the browser saw a clean
+end as an unclean disconnect (1006) and reconnected. `GET /sandboxes/{id}/live/{kind}` (in `metrics.rs`) is the read-only
 live view (`connections`); the kind is a closed list. `POST
 /sandboxes/{id}/deny` creates an exact deny rule at priority 50, above the release, so a
 refusal an operator said no to stays out (ADR 0069). `/sandboxes/{id}/allow` creates an
