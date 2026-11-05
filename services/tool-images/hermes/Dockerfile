@@ -20,7 +20,13 @@ RUN apt-get update \
         libatomic1 \
     && rm -rf /var/lib/apt/lists/*
 
-RUN useradd --create-home --shell /bin/bash nestbox
+# nestbox-sandbox-user: created here because the installs below run as it, and
+# with the sandbox uid the gateway runs the workload as (10001). Creating it
+# without a uid gives 1001, and a gateway sandbox then refuses to start: the
+# image's working directory belongs to another user than the sandbox identity
+# ("OCI WorkingDir is not usable by the sandbox identity").
+RUN groupadd --gid 10001 nestbox \
+    && useradd --create-home --uid 10001 --gid 10001 --shell /bin/bash nestbox
 USER nestbox
 WORKDIR /home/nestbox
 
@@ -99,10 +105,14 @@ CMD ["sleep", "infinity"]
 # belongs to another user than the sandbox identity, and an agent that signs in
 # on a root account has the whole container to damage. The user is added here,
 # after every install step, so the image layers above stay cached.
-# The steps below need root to create the account, whatever the base image left set.
+# The account already exists (see above), so this step *checks* the identity
+# instead of skipping when one is present: a `|| useradd -u 10001` guard hides an
+# account created earlier with another uid, which is how this image shipped a
+# uid 1001 sandbox user and no sandbox of it could start.
 USER root
-RUN id -u nestbox >/dev/null 2>&1 || useradd -m -d /home/nestbox -u 10001 -s /bin/bash nestbox \
- && install -d -o nestbox -g nestbox /workspace /home/nestbox \
+RUN test "$(id -u nestbox)" = "10001" \
+    || { echo "nestbox must be uid 10001: a gateway sandbox runs the workload as 10001 and refuses a working directory owned by another user" >&2; exit 1; }
+RUN install -d -o nestbox -g nestbox /workspace /home/nestbox \
  && chown -R nestbox /workspace /home/nestbox
 USER nestbox
 WORKDIR /workspace

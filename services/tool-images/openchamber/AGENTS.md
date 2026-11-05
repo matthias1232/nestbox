@@ -10,3 +10,11 @@ environment takes effect.
 
 `sh -n entrypoint.sh` must pass; the file is embedded in the generated
 Dockerfile and hashed into the image tag, so editing it produces a new image.
+
+The image creates the `nestbox` account as uid 10001 before the installs run, and
+checks the uid after them. A gateway sandbox runs the workload as 10001 and
+refuses a working directory owned by another user, so an image whose account kept
+`useradd`'s own choice (1001) starts no sandbox at all: OpenShell reports
+`OCI WorkingDir is not usable by the sandbox identity` and the create ends as a
+boundary that received SIGTERM before supervisor confirmation.
+`../test_sandbox_identity.py` checks the rule for every image in this folder.

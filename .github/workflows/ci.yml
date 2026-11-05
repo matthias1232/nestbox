@@ -56,3 +56,8 @@ jobs:
         run: |
           pip install -r requirements.txt
           python -m unittest discover -s tests -t .
+      # Not a runner test, but the same kind of guard: a tool image whose sandbox
+      # user is not uid 10001 starts no gateway sandbox at all, and the failure
+      # only shows up as a boundary that received SIGTERM.
+      - name: tool image sandbox identity
+        run: python3 -m unittest discover -s services/tool-images -p 'test_*.py'
