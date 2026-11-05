@@ -10,14 +10,14 @@
 //
 // `VncStatus` is the second half of the panel: the one line under the screen that says
 // what the picture is doing, with the two buttons that fix or end it.
-import { For, Show, createEffect, createSignal } from 'solid-js';
+import { For, Show, createEffect, createSignal, onCleanup, onMount } from 'solid-js';
 import ConfirmDialog from './ConfirmDialog.jsx';
 import DisplayArrange from './DisplayArrange.jsx';
 import IconButton from './IconButton.jsx';
 import Segmented from './Segmented.jsx';
 import Switch from './Switch.jsx';
 import { Icon } from './icons.jsx';
-import { KEYS, SCALINGS, STICKY, statusText } from '../features/sandboxes/vncOptions.js';
+import { KEYS, SCALINGS, STICKY, sidebarState, statusText } from '../features/sandboxes/vncOptions.js';
 import { PRESETS } from '../features/sandboxes/displayLayout.js';
 import '../styles/vnc.css';
 
@@ -30,8 +30,8 @@ const SECTIONS = [
 ];
 
 const SCALING_LABELS = [
+  { value: 'follow', label: 'Follow the window', title: 'Ask the desktop to take this window\'s size, and keep the arrangement' },
   { value: 'local', label: 'Local scaling', title: 'Scale the picture to this window' },
-  { value: 'remote', label: 'Remote resizing', title: 'Ask the desktop to change its resolution to this window' },
   { value: 'none', label: 'None', title: 'One pixel for one pixel, with scrollbars when it does not fit' },
 ];
 
@@ -41,11 +41,26 @@ const KEYS_GRID = Object.keys(KEYS)
 
 // The panel on the left edge of the desktop view.
 export default function VncSidebar(props) {
-  const [collapsed, setCollapsed] = createSignal(false);
+  // Collapsed by default on a narrow window and always in a pop-out, where the
+  // picture is the point (A05). A click wins until the window changes shape again.
+  let shape = sidebarState(null, { width: viewportWidth(), popout: props.popout === true });
+  const [collapsed, setCollapsed] = createSignal(shape.collapsed);
   const [section, setSection] = createSignal('display');
   const [text, setText] = createSignal('');
   const [sticky, setSticky] = createSignal([]);
   const [confirm, setConfirm] = createSignal(null);
+
+  function viewportWidth() {
+    return typeof window === 'undefined' ? 0 : window.innerWidth;
+  }
+
+  function applyShape() {
+    shape = sidebarState(shape, { width: viewportWidth(), popout: props.popout === true });
+    setCollapsed(shape.collapsed);
+  }
+
+  onMount(() => window.addEventListener('resize', applyShape));
+  onCleanup(() => window.removeEventListener('resize', applyShape));
 
   // Text copied inside the desktop arrives through the caller; it is the last word,
   // so typing in the box is never overwritten by an older copy.
@@ -57,13 +72,16 @@ export default function VncSidebar(props) {
   const options = () => props.options || {};
   const change = (patch) => props.onChange?.(patch);
   const sandboxName = () => props.sandbox?.name || 'this sandbox';
+  const following = () => props.following === true;
 
   function toggleCollapsed() {
-    setCollapsed(!collapsed());
+    shape = { ...shape, collapsed: !collapsed(), manual: true };
+    setCollapsed(shape.collapsed);
   }
 
   function openSection(id) {
     setSection(id);
+    shape = { ...shape, collapsed: false, manual: true };
     setCollapsed(false);
   }
 
@@ -150,6 +168,11 @@ export default function VncSidebar(props) {
               <p class="vnc-hint">
                 Drag a monitor to arrange it; it snaps to the next free edge. Changes apply while you make them.
               </p>
+              <Show when={following()}>
+                <p class="vnc-hint">
+                  Follow is on: the desktop matches this window. A size you pick here ends follow, and the picture keeps the size you chose.
+                </p>
+              </Show>
             </section>
           </Show>
 
@@ -184,6 +207,13 @@ export default function VncSidebar(props) {
                 value={options().scaling}
                 onChange={(value) => change({ scaling: value })}
               />
+              <Show when={options().scaling === 'follow'}>
+                <p class="vnc-hint">
+                  {options().viewOnly
+                    ? 'View only: the stream may not resize the desktop, so the picture is scaled to this window instead.'
+                    : 'The desktop takes this window’s size, and that size is kept for the next visit. Picking a size in Display ends follow.'}
+                </p>
+              </Show>
               <Show when={!SCALINGS.includes(options().scaling)}>
                 <p class="vnc-hint">Unknown scaling; the viewer uses local scaling.</p>
               </Show>
@@ -352,7 +382,7 @@ export function VncStatus(props) {
     <div class="vnc-status">
       <span class={`badge ${tone()}`}>
         <i />
-        {statusText(props.state, { size: props.size, quality: props.quality, reason: props.reason })}
+        {statusText(props.state, { size: props.size, quality: props.quality, scaling: props.scaling, reason: props.reason })}
       </span>
       <Show when={props.retryIn}>
         <span class="muted small">reconnecting in {props.retryIn} s</span>

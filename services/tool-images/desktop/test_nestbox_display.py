@@ -439,5 +439,86 @@ class AppendMonitorTest(unittest.TestCase):
             display.find_monitor(layout, "m9")
 
 
+class ScreenTruthTest(unittest.TestCase):
+    """The screen wins over the state file after the desktop has started (A05).
+
+    A viewer can resize the framebuffer itself (noVNC's `resizeSession` sends
+    SetDesktopSize), and Xvnc keeps the RandR monitors it had. Reading the file back
+    over that would undo the person's resize at the next command.
+    """
+
+    def test_monitors_that_cover_the_framebuffer_are_kept(self) -> None:
+        monitors = display.parse_monitors(XRANDR_MONITORS_TWO)
+        fitted = display.fit_monitors(monitors, (3360, 1080))
+        self.assertEqual([monitor["name"] for monitor in fitted], ["NB-1", "NB-2"])
+        self.assertEqual(fitted[0]["width"], 1440)
+
+    def test_a_framebuffer_resized_by_a_client_becomes_the_one_screen(self) -> None:
+        monitors = display.parse_monitors(XRANDR_MONITORS)
+        saved = {
+            "mode": "separate",
+            "monitors": [{"id": "m1", "name": "Desk", "width": 1440, "height": 900, "x": 0, "y": 0}],
+        }
+        fitted = display.fit_monitors(monitors, (1280, 800), saved)
+        self.assertEqual(len(fitted), 1)
+        self.assertEqual((fitted[0]["width"], fitted[0]["height"]), (1280, 800))
+        self.assertEqual((fitted[0]["x"], fitted[0]["y"]), (0, 0))
+        self.assertTrue(fitted[0]["primary"])
+        # It is the same monitor, resized: the operator's name stays.
+        self.assertEqual(fitted[0]["id"], "m1")
+        self.assertEqual(fitted[0]["name"], "Desk")
+
+    def test_a_stretched_screen_stays_stretched_after_a_client_resize(self) -> None:
+        monitors = [
+            {"id": "m1", "name": "NB-ALL", "primary": True, "width": 1440, "height": 900, "x": 0, "y": 0}
+        ]
+        fitted = display.fit_monitors(monitors, (1600, 1000))
+        self.assertEqual(fitted[0]["name"], "NB-ALL")
+        self.assertEqual((fitted[0]["width"], fitted[0]["height"]), (1600, 1000))
+
+    def test_monitors_that_do_not_cover_the_framebuffer_are_one_screen(self) -> None:
+        # A rectangle that leaves the right side black is not a layout the tool
+        # would apply, so it is a screen that was resized under it.
+        monitors = [{"id": "m1", "name": "Monitor 1", "width": 1280, "height": 800, "x": 0, "y": 0}]
+        fitted = display.fit_monitors(monitors, (1600, 1000))
+        self.assertEqual((fitted[0]["width"], fitted[0]["height"]), (1600, 1000))
+
+    def test_a_saved_layout_supplies_the_stamp_only_while_it_describes_the_screen(self) -> None:
+        monitors = display.parse_monitors(XRANDR_MONITORS)
+        saved = {
+            "mode": "separate",
+            "monitors": [{"id": "m1", "name": "Monitor 1", "width": 1440, "height": 900, "x": 0, "y": 0}],
+            "applied_at": "2026-11-05T10:00:00Z",
+            "applied_by": "admin",
+        }
+        self.assertTrue(display.state_describes(saved, monitors))
+        self.assertFalse(display.state_describes(saved, display.fit_monitors(monitors, (1280, 800))))
+        self.assertFalse(display.state_describes(None, monitors))
+        self.assertFalse(display.state_describes({}, monitors))
+        self.assertFalse(
+            display.state_describes(
+                {**saved, "monitors": saved["monitors"] + saved["monitors"]},
+                monitors,
+            )
+        )
+        moved = {**saved, "monitors": [{**saved["monitors"][0], "x": 10}]}
+        self.assertFalse(display.state_describes(moved, monitors))
+
+    def test_a_cut_down_arrangement_does_not_borrow_a_name(self) -> None:
+        # Two monitors, one screen left after a client resize: the arrangement is
+        # gone, so no name from it may be attached to a screen that is now one.
+        saved = {
+            "mode": "separate",
+            "monitors": [
+                {"id": "m1", "name": "Desk", "width": 1440, "height": 900, "x": 0, "y": 0},
+                {"id": "m2", "name": "Side", "width": 1920, "height": 1080, "x": 1440, "y": 0},
+            ],
+        }
+        fitted = display.fit_monitors(display.parse_monitors(XRANDR_MONITORS_TWO), (1280, 800), saved)
+        self.assertEqual(len(fitted), 1)
+        self.assertEqual((fitted[0]["id"], fitted[0]["name"]), ("m1", "Monitor 1"))
+        self.assertFalse(display.state_describes(saved, fitted))
+
+
 if __name__ == "__main__":
     unittest.main()

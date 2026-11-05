@@ -2,24 +2,34 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULTS,
+  FOLLOW_OFF_NOTE,
   KEYS,
   SCALINGS,
   STICKY,
   applyOptions,
+  canFollow,
+  effectiveScaling,
+  followOff,
+  requestFollowSize,
   sanitizeOptions,
   sendCombo,
+  sidebarCollapsedByDefault,
+  sidebarState,
   statusText,
   withSticky,
 } from './vncOptions.js';
 
 // A stand-in for noVNC's RFB: the properties applyOptions writes and the two
-// methods sendCombo calls, recording everything in order.
+// methods sendCombo calls, recording everything in order. `resizeSession` behaves
+// like noVNC's: giving it `true` asks the desktop for a new size at once.
 function fakeRfb() {
   const writes = [];
   const calls = [];
+  const requests = [];
   const target = {
     writes,
     calls,
+    requests,
     sendKey(keysym, code, down) {
       calls.push({ keysym, code, down });
     },
@@ -27,15 +37,18 @@ function fakeRfb() {
   for (const name of ['clipViewport', 'resizeSession', 'scaleViewport', 'viewOnly', 'qualityLevel', 'compressionLevel', 'showDotCursor']) {
     Object.defineProperty(target, name, {
       get: () => writes.filter((write) => write.name === name).at(-1)?.value,
-      set: (value) => writes.push({ name, value }),
+      set: (value) => {
+        writes.push({ name, value });
+        if (name === 'resizeSession' && value) requests.push('resize');
+      },
     });
   }
   return target;
 }
 
-test('the defaults are Proxmox\'s: local scaling, quality 6, shared, reconnect in 5 s', () => {
+test('the defaults follow the window: quality 6, shared, reconnect in 5 s', () => {
   assert.deepEqual({ ...DEFAULTS }, {
-    scaling: 'local',
+    scaling: 'follow',
     viewOnly: false,
     quality: 6,
     compression: 2,
@@ -44,7 +57,7 @@ test('the defaults are Proxmox\'s: local scaling, quality 6, shared, reconnect i
     reconnect: true,
     reconnectDelay: 5,
   });
-  assert.deepEqual([...SCALINGS], ['local', 'remote', 'none']);
+  assert.deepEqual([...SCALINGS], ['follow', 'local', 'none']);
 });
 
 test('stored options are completed and clamped, never trusted', () => {
@@ -59,7 +72,7 @@ test('stored options are completed and clamped, never trusted', () => {
     reconnect: 0,
     reconnectDelay: 999,
   });
-  assert.equal(wild.scaling, 'local');
+  assert.equal(wild.scaling, 'follow');
   assert.equal(wild.viewOnly, false);
   assert.equal(wild.quality, 9);
   assert.equal(wild.compression, 0);
@@ -71,12 +84,15 @@ test('stored options are completed and clamped, never trusted', () => {
   assert.equal(sanitizeOptions({ reconnectDelay: 0.4 }).reconnectDelay, 1);
   assert.equal(sanitizeOptions({ shared: false, reconnect: false }).shared, false);
   assert.equal(sanitizeOptions({ reconnect: false }).reconnect, false);
+  // `remote` was the old name of "the desktop takes this window's size".
+  assert.equal(sanitizeOptions({ scaling: 'remote' }).scaling, 'follow');
+  assert.equal(DEFAULTS.scaling, 'follow');
 });
 
 test('applyOptions maps the three scalings onto noVNC, clipping before scaling', () => {
   for (const [scaling, expected] of [
+    ['follow', { clipViewport: true, resizeSession: true, scaleViewport: false }],
     ['local', { clipViewport: false, resizeSession: false, scaleViewport: true }],
-    ['remote', { clipViewport: false, resizeSession: true, scaleViewport: false }],
     ['none', { clipViewport: true, resizeSession: false, scaleViewport: false }],
   ]) {
     const rfb = fakeRfb();
@@ -88,6 +104,59 @@ test('applyOptions maps the three scalings onto noVNC, clipping before scaling',
     const names = rfb.writes.map((write) => write.name);
     assert.ok(names.indexOf('clipViewport') < names.indexOf('scaleViewport'), 'clipping is set before scaling');
   }
+});
+
+test('follow asks the desktop for this window, and an explicit size ends it', () => {
+  const rfb = fakeRfb();
+  applyOptions(rfb, { ...DEFAULTS, scaling: 'follow' });
+  assert.equal(rfb.requests.length, 1, 'follow requests the desktop size once applied');
+
+  assert.deepEqual(followOff({ scaling: 'follow' }), { scaling: 'none' });
+  assert.equal(followOff({ scaling: 'local' }), null);
+  assert.equal(followOff(undefined), null);
+  assert.match(FOLLOW_OFF_NOTE, /^Follow is off/);
+
+  // The console's own 400 ms trigger: the same public switch, once more.
+  assert.equal(requestFollowSize(rfb), true);
+  assert.equal(rfb.requests.length, 2);
+  assert.equal(requestFollowSize(null), false);
+});
+
+test('a view-only stream scales and never resizes the desktop', () => {
+  assert.equal(effectiveScaling({ scaling: 'follow', viewOnly: true }), 'local');
+  assert.equal(effectiveScaling({ scaling: 'follow', viewOnly: false }), 'follow');
+  assert.equal(effectiveScaling({ scaling: 'none', viewOnly: true }), 'none');
+  assert.equal(canFollow({ scaling: 'follow' }, { connected: true }), true);
+  assert.equal(canFollow({ scaling: 'follow' }, { connected: false }), false);
+  assert.equal(canFollow({ scaling: 'follow' }, { connected: true, monitor: { id: 'm1' } }), false);
+  assert.equal(canFollow({ scaling: 'follow', viewOnly: true }, { connected: true }), false);
+  assert.equal(canFollow({ scaling: 'local' }, { connected: true }), false);
+  assert.equal(canFollow({ scaling: 'follow' }, {}), true);
+
+  const viewing = fakeRfb();
+  applyOptions(viewing, { ...DEFAULTS, viewOnly: true });
+  assert.equal(requestFollowSize(viewing), false);
+});
+
+test('the sidebar starts collapsed on a narrow window and always in a pop-out', () => {
+  assert.equal(sidebarCollapsedByDefault({ width: 1600 }), false);
+  assert.equal(sidebarCollapsedByDefault({ width: 1100 }), false);
+  assert.equal(sidebarCollapsedByDefault({ width: 1099 }), true);
+  assert.equal(sidebarCollapsedByDefault({ width: 1920, popout: true }), true);
+  assert.equal(sidebarCollapsedByDefault({}), true);
+
+  const narrow = sidebarState(null, { width: 900 });
+  assert.deepEqual(narrow, { collapsed: true, auto: true, manual: false });
+  assert.deepEqual(sidebarState(narrow, { width: 1400 }), { collapsed: false, auto: false, manual: false });
+  assert.deepEqual(sidebarState(narrow, { width: 880 }), narrow);
+
+  // A click wins while the window keeps its shape ...
+  const opened = { ...narrow, collapsed: false, manual: true };
+  assert.deepEqual(sidebarState(opened, { width: 1000 }), opened);
+  // ... and the default applies again when the shape changes.
+  assert.deepEqual(sidebarState(opened, { width: 1500 }), { collapsed: false, auto: false, manual: false });
+  // A pop-out is always collapsed to begin with, whatever the width.
+  assert.deepEqual(sidebarState(null, { width: 1920, popout: true }), { collapsed: true, auto: true, manual: false });
 });
 
 test('applyOptions sets view only, quality, compression and the dot cursor', () => {
@@ -146,6 +215,10 @@ test('sticky modifiers go first and are not repeated inside the combo', () => {
 test('the status bar says what the picture is doing', () => {
   assert.equal(statusText('open', { size: { width: 1440, height: 900 }, quality: 6 }), 'Connected (1440×900, quality 6)');
   assert.equal(statusText('open', { quality: 3 }), 'Connected (quality 3)');
+  assert.equal(
+    statusText('open', { size: { width: 1280, height: 800 }, quality: 6, scaling: 'follow' }),
+    'Connected (1280×800, quality 6, following the window)',
+  );
   assert.equal(statusText('connecting'), 'Connecting…');
   assert.equal(statusText('closed', { reason: 'the server closed the stream' }), 'Disconnected — the server closed the stream');
   assert.equal(statusText('closed'), 'Disconnected');

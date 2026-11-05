@@ -13,7 +13,7 @@ time; both look at the same framebuffer.
 |---|---|
 | `install.sh` | apt packages, Chrome, Node 22, `chrome-devtools-mcp`, `graphify` |
 | `nestbox-desktop` | starts Xtigervnc, re-applies the saved monitor layout, imports the egress CA into Chrome's NSS store, then XFCE and Chrome with the proxy as a flag |
-| `nestbox-display` | monitor layouts: `get`, `set`, `add`, `remove`, `resize`, `move`, `mode`, `span`, `place` |
+| `nestbox-display` | monitor layouts: `get`, `set`, `add`, `remove`, `resize`, `move`, `mode`, `span`, `place`. The screen is the truth: a client that resized the framebuffer itself (noVNC's SetDesktopSize) is believed, and the state file only wins at start (`fit_monitors`, `state_describes`) |
 | `test_nestbox_display.py` | the layout arithmetic and validation, against captured `xrandr` output |
 | `nestbox-desktop-mcp` | the `desktop-control` MCP server: 19 tools over stdio |
 | `test_nestbox_desktop_mcp.py` | the coordinate rule, the parsers, and a JSON-RPC round trip |
@@ -58,7 +58,10 @@ on (or `null` for the black corner of an L shape).
    a typed string comes from a model, so a shell string would be a second command.
 2. **The layout belongs to `nestbox-display`.** This server never calls `xrandr`
    itself; a change goes through `nestbox-display`, which validates it, applies
-   it and writes the state file the console and the control API read.
+   it and writes the state file the console and the control API read. That file is
+   a start-time record, not an authority: a VNC viewer can resize the framebuffer
+   with SetDesktopSize, and `get` then reports what the screen has, with no stamp,
+   so the console writes the new size instead of reading the old one back.
 3. **Only allowlisted programs start.** `desktop_launch` knows `chrome`,
    `terminal`, `files` and `text-editor`. Nothing else, so a model cannot start a
    shell of its own choosing.

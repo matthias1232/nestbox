@@ -23,9 +23,9 @@ const ALT = key(KeySym.XK_Alt_L, 'AltLeft');
 const WIN = key(KeySym.XK_Super_L, 'MetaLeft');
 const SHIFT = key(KeySym.XK_Shift_L, 'ShiftLeft');
 
-/** What a fresh desktop viewer starts with: Proxmox's defaults. */
+/** What a fresh desktop viewer starts with: the desktop follows the window. */
 export const DEFAULTS = Object.freeze({
-  scaling: 'local',
+  scaling: 'follow',
   viewOnly: false,
   quality: 6,
   compression: 2,
@@ -36,7 +36,33 @@ export const DEFAULTS = Object.freeze({
 });
 
 /** The three ways the picture meets the window. */
-export const SCALINGS = Object.freeze(['local', 'remote', 'none']);
+export const SCALINGS = Object.freeze(['follow', 'local', 'none']);
+
+/**
+ * The scaling names an older console stored, and what they are called now.
+ *
+ * `remote` asked the desktop to take the window's size; that is what `follow`
+ * does, plus the 400 ms settle and the write-back of the layout. A stored
+ * `remote` therefore reads as `follow` instead of falling back to the default.
+ */
+const RENAMED_SCALINGS = Object.freeze({ remote: 'follow' });
+
+/**
+ * How long the picture has to be still before the desktop is asked to match it.
+ *
+ * A window drag is dozens of sizes; the person wants the last one. 400 ms is
+ * short enough to feel immediate and long enough that one drag is one request.
+ */
+export const FOLLOW_MS = 400;
+
+/**
+ * The sentence that says follow lost to an explicit choice.
+ *
+ * A person who picks a size means it: the window must not undo that at the next
+ * resize. The choice is theirs to take back in the sidebar.
+ */
+export const FOLLOW_OFF_NOTE =
+  'Follow is off: the desktop keeps the size you chose. Pick "Follow the window" to let it track this window again.';
 
 /** The key combos the sidebar sends, in the order they are pressed. */
 export const KEYS = Object.freeze({
@@ -73,8 +99,9 @@ const whole = (value, low, high, fallback) =>
  */
 export function sanitizeOptions(raw) {
   const input = raw && typeof raw === 'object' ? raw : {};
+  const stored = RENAMED_SCALINGS[input.scaling] || input.scaling;
   return {
-    scaling: SCALINGS.includes(input.scaling) ? input.scaling : DEFAULTS.scaling,
+    scaling: SCALINGS.includes(stored) ? stored : DEFAULTS.scaling,
     viewOnly: input.viewOnly === true,
     quality: whole(input.quality, 0, 9, DEFAULTS.quality),
     compression: whole(input.compression, 0, 9, DEFAULTS.compression),
@@ -83,6 +110,63 @@ export function sanitizeOptions(raw) {
     reconnect: input.reconnect === false ? false : DEFAULTS.reconnect,
     reconnectDelay: whole(input.reconnectDelay, 1, 60, DEFAULTS.reconnectDelay),
   };
+}
+
+/**
+ * The scaling that is really applied.
+ *
+ * A view-only stream is opened with `?view=1` and the control API drops its
+ * resize messages, so asking the desktop to take this window's size would leave
+ * the picture cropped at one pixel for one pixel. Such a viewer scales instead.
+ */
+export function effectiveScaling(options) {
+  const wanted = options?.scaling;
+  return options?.viewOnly === true && wanted === 'follow' ? 'local' : wanted;
+}
+
+/**
+ * Whether this viewer may ask the desktop to take the window's size right now.
+ *
+ * `context` is what only the caller knows: whether the stream is open, and
+ * whether the window shows a single monitor — a monitor tab is a crop of the one
+ * framebuffer, so resizing that framebuffer would move the ground under the crop.
+ */
+export function canFollow(options, context = {}) {
+  if (options?.scaling !== 'follow') return false;
+  if (options?.viewOnly === true) return false;
+  if (context.connected === false) return false;
+  if (context.monitor) return false;
+  return true;
+}
+
+/**
+ * The patch that ends follow when a person picks a size, or null.
+ *
+ * A preset, an added monitor or a rotation is a decision about the screen. Follow
+ * would undo it at the next resize, so the explicit choice wins and switches the
+ * scaling to `none`; the caller shows `FOLLOW_OFF_NOTE` so the person knows why
+ * the desktop stopped tracking the window.
+ */
+export function followOff(options) {
+  return options?.scaling === 'follow' ? { scaling: 'none' } : null;
+}
+
+/**
+ * Ask the desktop to take this window's size now.
+ *
+ * noVNC's `resizeSession` setter sends a SetDesktopSize request as soon as it is
+ * given `true`, which is the one public way to trigger it outside noVNC's own
+ * 500 ms window-resize timer. The browser window is not the only thing that
+ * moves this picture — the sidebar and the dock do too — so the console needs its
+ * own trigger, and that trigger is the 400 ms `FOLLOW_MS` in `DesktopTab`.
+ *
+ * @returns whether a request was started; a view-only stream cannot ask.
+ */
+export function requestFollowSize(rfb) {
+  if (!rfb) return false;
+  if (rfb.viewOnly === true) return false;
+  rfb.resizeSession = true;
+  return true;
 }
 
 /**
@@ -97,9 +181,12 @@ export function sanitizeOptions(raw) {
 export function applyOptions(rfb, options) {
   const wanted = sanitizeOptions({ ...DEFAULTS, ...(options || {}) });
   if (!rfb) return wanted;
-  rfb.clipViewport = wanted.scaling === 'none';
-  rfb.resizeSession = wanted.scaling === 'remote';
+  // Clipping before scaling, because noVNC lets scaling win over clipping.
+  // `follow` keeps the picture at one pixel for one pixel and clips the moment
+  // before the desktop has caught up: no letterbox, no squeezed pixels.
+  rfb.clipViewport = wanted.scaling !== 'local';
   rfb.scaleViewport = wanted.scaling === 'local';
+  rfb.resizeSession = wanted.scaling === 'follow';
   rfb.viewOnly = wanted.viewOnly;
   rfb.qualityLevel = wanted.quality;
   rfb.compressionLevel = wanted.compression;
@@ -147,9 +234,36 @@ export function statusText(state, details = {}) {
   if (state === 'open') {
     const size = details.size;
     const quality = whole(details.quality, 0, 9, DEFAULTS.quality);
-    return size ? `Connected (${size.width}×${size.height}, quality ${quality})` : `Connected (quality ${quality})`;
+    const follow = details.scaling === 'follow' ? ', following the window' : '';
+    return size
+      ? `Connected (${size.width}×${size.height}, quality ${quality}${follow})`
+      : `Connected (quality ${quality}${follow})`;
   }
   if (state === 'connecting') return 'Connecting…';
   if (state === 'closed') return details.reason ? `Disconnected — ${details.reason}` : 'Disconnected';
   return 'Not connected';
+}
+
+/** The window width below which the sidebar costs the picture more than it gives. */
+export const SIDEBAR_COLLAPSE_PX = 1100;
+
+/** Whether the desktop sidebar starts out collapsed: always in a pop-out, and on a narrow window. */
+export function sidebarCollapsedByDefault(shape = {}) {
+  if (shape.popout === true) return true;
+  return !(Number(shape.width) >= SIDEBAR_COLLAPSE_PX);
+}
+
+/**
+ * The sidebar state after the window changed shape or the person clicked.
+ *
+ * A pop-out always starts collapsed and a narrow window starts collapsed, because
+ * 228 px of controls beside a small picture is a picture nobody can read. A click
+ * on the chevron is the person's decision and wins until the shape of the window
+ * changes again — then the default applies once more, and the click is forgotten.
+ */
+export function sidebarState(previous, shape = {}) {
+  const wanted = sidebarCollapsedByDefault(shape);
+  if (!previous) return { collapsed: wanted, auto: wanted, manual: false };
+  if (previous.manual && previous.auto === wanted) return previous;
+  return { collapsed: wanted, auto: wanted, manual: false };
 }

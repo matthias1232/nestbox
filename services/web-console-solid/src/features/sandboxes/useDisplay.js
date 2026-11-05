@@ -16,12 +16,18 @@
 //   * the layout is re-read on the live `control` event with `what: "display"` and
 //     every 10 s while the desktop view is open, so the tabs and the arrangement
 //     follow by themselves.
+//
+// `follow` is the one path that is not an edit: the viewer itself resized the
+// screen (noVNC's `resizeSession`), the arrangement is scaled to that size, and the
+// result is written back so it survives a restart.
 import { createSignal, onCleanup, onMount } from 'solid-js';
 import * as displayApi from '../../api/display.js';
 import { useLive } from '../../state/live.jsx';
 import {
   addMonitor,
   describeApplied,
+  fitToSize,
+  footprint,
   moveMonitor,
   removeMonitor,
   renameMonitor,
@@ -156,6 +162,40 @@ export function useDisplay(sandboxId) {
     schedule();
   }
 
+  /**
+   * Adopt the size the screen already has, after a client resized it (follow).
+   *
+   * With `resizeSession` the viewer asks the X server for a new framebuffer
+   * directly, so by the time this runs the picture is already right; the layout is
+   * only **recorded**. That record is what makes the size survive a restart:
+   * `nestbox-desktop` applies the saved layout once when the desktop starts, and
+   * without the write it would come back at the old resolution.
+   *
+   * The arrangement is scaled, not replaced: an operator with two monitors gets
+   * the same two monitors, proportionally smaller (`fitToSize`).
+   *
+   * @returns whether the layout differed and a write was scheduled.
+   */
+  function follow(width, height) {
+    const current = layout();
+    if (!alive || !id() || !current) return false;
+    const fitted = fitToSize(current, width, height);
+    if (!fitted.ok) {
+      setStatus({ kind: 'error', text: fitted.reason });
+      return false;
+    }
+    if (footprint(fitted.layout) === footprint(current)) {
+      // The screen already had this layout: a reconnect, not a resize. Nothing to
+      // write, so a viewer that sits still sends nothing.
+      setProblems([]);
+      return false;
+    }
+    setLayout(fitted.layout);
+    setProblems([]);
+    schedule();
+    return true;
+  }
+
   /** Re-read the layout; called on mount, every 10 s and on the live display event. */
   async function refresh() {
     const target = id();
@@ -212,6 +252,7 @@ export function useDisplay(sandboxId) {
     revision,
     refresh,
     edit,
+    follow,
     add: (spec) => edit(addMonitor(layout(), spec)),
     remove: (monitorId) => edit(removeMonitor(layout(), monitorId)),
     resize: (monitorId, width, height) => edit(resizeMonitor(layout(), monitorId, width, height)),
