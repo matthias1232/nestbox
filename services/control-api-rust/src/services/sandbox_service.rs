@@ -17,6 +17,7 @@ use super::pack_service;
 use super::policy_service;
 use super::{ServiceContext, require};
 use crate::domain::auth::{Permission, Principal};
+use crate::domain::pack::{AgentPack, InstallKind};
 use crate::domain::pagination::{ListParams, Page};
 use crate::domain::runtime::SandboxSpec;
 use crate::domain::sandbox::{
@@ -305,6 +306,32 @@ pub fn own_login_hosts(pack_key: &str) -> &'static [&'static str] {
 /// Whether an agent pack has a login of its own to offer.
 pub fn pack_has_own_login(pack_key: &str) -> bool {
     matches!(pack_key, "claude-code" | "opencode" | "openchamber")
+}
+
+/// The refusal for a pack whose image only a recipe build produces.
+///
+/// `desktop` names a base tool image in `agent_packs.default_image`, while the
+/// VNC and Chrome install is a build step (`install_step`, `PackInstall::Desktop`).
+/// A sandbox created from the bare tag therefore has no
+/// `/usr/local/bin/nestbox-desktop` and its supervisor exit-loops within seconds.
+/// Such a row is worthless, so the create path says which route produces the
+/// image instead of writing one.
+///
+/// Pure, so the table of pack kinds is testable without a database.
+fn recipe_only_refusal(pack: &AgentPack) -> Option<ApiError> {
+    (pack.install_kind == InstallKind::Desktop).then(|| {
+        ApiError::unprocessable(
+            ErrorCode::RECIPE_NOT_BUILT,
+            format!(
+                "Agent pack '{}' is installed by a recipe build, so its default image '{}' has no \
+                 /usr/local/bin/nestbox-desktop. Create a recipe with the agent pack '{}' \
+                 (POST /api/v1/recipes), build it (POST /api/v1/recipes/{{id}}/build), then start \
+                 the sandbox from it (POST /api/v1/recipes/{{id}}/instantiate). In the console: \
+                 Recipes -> New recipe -> Build -> Create sandbox.",
+                pack.key, pack.default_image, pack.key
+            ),
+        )
+    })
 }
 
 /// Whether `lead` may lead a stack that `member` joins.
@@ -856,6 +883,19 @@ pub async fn create(
     // become the default shell (ADR 0020). A plain sandbox records no baseline,
     // so compatibility is checked here only where one is known.
     let defaults = pack_service::pack_defaults(&mut scope, &request.pack_key, None).await?;
+    // A pack that a recipe build installs must not be created from its catalogue
+    // tag: `desktop` names `nestbox-ubuntu-dev:local` there, and the VNC/Chrome
+    // install exists only in the builder's image. An explicit image is the
+    // operator's own choice (it may be a built recipe tag), so only the default
+    // is refused.
+    if request.image.trim().is_empty() {
+        let pack = crate::store::postgres::agent_packs::get_pack(&mut scope, &request.pack_key)
+            .await
+            .map_err(ApiError::from)?;
+        if let Some(refusal) = recipe_only_refusal(&pack) {
+            return Err(refusal);
+        }
+    }
     let image = if request.image.trim().is_empty() {
         defaults.image
     } else {
@@ -1829,6 +1869,55 @@ mod tests {
         );
         assert!(!pack_needs_inference("ubuntu-dev"));
         assert!(!pack_needs_inference("openclaw"));
+    }
+
+    #[test]
+    fn only_a_recipe_built_pack_is_refused_at_create() {
+        let pack = |key: &str, kind: InstallKind, image: &str| AgentPack {
+            key: key.into(),
+            name: key.into(),
+            vendor: None,
+            description: None,
+            base_os: vec!["ubuntu-24.04".into()],
+            install_kind: kind,
+            install_ref: None,
+            home_paths: vec![],
+            requires_gpu: false,
+            needs_inference: false,
+            default_image: image.into(),
+            default_command: vec!["/usr/local/bin/nestbox-desktop".into()],
+            ports: vec![],
+            env_slots: vec![],
+            enabled: true,
+        };
+
+        let refusal =
+            recipe_only_refusal(&pack("desktop", InstallKind::Desktop, "nestbox-ubuntu-dev:local"))
+                .expect("the desktop pack is refused without a recipe");
+        assert_eq!(refusal.status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(refusal.code, ErrorCode::RECIPE_NOT_BUILT);
+        // A refusal is only useful when it names the route that works.
+        assert!(
+            refusal.message.contains("/api/v1/recipes"),
+            "{}",
+            refusal.message
+        );
+        assert!(
+            refusal.message.contains("nestbox-desktop"),
+            "{}",
+            refusal.message
+        );
+
+        for (key, kind) in [
+            ("ubuntu-dev", InstallKind::None),
+            ("claude-code", InstallKind::Script),
+            ("openchamber", InstallKind::Image),
+        ] {
+            assert!(
+                recipe_only_refusal(&pack(key, kind, "img:local")).is_none(),
+                "{key} is created from its own image"
+            );
+        }
     }
 
     #[test]
