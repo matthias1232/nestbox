@@ -17,6 +17,7 @@
 //! curates, not code we trust to be shell-safe.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -32,10 +33,11 @@ use crate::domain::model::HardwareProfile;
 use crate::domain::node::{InsufficientResources, Node, NodeBudget};
 use crate::domain::pack::{AgentPack, InstallKind, PackageManager, Tool};
 use crate::domain::persist::MountSpec;
-use crate::domain::runtime::{normalize_memory_limit, BuildRequest, SandboxSpec};
+use crate::domain::runtime::{normalize_memory_limit, BuildRequest, BuildResult, SandboxSpec};
 use crate::domain::sandbox::{Sandbox, SandboxHealth, SandboxName, SandboxStatus};
 use crate::domain::telemetry::LiveEvent;
 use crate::error::{ApiError, ErrorCode, StoreError};
+use crate::runtime::RuntimeError;
 use crate::store::TenantScope;
 use crate::store::postgres::{
     agent_packs as catalog, environments as env_store, gateways, jobs as job_store,
@@ -439,10 +441,6 @@ pub async fn build(
     })
 }
 
-/// The `recipe_build` job body: render, build, record.
-///
-/// Public so the job can be run from a test without going through an HTTP
-/// request and a detached task.
 /// Settle the builds a restart interrupted.
 ///
 /// A build runs in a detached task, so a control-plane restart kills it while
@@ -498,6 +496,12 @@ pub async fn settle_interrupted(ctx: &ServiceContext) -> Result<u64, ApiError> {
     Ok(settled)
 }
 
+/// The `recipe_build` job body: render, build, record.
+///
+/// Public so the job can be run from a test without going through an HTTP
+/// request and a detached task. It writes a heartbeat while the runner works,
+/// because a 23-minute build otherwise says nothing at all between its start
+/// and its outcome.
 pub async fn run_build(
     ctx: &ServiceContext,
     environment_id: Uuid,
@@ -563,7 +567,14 @@ pub async fn run_build(
     scope.commit().await.map_err(ApiError::from)?;
     tracing::info!(job = %job_id, tag = %tag, "build: calling the runner");
 
-    let outcome = ctx.runtime.build(request).await;
+    let outcome = build_with_progress(
+        ctx,
+        environment_id,
+        job_id,
+        ctx.runtime.build(request),
+        BUILD_HEARTBEAT,
+    )
+    .await;
     tracing::info!(job = %job_id, "build: runner answered");
     match outcome {
         Ok(result) if result.success => {
@@ -610,6 +621,84 @@ pub async fn run_build(
             let detail = format!("The runtime refused the build: {error}");
             record_failure(ctx, environment_id, recipe_id, job_id, &detail).await
         }
+    }
+}
+
+/// How often a running build says in the job log that it is still running.
+///
+/// One line a minute is enough for an operator to tell a slow build from a
+/// dead one, and rare enough that a 23-minute build adds no noise an operator
+/// has to scroll past.
+const BUILD_HEARTBEAT: Duration = Duration::from_secs(60);
+
+/// Wait for a build while the job log says it is still building.
+///
+/// The runner answers only when the daemon is done, so without a heartbeat the
+/// job log stays silent between "calling the runner" and the outcome for as
+/// long as the build takes, and silence reads like a hang. Each tick writes its
+/// line in its own short scope, so no connection is held across the wait. The
+/// future and the period are parameters so a test can watch two ticks of a
+/// build that sleeps, without a second runtime adapter and without waiting two
+/// minutes.
+async fn build_with_progress<F>(
+    ctx: &ServiceContext,
+    environment_id: Uuid,
+    job_id: Uuid,
+    build: F,
+    period: Duration,
+) -> Result<BuildResult, RuntimeError>
+where
+    F: std::future::Future<Output = Result<BuildResult, RuntimeError>>,
+{
+    let started = tokio::time::Instant::now();
+    let mut ticker = tokio::time::interval(period);
+    // `interval` fires once immediately; the caller has just announced the
+    // build, so the first heartbeat is due one period from now. `Delay` keeps a
+    // late tick from firing twice in a row after a slow database write.
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ticker.tick().await;
+
+    tokio::pin!(build);
+    loop {
+        tokio::select! {
+            outcome = &mut build => return outcome,
+            _ = ticker.tick() => {
+                let minutes = (started.elapsed().as_secs() / 60).max(1);
+                write_build_heartbeat(ctx, environment_id, job_id, minutes).await;
+            }
+        }
+    }
+}
+
+/// Append one "still building" line to a job's log, in its own scope.
+///
+/// A heartbeat that cannot be written is not a failed build: the build keeps
+/// running and its outcome still lands on the recipe, so the error is a
+/// warning rather than a reason to abandon the wait.
+async fn write_build_heartbeat(
+    ctx: &ServiceContext,
+    environment_id: Uuid,
+    job_id: Uuid,
+    minutes: u64,
+) {
+    let message = format!("still building, {minutes} min");
+    let mut scope = match TenantScope::begin(&ctx.pool, environment_id).await {
+        Ok(scope) => scope,
+        Err(error) => {
+            tracing::warn!(
+                job = %job_id,
+                error = %error,
+                "build heartbeat could not open a scope"
+            );
+            return;
+        }
+    };
+    if let Err(error) = job_store::log(&mut scope, job_id, "info", &message).await {
+        tracing::warn!(job = %job_id, error = %error, "build heartbeat could not be written");
+        return;
+    }
+    if let Err(error) = scope.commit().await {
+        tracing::warn!(job = %job_id, error = %error, "build heartbeat could not be committed");
     }
 }
 
@@ -2771,6 +2860,112 @@ mod tests {
     fn a_normalised_limit_reads_back_as_bytes() {
         assert_eq!(bytes_of("2147483648b"), Some(2_147_483_648));
         assert_eq!(bytes_of("1g"), None);
+    }
+
+    // -----------------------------------------------------------------------
+    // Database checks
+    //
+    // These follow the conventions of `tests/database.rs`: they need
+    // `TEST_DATABASE_URL` and skip without it. The behaviour under test — that
+    // a build which says nothing for minutes still moves its job log — needs a
+    // job row and the log table, and it lives here because the heartbeat is one
+    // private function in this module.
+    // -----------------------------------------------------------------------
+
+    async fn test_pool() -> Option<sqlx::PgPool> {
+        let url = std::env::var("TEST_DATABASE_URL").ok()?;
+        let pool = sqlx::PgPool::connect(&url).await.ok()?;
+        sqlx::migrate!("./migrations").run(&pool).await.ok()?;
+        Some(pool)
+    }
+
+    #[tokio::test]
+    async fn a_build_that_outlasts_two_heartbeats_keeps_the_job_log_moving() {
+        let Some(pool) = test_pool().await else {
+            eprintln!("skipping: TEST_DATABASE_URL is not set");
+            return;
+        };
+        let environment_id: Uuid =
+            sqlx::query_scalar("SELECT id FROM environments WHERE slug = 'default'")
+                .fetch_one(&pool)
+                .await
+                .expect("the seed has a default environment");
+        let runtime: std::sync::Arc<dyn crate::runtime::RuntimeAdapter> =
+            std::sync::Arc::new(crate::runtime::fake::FakeRuntime::new());
+        let bus: std::sync::Arc<dyn crate::events::bus::EventBus> =
+            std::sync::Arc::new(crate::events::bus::LocalBus::new());
+        let ctx = ServiceContext::new(pool.clone(), runtime, bus, std::env::temp_dir());
+
+        let mut scope = TenantScope::begin(&pool, environment_id).await.expect("scope");
+        let job = job_store::create(
+            &mut scope,
+            JobKind::RecipeBuild,
+            &[],
+            &serde_json::json!({ "tag": "nestbox-recipe/heartbeat:aaaaaaaa" }),
+            None,
+            None,
+        )
+        .await
+        .expect("a job row");
+        job_store::start(&mut scope, job.id).await.expect("start");
+        scope.commit().await.expect("commit");
+
+        // The runner says nothing until the daemon is done: this build stands
+        // in for a 23-minute one and outlasts five heartbeats at the test's
+        // period.
+        let build = async {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            Ok(BuildResult {
+                tag: "nestbox-recipe/heartbeat:aaaaaaaa".into(),
+                image_id: Some("sha256:heartbeat".into()),
+                log: String::new(),
+                success: true,
+            })
+        };
+        let outcome =
+            build_with_progress(&ctx, environment_id, job.id, build, Duration::from_millis(10))
+                .await
+                .expect("the fake build answers");
+        assert!(outcome.success);
+
+        // The line the success path writes once the build is over.
+        let mut scope = TenantScope::begin(&pool, environment_id).await.expect("scope");
+        job_store::log(&mut scope, job.id, "info", &format!("Built {}.", outcome.tag))
+            .await
+            .expect("the closing line");
+        scope.commit().await.expect("commit");
+
+        // Insertion order, not timestamp order: two lines written in the same
+        // microsecond must still be read as they happened.
+        let mut scope = TenantScope::begin(&pool, environment_id).await.expect("scope");
+        let lines: Vec<String> =
+            sqlx::query_scalar("SELECT message FROM job_logs WHERE job_id = $1 ORDER BY id")
+                .bind(job.id)
+                .fetch_all(scope.connection())
+                .await
+                .expect("the job log");
+        scope.commit().await.expect("commit");
+
+        let built_at = lines
+            .iter()
+            .position(|line| line.starts_with("Built "))
+            .expect("the job log ends with the built line");
+        let heartbeats = lines[..built_at]
+            .iter()
+            .filter(|line| line.starts_with("still building, "))
+            .count();
+        assert!(
+            heartbeats >= 2,
+            "a silent build must still say it is running: {lines:?}"
+        );
+
+        let mut cleanup = TenantScope::begin(&pool, environment_id).await.expect("scope");
+        sqlx::query("DELETE FROM jobs WHERE id = $1")
+            .bind(job.id)
+            .execute(cleanup.connection())
+            .await
+            .expect("the job row goes with the test");
+        cleanup.commit().await.expect("commit");
     }
 }
 

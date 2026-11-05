@@ -49,6 +49,14 @@ does not contain the new selection. One template per environment may be the
 default, and a template may be shared with the environment or kept to its
 author.
 
+## Watching a build run
+
+A recipe build takes up to about 23 minutes, and the control plane only hears
+from the runner when the daemon is done: the runner logs a build when it ends;
+watch the job log, not the access log. The job log gains one `still building,
+<n> min` line a minute while the build runs, so a silent minute is a fact you
+can check rather than a guess.
+
 ## Where the code lives
 
 | Question | File |

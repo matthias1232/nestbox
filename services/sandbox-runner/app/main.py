@@ -999,18 +999,32 @@ def build_image(body: BuildRequest) -> dict[str, Any]:
                 raise HTTPException(422, f"invalid build file name: {name!r}")
             add(name, content)
     buffer.seek(0)
+    # The access line arrives when the response is sent, and a real recipe build
+    # runs for about 23 minutes, so the only proof a build is alive is the log
+    # it writes while it runs: a start line with the size of what it was handed,
+    # then every step the daemon reports.
+    logger.info("build started tag=%s bytes=%d", body.tag, buffer.getbuffer().nbytes)
 
     log_lines: list[str] = []
+
+    def note(chunk: Any) -> None:
+        """Keep one stream chunk for the answer, and log a build step."""
+        if not isinstance(chunk, dict) or "stream" not in chunk:
+            return
+        text = chunk["stream"]
+        log_lines.append(text)
+        line = text.strip()
+        if line.startswith("Step "):
+            logger.info("build %s: %s", body.tag, line)
+
     try:
         image, stream = client.images.build(fileobj=buffer, custom_context=True, tag=body.tag, rm=True, forcerm=True)
         for chunk in stream:
-            if isinstance(chunk, dict) and "stream" in chunk:
-                log_lines.append(chunk["stream"])
+            note(chunk)
         return {"tag": body.tag, "image_id": image.id, "log": "".join(log_lines)[-65536:], "success": True}
     except docker.errors.BuildError as exc:
         for chunk in exc.build_log:
-            if isinstance(chunk, dict) and "stream" in chunk:
-                log_lines.append(chunk["stream"])
+            note(chunk)
         return {"tag": body.tag, "image_id": None, "log": ("".join(log_lines) + str(exc))[-65536:], "success": False}
     except DockerException as exc:
         raise HTTPException(400, f"build failed: {exc}") from exc

@@ -257,6 +257,11 @@ the signatures.
   because there is no queue worker yet; a restart during a build leaves the row
   `building`, and a PATCH recovers it. The job body is `builder_service::run_build`,
   public so a test can run it without a detached task.
+- **A running build says so.** `run_build` waits on
+  `build_with_progress`, which writes a `still building, <n> min` job-log line
+  every minute in its own short scope: the runner answers only when the daemon is
+  done, so without the heartbeat a 23-minute build looks like a hang. The period
+  is a parameter so a test can watch two ticks without waiting two minutes.
 - **`instantiate` writes the sandbox row itself** rather than calling
   `sandbox_service::create`, because a recipe carries an agent set and a
   content-addressed image tag that `CreateSandbox` cannot express, and its
