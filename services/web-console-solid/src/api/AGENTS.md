@@ -20,8 +20,8 @@ component never contains a URL.
 4. A path is written once. If two features need the same call, they import the
    same function.
 5. An `EventSource` is opened only in `events.js` (the shared state and telemetry
-   streams), plus `chats.js` and `live.js` for their own screens until those move
-   too. A second stream in a page is a connection the browser cannot spare.
+   streams), plus `chats.js` for its own screen until that moves too. A second
+   stream in a page is a connection the browser cannot spare.
 6. A URL the browser opens itself — a WebSocket, an `EventSource`, a pop-out, a
    download link — goes through `environmentUrl()` in `client.js`, because those
    requests carry no header and the server needs `?environment=`. `withEnvironment`
@@ -79,7 +79,6 @@ streams; every screen subscribes through `state/live.jsx`), `help.js` (static he
 | `hosting.js` | Provider accounts and rented machines (ADR 0050). |
 | `imageTemplates.js` | Image templates: saved builder selections a team can reuse. |
 | `images.js` | Image registry, assignments and the images x nodes matrix (ADR 0048). |
-| `live.js` | The live agent situation: one snapshot and one stream. |
 | `mcp.js` | The MCP server registry: which tool servers exist, and which sandboxes use them. |
 | `media.js` | Media rendering: which model answers an image, video or music request. |
 | `privacy.js` | Content privacy: the DLP policy, a single test of the filter, the incidents it |

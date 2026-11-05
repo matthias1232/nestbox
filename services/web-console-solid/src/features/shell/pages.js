@@ -23,7 +23,6 @@ const MediaPage = lazy(() => import('../media/MediaPage.jsx'));
 const PrivacyPage = lazy(() => import('../privacy/PrivacyPage.jsx'));
 const MasterControlPage = lazy(() => import('../master/MasterControlPage.jsx'));
 const UsagePage = lazy(() => import('../usage/UsagePage.jsx'));
-const LivePage = lazy(() => import('../live/LivePage.jsx'));
 const BuilderPage = lazy(() => import('../builder/BuilderPage.jsx'));
 const JobsPage = lazy(() => import('../jobs/JobsPage.jsx'));
 const SkillsPage = lazy(() => import('../skills/SkillsPage.jsx'));
@@ -69,7 +68,6 @@ export const PAGES = {
   media: MediaPage,
   privacy: PrivacyPage,
   master: MasterControlPage,
-  live: LivePage,
   usage: UsagePage,
   logs: LogsPage,
 };
