@@ -276,8 +276,9 @@ pub async fn script(ctx: &ServiceContext, config: &Config, token: &str) -> Resul
 /// Trade a token for an identity. Single-use: the token is spent in the same transaction that
 /// makes the node, so two machines racing on one token get one node and one refusal.
 ///
-/// This is the node's own path: the node dials the hub, and its egress lock is the one it had
-/// before the lock existed (`exit_local`).
+/// This is the node's own path: the node dials the hub, so the hub does not need its address,
+/// and it starts under the default egress lock `strict` (ADR 0058). A machine the control plane
+/// installs itself goes through [`join_with_key`] with the address the hub dials.
 pub async fn join(
     ctx: &ServiceContext,
     config: &Config,
@@ -285,7 +286,7 @@ pub async fn join(
     public_key: &str,
     hostname: &str,
 ) -> Result<JoinAnswer, ApiError> {
-    join_with_key(ctx, config, token, public_key, hostname, None, "exit_local").await
+    join_with_key(ctx, config, token, public_key, hostname, None, "strict").await
 }
 
 /// Trade a token for an identity, with the tunnel direction and the egress lock the caller wants.
@@ -561,10 +562,12 @@ pub async fn remove_if_empty(ctx: &ServiceContext, config: &Config, environment_
     Ok(true)
 }
 
-/// Remove a joined node: its row, its token and its place on the hub. Refused while sandboxes
-/// or installs still live there, because deleting the row would orphan them.
+/// Remove a joined node: its row, its token and its place on the hub. `NodeManage`, because
+/// taking a machine out is the same operator work as draining it; only a machine with no
+/// sandboxes, installs or persistent folders can go. Refused while data still lives there,
+/// because deleting the row would orphan it.
 pub async fn remove(ctx: &ServiceContext, config: &Config, principal: &Principal, node_id: Uuid) -> Result<(), ApiError> {
-    require(principal, Permission::EnvironmentManage)?;
+    require(principal, Permission::NodeManage)?;
     let mut scope = TenantScope::begin_for(&ctx.pool, principal).await.map_err(ApiError::from)?;
     let (name, joined, env): (String, bool, Option<Uuid>) =
         sqlx::query_as("SELECT name, wg_public_key IS NOT NULL, environment_id FROM nodes WHERE id = $1")

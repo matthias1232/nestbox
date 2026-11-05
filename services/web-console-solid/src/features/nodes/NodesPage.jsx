@@ -152,6 +152,13 @@ export default function NodesPage(props) {
     });
   });
 
+  // Measuring, renaming, draining and deleting a node are `NodeManage` work, which an operator
+  // holds (ADR 0064). Adding a node and changing its egress lock chain admin-only services and
+  // stay admin.
+  const canManage = () => props.role === 'admin' || props.role === 'operator';
+  // The egress lock is EnvironmentManage (ADR 0058), so only an admin may change it.
+  const canAdmin = () => props.role === 'admin';
+
   return (
     <section class="page">
       <header class="page-head">
@@ -192,7 +199,7 @@ export default function NodesPage(props) {
               <col class="col-gpu" />
               <col class="col-sandboxes" />
               <col class="col-budget" />
-              <Show when={props.role === 'admin'}><col class="col-actions" /></Show>
+              <Show when={canManage()}><col class="col-actions" /></Show>
             </colgroup>
             <thead>
               <tr>
@@ -204,7 +211,7 @@ export default function NodesPage(props) {
                 <th class="col-gpu">Container GPU</th>
                 <th class="col-sandboxes">Sandboxes</th>
                 <th class="col-budget">Budget</th>
-                <Show when={props.role === 'admin'}><th class="col-actions">Actions</th></Show>
+                <Show when={canManage()}><th class="col-actions">Actions</th></Show>
               </tr>
             </thead>
             <tbody>
@@ -286,8 +293,10 @@ export default function NodesPage(props) {
                       >
                         <select
                           value={locks()[node.id] || ''}
-                          disabled={lockSaving() === node.id}
-                          title="Where this node's traffic leaves. The node applies a change within five minutes."
+                          disabled={lockSaving() === node.id || !canAdmin()}
+                          title={canAdmin()
+                            ? "Where this node's traffic leaves. The node applies a change within five minutes."
+                            : 'Only an administrator may change the egress lock.'}
                           onChange={(event) => pickLock(node, event.currentTarget.value, event.currentTarget)}
                         >
                           <option value="" disabled>
@@ -334,7 +343,7 @@ export default function NodesPage(props) {
                         compact
                       />
                     </td>
-                    <Show when={props.role === 'admin'}>
+                    <Show when={canManage()}>
                       <td class="col-actions node-actions">
                         <button
                           class="ghost tiny"
@@ -391,6 +400,8 @@ export default function NodesPage(props) {
         <Show when={adding()}>
           <NodeWizard onClose={() => setAdding(false)} onDone={() => state.load()} />
         </Show>
+      </Show>
+      <Show when={canManage()}>
         <Show when={deleting()}>
           <DeleteNodeDialog node={deleting()} nodes={state.items()} onClose={() => setDeleting(null)}
                             onDeleted={() => { setDeleting(null); state.load(); }} />
@@ -405,6 +416,7 @@ export default function NodesPage(props) {
 
       <NodeDrawer
         nodeId={openId()}
+        role={props.role}
         onClose={() => setOpenId(null)}
         onChanged={() => state.load()}
         onOpenSandbox={props.onOpenSandbox}

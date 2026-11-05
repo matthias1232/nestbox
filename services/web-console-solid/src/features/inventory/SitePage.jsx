@@ -81,7 +81,7 @@ export default function SitePage(props) {
 
   const actions = (
     <>
-      <Show when={role() === 'admin' || role() === 'operator'}>
+      <Show when={role() === 'admin'}>
         <button type="button" class="primary" onClick={() => navigate(`${paths.menu('nodes')}?add=1&site=${props.id}`)}>Add node</button>
       </Show>
       <Show when={role() === 'admin'}>

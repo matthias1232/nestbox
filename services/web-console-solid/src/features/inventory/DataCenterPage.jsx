@@ -67,7 +67,9 @@ export default function DataCenterPage(props) {
   const actions = (
     <Show when={isOperator()}>
       <button type="button" class="secondary" onClick={() => navigate(`${paths.menu('tenants')}?add=site&dc=${props.id}`)}>Add site</button>
-      <button type="button" class="secondary" onClick={() => navigate(`${paths.menu('nodes')}?add=1`)}>Add node</button>
+      <Show when={role() === 'admin'}>
+        <button type="button" class="secondary" onClick={() => navigate(`${paths.menu('nodes')}?add=1`)}>Add node</button>
+      </Show>
       <button type="button" class="primary" onClick={() => navigate(`${paths.menu('sandboxes')}?new=1`)}>New sandbox</button>
     </Show>
   );

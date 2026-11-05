@@ -34,6 +34,7 @@ export default function NodeDrawer(props) {
 
   const node = () => state.node();
   const unavailable = () => state.error()?.code === 'node.runtime_unavailable';
+  const canManage = () => props.role === 'admin' || props.role === 'operator';
 
   async function save(event) {
     event.preventDefault();
@@ -148,6 +149,17 @@ export default function NodeDrawer(props) {
             so this is what turns "not measured yet" into numbers.
           </span>
         </div>
+        <Show when={canManage()}>
+          <div class="node-probe">
+            <button class="secondary" onClick={() => state.probe()} disabled={state.probing()}>
+              {state.probing() ? 'Probing…' : 'Probe now'}
+            </button>
+            <span class="muted small">
+              Asks the runner on this node. A budget exists only after a measurement,
+              so this is what turns "not measured yet" into numbers.
+            </span>
+          </div>
+        </Show>
 
         <h3>Sandboxes on this node</h3>
         <Show
@@ -191,47 +203,49 @@ export default function NodeDrawer(props) {
           </table>
         </Show>
 
-        <h3>Name and description</h3>
-        <p class="muted small">
-          The key <code>{node().name}</code> is how the API addresses this node and
-          cannot be changed here. Status, kind, and container GPU are measured, not
-          typed.
-        </p>
-        <form class="node-form" onSubmit={save}>
-          <label class="field">
-            <span>Display name</span>
-            <input
-              value={displayName()}
-              maxLength={120}
-              onInput={(event) => setDisplayName(event.currentTarget.value)}
-            />
-          </label>
-          <label class="field">
-            <span>Description</span>
-            <input
-              value={description()}
-              maxLength={500}
-              placeholder="Where this machine stands, and what it is for"
-              onInput={(event) => setDescription(event.currentTarget.value)}
-            />
-          </label>
-          <div class="actions">
-            <button type="submit" class="primary" disabled={state.saving() || !displayName().trim()}>
-              {state.saving() ? 'Saving…' : 'Save'}
-            </button>
-            <button
-              type="button"
-              class="ghost"
-              disabled={state.saving()}
-              onClick={() => {
-                setDisplayName(node().display_name || '');
-                setDescription(node().description || '');
-              }}
-            >
-              Reset
-            </button>
-          </div>
-        </form>
+        <Show when={canManage()}>
+          <h3>Name and description</h3>
+          <p class="muted small">
+            The key <code>{node().name}</code> is how the API addresses this node and
+            cannot be changed here. Status, kind, and container GPU are measured, not
+            typed.
+          </p>
+          <form class="node-form" onSubmit={save}>
+            <label class="field">
+              <span>Display name</span>
+              <input
+                value={displayName()}
+                maxLength={120}
+                onInput={(event) => setDisplayName(event.currentTarget.value)}
+              />
+            </label>
+            <label class="field">
+              <span>Description</span>
+              <input
+                value={description()}
+                maxLength={500}
+                placeholder="Where this machine stands, and what it is for"
+                onInput={(event) => setDescription(event.currentTarget.value)}
+              />
+            </label>
+            <div class="actions">
+              <button type="submit" class="primary" disabled={state.saving() || !displayName().trim()}>
+                {state.saving() ? 'Saving…' : 'Save'}
+              </button>
+              <button
+                type="button"
+                class="ghost"
+                disabled={state.saving()}
+                onClick={() => {
+                  setDisplayName(node().display_name || '');
+                  setDescription(node().description || '');
+                }}
+              >
+                Reset
+              </button>
+            </div>
+          </form>
+        </Show>
       </Show>
     </Drawer>
   );
