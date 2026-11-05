@@ -318,7 +318,8 @@ def check_help() -> str:
     entries = json.loads(payload)
     assert isinstance(entries, list), "index.json is not a list"
     help_dir = pathlib.Path(__file__).resolve().parents[2] / "services/web-console-solid/public/help"
-    files = len(list(help_dir.glob("*.md"))) if help_dir.is_dir() else None
+    # AGENTS.md is repository documentation, not a guide the console serves.
+    files = len([f for f in help_dir.glob("*.md") if f.name != "AGENTS.md"]) if help_dir.is_dir() else None
     if files is not None:
         assert len(entries) == files, f"{len(entries)} entries, but {files} help files are in the tree"
     assert len(entries) >= 14, f"{len(entries)} entries, wanted at least 14"
