@@ -243,6 +243,35 @@ static_resources:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua
                       default_source_code:
                         filename: /tmp/route.lua
+                  # Third, tiny Lua filter: it names the one answer the decider
+                  # cannot give. When the check does not come back inside the
+                  # 3 s budget below, `ext_authz` replies 403 with nothing in its
+                  # metadata, and the access log would record that line with an
+                  # empty decision ("did the decider refuse, or was it silent?").
+                  # This fills the silence in as `deny` / `decider_timeout`, and
+                  # leaves every answer that carries a decision untouched —
+                  # including a rule's deny and a 403 from the target server.
+                  - name: envoy.filters.http.lua
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua
+                      default_source_code:
+                        inline_string: |
+                          function envoy_on_response(handle)
+                            if handle:headers():get(":status") ~= "403" then
+                              return
+                            end
+                            local ok, has_decision = pcall(function()
+                              local meta = handle:streamInfo():dynamicMetadata():get("envoy.filters.http.ext_authz")
+                              local decision = meta and meta["x-nestbox-decision"] or nil
+                              return decision ~= nil and decision ~= ""
+                            end)
+                            if ok and has_decision then
+                              return
+                            end
+                            local meta = handle:streamInfo():dynamicMetadata()
+                            meta:set("envoy.filters.http.ext_authz", "x-nestbox-decision", "deny")
+                            meta:set("envoy.filters.http.ext_authz", "x-nestbox-reason", "decider_timeout")
+                          end
                   - name: envoy.filters.http.ext_authz
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz
@@ -265,7 +294,8 @@ static_resources:
                           uri: http://control-api:8000
                           cluster: control_api
                           # The policy check is one database read; 1 s was too tight under
-                          # load and a timeout answers 403 with no decision and no alert.
+                          # load. Three seconds is the budget, and the Lua filter
+                          # above names a check that misses it (`decider_timeout`).
                           timeout: 3s
                         # Envoy appends the original request path to
                         # `path_prefix`; the control API registers the exact
@@ -446,6 +476,30 @@ static_resources:
                               set(handle, "target_port", port)
                               set(handle, "mcp_session_id", headers:get("mcp-session-id"))
                             end
+                      # Names a check that did not answer (see the note in the
+                      # egress listener): 403 without a decision metadata becomes
+                      # `deny` / `decider_timeout`, nothing else is touched.
+                      - name: envoy.filters.http.lua
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua
+                          default_source_code:
+                            inline_string: |
+                              function envoy_on_response(handle)
+                                if handle:headers():get(":status") ~= "403" then
+                                  return
+                                end
+                                local ok, has_decision = pcall(function()
+                                  local meta = handle:streamInfo():dynamicMetadata():get("envoy.filters.http.ext_authz")
+                                  local decision = meta and meta["x-nestbox-decision"] or nil
+                                  return decision ~= nil and decision ~= ""
+                                end)
+                                if ok and has_decision then
+                                  return
+                                end
+                                local meta = handle:streamInfo():dynamicMetadata()
+                                meta:set("envoy.filters.http.ext_authz", "x-nestbox-decision", "deny")
+                                meta:set("envoy.filters.http.ext_authz", "x-nestbox-reason", "decider_timeout")
+                              end
                       - name: envoy.filters.http.ext_authz
                         typed_config:
                           "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz
@@ -460,7 +514,8 @@ static_resources:
                               uri: http://control-api:8000
                               cluster: control_api
                               # The policy check is one database read; 1 s was too tight under
-                              # load and a timeout answers 403 with no decision and no alert.
+                              # load. Three seconds is the budget, and the Lua filter
+                              # above names a check that misses it (`decider_timeout`).
                               timeout: 3s
                             path_prefix: /api/v1/internal/policy/check
                             authorization_request:
@@ -560,6 +615,30 @@ static_resources:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua
                       default_source_code:
                         filename: /tmp/mcp.lua
+                  # Names a check that did not answer (see the note in the egress
+                  # listener): 403 without decision metadata becomes `deny` /
+                  # `decider_timeout`; every answered check is left alone.
+                  - name: envoy.filters.http.lua
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua
+                      default_source_code:
+                        inline_string: |
+                          function envoy_on_response(handle)
+                            if handle:headers():get(":status") ~= "403" then
+                              return
+                            end
+                            local ok, has_decision = pcall(function()
+                              local meta = handle:streamInfo():dynamicMetadata():get("envoy.filters.http.ext_authz")
+                              local decision = meta and meta["x-nestbox-decision"] or nil
+                              return decision ~= nil and decision ~= ""
+                            end)
+                            if ok and has_decision then
+                              return
+                            end
+                            local meta = handle:streamInfo():dynamicMetadata()
+                            meta:set("envoy.filters.http.ext_authz", "x-nestbox-decision", "deny")
+                            meta:set("envoy.filters.http.ext_authz", "x-nestbox-reason", "decider_timeout")
+                          end
                   - name: envoy.filters.http.ext_authz
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz
@@ -577,7 +656,8 @@ static_resources:
                           uri: http://control-api:8000
                           cluster: control_api
                           # The policy check is one database read; 1 s was too tight under
-                          # load and a timeout answers 403 with no decision and no alert.
+                          # load. Three seconds is the budget, and the Lua filter
+                          # above names a check that misses it (`decider_timeout`).
                           timeout: 3s
                         path_prefix: /api/v1/internal/policy/check
                         # This node's identity and token. They are filled in when

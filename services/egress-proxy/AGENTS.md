@@ -209,7 +209,7 @@ One JSON line per stream, from two listeners with different `sni` sources:
 | `mcp_session_id` | request or response `Mcp-Session-Id` | the session, including the one the server assigns on `initialize` |
 | `mcp_method` / `mcp_tool` | Lua from the request body | `initialize`, `tools/call`, … and `params.name` |
 | `mcp_is_error` / `mcp_result_kind` | Lua from the response body | `true`/`false`, `result` / `error` / `tool_error` when the body was readable |
-| `decision` / `reason` / `rule_id` | ext_authz response headers via `dynamic_metadata_from_headers` | what the decider said. Empty until a decider answers — that is the truth, not a bug |
+| `decision` / `reason` / `rule_id` | ext_authz response headers via `dynamic_metadata_from_headers`; `deny` / `decider_timeout` from the inline Lua filter when the check did not answer | what the decider said. `decider_timeout` is the 3 s `ext_authz` budget expiring or the decider being unreachable — the two cannot be told apart in the stream, and neither may leave the line without a decision |
 | `would_deny` | `x-nestbox-would-deny` via `dynamic_metadata_from_headers` | `1` when only a window or an allow-all mode let the request through although a rule would have denied it |
 
 A CONNECT tunnel has `idle_timeout: 10s` on both routes, so a changed egress mode
@@ -222,6 +222,16 @@ sandbox nor the destination host sees them. The previous configuration read them
 from `%RESP(...)`, where they never appear: ext_authz adds response headers to the
 upstream *request* or the client *response*, not to the response this stream
 proxies.
+
+There are three `ext_authz` points, one per chain that decides: the `egress`
+listener, the `egress_terminated` listener and its WebSocket upgrade chain. All
+three carry `timeout: 3s`. A check that misses that budget makes Envoy answer 403
+with nothing in the filter metadata, so an inline Lua filter sits directly in front
+of each `ext_authz` and fills exactly that case in as `decision=deny`,
+`reason=decider_timeout`; a line that already carries a decision is never touched,
+neither a rule's deny nor a 403 from the destination. Envoy replies to a local
+reply through the encoder chain from its first filter, which is why a filter in
+front of `ext_authz` sees it.
 
 ## MCP recognition
 
