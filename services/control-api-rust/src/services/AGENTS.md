@@ -74,6 +74,8 @@ that push (ADR 0053).
 | `agent_service.rs` | Agents inside a sandbox: which packs may join, homes and their persistence, the supervisor command |
 | `policy_service.rs` | Validation, diff, scope rules, global override, and the egress decider (`check`: windows, rules, one evidence row; `authenticate_node`; `deployment`); `relay_proxy_hop` keeps the gateway's proxy hop a blind relay rather than an inspected endpoint; `ensure_proxy_hop` adds that entry when no rule supplied it |
 | `telemetry_service.rs` | Ingest (one event, and the proxy's access-log batch with bodies and MCP calls, including the `would_deny` verdict), live publish, history queries; `pull_openshell_events` keeps a consecutive-failure counter, debug for three tries then one warning (reset on success); honours `sandboxes.telemetry_mute_until` / `telemetry_mute_bodies_until` (B11), and a full mute still stores a denied network or DNS event without its bodies (P09, ADR 0066 addendum) |
+| `policy_service.rs` | Validation, diff, scope rules, global override, and the egress decider (`check`: windows, rules, one evidence row; `authenticate_node`; `deployment`); `relay_proxy_hop` keeps the gateway's proxy hop a blind relay rather than an inspected endpoint |
+| `telemetry_service.rs` | Ingest (one event, and the proxy's access-log batch with bodies and MCP calls, including the `would_deny` verdict), live publish, history queries; `pull_openshell_events` keeps a consecutive-failure counter, debug for three tries then one warning (reset on success); honours `sandboxes.telemetry_mute_until` / `telemetry_mute_bodies_until` (B11), and a full mute still stores a denied network or DNS event without its bodies (P09, ADR 0066 addendum); a batch may only name sandboxes of its tenant *and* on the node that sent it (OP A13) |
 | `traffic_service.rs` | Traffic rows with window counts, per sandbox and for the whole environment (the Live traffic page), the map, one body, MCP calls, effective rules with the deployment comparison, live edges for the cluster graph (`feat/live-traffic`) |
 | `geography_service.rs` | RDAP lookup per destination host, cached; runs after a traffic read and never blocks it |
 | `model_service.rs` | Hardware probing through a node's runner (CPU, RAM, GPU, unified pool), fit against a node's free budget, facets, catalog filters, installs and their reservations (fetched and served on the install's own node, profile corrected to the published address), editing an install (reserved RAM, on/off; off frees the memory), uninstall (the server stops on the row's node; `delete_artifact` also removes the file there and never the catalogue row) |
@@ -249,9 +251,11 @@ user. That inversion is why the checks around it are explicit:
    comparison is constant-time over SHA-256 hashes. No header, unknown node, no
    locator, unreadable or permissive file, and a mismatch are all the same 401 —
    a probe learns nothing from the difference.
-2. **The environment is validated, and every named sandbox must be in it.** A
-   batch that names another tenant's sandbox is refused whole; a partial write
-   would put one tenant's traffic in another tenant's timeline.
+2. **The environment is validated, and every named sandbox must be in it and on
+   the node that sent the batch.** A batch that names another tenant's sandbox,
+   or a sandbox on another machine, is refused whole; a partial write would put
+   one tenant's traffic in another tenant's timeline, or one machine's evidence
+   in another machine's (`store::egress::sandbox_scope`, OP A13).
 3. **Limits are rules, not conventions.** 500 events per batch, 64 KiB per body
    side (cut and flagged `truncated`), 4 MiB of body text per batch. An oversized
    batch is refused before the first row.
@@ -369,6 +373,7 @@ uses to find it.
 | `node_join/` | The three scripts (`join.sh`, `prepare.sh`, `apply.sh`) and the compose file a joined node runs (embedded with `include_str!`) |
 | `image_sync_service.rs` | Image assignments, the images x nodes matrix, the pull loop |
 | `move_service.rs` | Moving a sandbox and its folders to another node with restic snapshots; the preflight that says whether it can work (including a missing image and insufficient RAM on the target), the `sandbox_move` job that wraps the move, the rollback after a failed cutover, and the model warm-up on the target |
+| `move_service.rs` | Moving a sandbox and its folders to another node with restic snapshots; the preflight that says whether it can work, the rollback after a failed cutover, and the model warm-up on the target. `repository_access` reads (or makes) the data center's credential in the vault and writes its line into the snapshot server's htpasswd file; the URL handed to the runner carries it, and nothing else does |
 | `provision_service.rs` | Provider accounts, renting machines, the budget, the reaper |
 
 ## Workbox control (ADR 0052-0057)
@@ -463,7 +468,7 @@ Control Center services (Wave 0 stubs returning `ApiError::internal("not built: 
 | `proxy_service.rs` | The exit proxy catalogue, and choosing one. |
 | `rule_bulk_service.rs` | Turning a period of observation into rule drafts in one step (ADR 0053). |
 | `secret_service.rs` | The secret store: keys typed into the console, kept encrypted, never shown again. |
-| `snapshot_service.rs` | Snapshots on a timer, and clearing out old ones (ADR 0049). |
+| `snapshot_service.rs` | Snapshots on a timer, and clearing out old ones (ADR 0049). Each pass builds the repository URL from the data center's vault credential, so a rotated value is used by the next snapshot |
 | `user_service.rs` | Users: who may sign in, with what role, in this environment. |
 
 ## The display of a desktop sandbox

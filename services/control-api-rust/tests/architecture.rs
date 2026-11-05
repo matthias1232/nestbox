@@ -47,7 +47,9 @@ fn every_source_folder_documents_itself() {
         if !dir.is_dir() {
             continue;
         }
-        let has_rust = rust_files(&dir).iter().any(|path| path.parent() == Some(dir.as_path()));
+        let has_rust = rust_files(&dir)
+            .iter()
+            .any(|path| path.parent() == Some(dir.as_path()));
         if has_rust && !dir.join("AGENTS.md").exists() {
             missing.push(dir.clone());
         }
@@ -204,4 +206,77 @@ fn adr_index_matches_the_files() {
             "ADR {name} exists but is not listed in docs/adr/README.md"
         );
     }
+}
+
+/// No script under `deploy/scripts/` carries a password value.
+///
+/// The acceptance scripts ask the person running them for the operator password through
+/// `NESTBOX_PASSWORD` (Z4): a value that arrives from the environment leaves nothing in the
+/// repository. A literal after `PASSWORD=` is that password in the source tree and in every
+/// clone, so it fails here rather than in a review nobody ran.
+#[test]
+fn deploy_scripts_never_carry_a_password() {
+    let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/scripts");
+    let mut offenders = Vec::new();
+    let mut stack = vec![scripts];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            for (number, line) in read(&path).lines().enumerate() {
+                if let Some(reason) = literal_password(line) {
+                    offenders.push(format!("{}:{}: {reason}", path.display(), number + 1));
+                }
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "a password is written into a deploy script:\n{}",
+        offenders.join("\n")
+    );
+}
+
+/// Why a line carries a password value, or `None` when it takes one from the environment.
+///
+/// `NESTBOX_PASSWORD="${NESTBOX_PASSWORD:?set it}"`, `PASSWORD=$(cat /run/pw)` and
+/// `PASSWORD=` are not values; `NESTBOX_PASSWORD=hunter2` is.
+fn literal_password(line: &str) -> Option<String> {
+    let trimmed = line.trim_start();
+    if trimmed.starts_with('#') {
+        return None;
+    }
+    let (_, value) = trimmed.split_once("PASSWORD=")?;
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let unquoted = value
+        .strip_prefix('"')
+        .or_else(|| value.strip_prefix('\''))
+        .unwrap_or(value);
+    let dynamic = unquoted.starts_with('$')
+        || unquoted.starts_with('`')
+        || unquoted.starts_with("os.environ")
+        || unquoted.starts_with("getenv(");
+    (!dynamic).then(|| format!("`{trimmed}` writes the password into the script"))
+}
+
+/// The scanner above is only worth having if it catches what it says it catches.
+#[test]
+fn a_literal_password_is_caught_and_an_environment_read_is_not() {
+    assert!(literal_password(r#"NESTBOX_PASSWORD=hunter2"#).is_some());
+    assert!(literal_password(r#"POSTGRES_PASSWORD="correct horse""#).is_some());
+    assert!(literal_password(r#"PASSWORD=abc123 ./run.sh"#).is_some());
+    assert!(literal_password(r#": "${NESTBOX_PASSWORD:?set it}""#).is_none());
+    assert!(literal_password(r#"PASSWORD="${NESTBOX_PASSWORD}""#).is_none());
+    assert!(literal_password("PASSWORD=$(cat /run/secrets/pw)").is_none());
+    assert!(literal_password("PASSWORD=os.environ['PW']").is_none());
+    assert!(literal_password("# PASSWORD=hunter2 in prose").is_none());
 }

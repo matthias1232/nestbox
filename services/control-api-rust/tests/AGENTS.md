@@ -31,12 +31,12 @@ Two different jobs:
 
 | File | Responsibility |
 |---|---|
-| `architecture.rs` | Layer boundaries, `AGENTS.md` presence, doc comments, and that `write_agent_files` takes the proxy from the sandbox runtime (ADR 0069) |
+| `architecture.rs` | Layer boundaries, `AGENTS.md` presence, doc comments, that `write_agent_files` takes the proxy from the sandbox runtime (ADR 0069), and that no deploy script carries a literal `PASSWORD=` value (Z4) |
 | `database.rs` | Schema, row-level security, seed, and the constraints the services rely on (skips without `TEST_DATABASE_URL`) |
 | `recipes.rs` | The builder against a database: drafts, revisions, build outcome, instantiate, capacity |
 | `policy_decider.rs` | The egress check end to end: allow/deny/audit, windows, the compiled hash, the deployment comparison, the node token, and the scoped lookup under the application role (skips without `TEST_DATABASE_URL`) |
 | `metrics.rs` | Sample ingest, the hour/day/week reads, rollup idempotency, partition retention, the process table and the inventory snapshot against a database |
-| `telemetry_ingest.rs` | The proxy batch against a database: node token fail-closed, network/dns rows, redacted bodies, MCP calls, the batch cap, tenant scope (`feat/proxy-telemetry`) |
+| `telemetry_ingest.rs` | The proxy batch against a database: node token fail-closed, network/dns rows, redacted bodies, MCP calls, the batch cap, tenant scope, and that a batch cannot name a sandbox on another node (OP A13) (`feat/proxy-telemetry`) |
 | `traffic.rs` | The traffic log: rows, aggregates, the map, and the scoped reads |
 | `node_ops.rs` | Node summary and drain against a database (B07; written, run by the coordinator) |
 | `permissions.rs` | Roles per scope: a viewer added to the data center is listed as direct, the last admin cannot be removed (B12) |

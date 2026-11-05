@@ -17,6 +17,9 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+# The snapshot server reads `{SHA}` in its htpasswd file — base64 of the password's
+# SHA-1 digest — so the API can register a data center's credential there.
+sha1 = "0.10"
 subtle = "2"
 argon2 = "0.5"
 base64 = "0.22"

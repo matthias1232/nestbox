@@ -4,7 +4,7 @@
 //! fail-closed, that a batch lands as `kind=network` and `kind=dns`, that a body
 //! is redacted before it is stored, that an MCP POST fills `mcp_tool_calls`, that
 //! the batch cap is enforced before anything is written, and that a node cannot
-//! attribute traffic to another tenant's sandbox.
+//! attribute traffic to another tenant's sandbox or to a sandbox on another machine.
 //!
 //! They run only when `TEST_DATABASE_URL` is set and create their own database
 //! from it, so they can run beside `tests/database.rs` and `tests/recipes.rs`
@@ -100,11 +100,14 @@ async fn pool() -> Option<PgPool> {
     }
     let url = std::env::var("TEST_DATABASE_URL").ok()?;
     let options = PgConnectOptions::from_str(&url).ok()?;
-    sqlx::PgPool::connect_with(options.database(DATABASE)).await.ok()
+    sqlx::PgPool::connect_with(options.database(DATABASE))
+        .await
+        .ok()
 }
 
 /// A token directory and the node row that points at it.
 struct TestNode {
+    id: Uuid,
     name: String,
     token: String,
     _dir: tempfile::TempDir,
@@ -119,16 +122,22 @@ async fn node(pool: &PgPool) -> TestNode {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
         .expect("restrict the token file");
 
-    let name = format!("telemetry-node-{}", &Uuid::new_v4().simple().to_string()[..8]);
+    let name = format!(
+        "telemetry-node-{}",
+        &Uuid::new_v4().simple().to_string()[..8]
+    );
     let locator = format!("file://{}", path.display());
-    sqlx::query("INSERT INTO nodes (name, display_name, node_token_ref) VALUES ($1, $1, $2)")
-        .bind(&name)
-        .bind(&locator)
-        .execute(pool)
-        .await
-        .expect("create the node");
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO nodes (name, display_name, node_token_ref) VALUES ($1, $1, $2) RETURNING id",
+    )
+    .bind(&name)
+    .bind(&locator)
+    .fetch_one(pool)
+    .await
+    .expect("create the node");
 
     TestNode {
+        id,
         name,
         token,
         _dir: dir,
@@ -145,17 +154,22 @@ async fn environment_id(pool: &PgPool) -> Uuid {
 
 /// A sandbox in an environment, with the seeded cluster and the local node.
 async fn sandbox(pool: &PgPool, environment_id: Uuid, label: &str) -> Uuid {
+    let node_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM nodes WHERE is_local ORDER BY id LIMIT 1")
+            .fetch_one(pool)
+            .await
+            .expect("the local node is seeded");
+    sandbox_on(pool, environment_id, label, node_id).await
+}
+
+/// A sandbox on one named node: a batch that names it must come from that node (OP A13).
+async fn sandbox_on(pool: &PgPool, environment_id: Uuid, label: &str, node_id: Uuid) -> Uuid {
     let cluster_id: Uuid =
         sqlx::query_scalar("SELECT id FROM clusters WHERE environment_id = $1 ORDER BY id LIMIT 1")
             .bind(environment_id)
             .fetch_one(pool)
             .await
             .expect("the environment has a cluster");
-    let node_id: Uuid =
-        sqlx::query_scalar("SELECT id FROM nodes WHERE is_local ORDER BY id LIMIT 1")
-            .fetch_one(pool)
-            .await
-            .expect("the local node is seeded");
     let name = format!("{label}-{}", &Uuid::new_v4().simple().to_string()[..8]);
     sqlx::query_scalar(
         "INSERT INTO sandboxes (environment_id, cluster_id, node_id, name, image)
@@ -299,8 +313,8 @@ async fn a_proxy_batch_lands_as_network_and_dns_with_redacted_bodies() {
         return;
     };
     let environment_id = environment_id(&pool).await;
-    let sandbox_id = sandbox(&pool, environment_id, "telemetry").await;
     let node = node(&pool).await;
+    let sandbox_id = sandbox_on(&pool, environment_id, "telemetry", node.id).await;
 
     let state = AppState::new(
         config(&node._dir.path().display().to_string()),
@@ -312,9 +326,7 @@ async fn a_proxy_batch_lands_as_network_and_dns_with_redacted_bodies() {
     // the stream uses, including the environment filter.
     let collector = tokio::spawn({
         let state = state.clone();
-        async move {
-            nestbox_control_api::api::events::drain_once(&state, environment_id, 3).await
-        }
+        async move { nestbox_control_api::api::events::drain_once(&state, environment_id, 3).await }
     });
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
@@ -347,13 +359,12 @@ async fn a_proxy_batch_lands_as_network_and_dns_with_redacted_bodies() {
     assert_eq!(answer["mcp_calls"], 1, "{answer}");
 
     // 1. The batch landed as two kinds.
-    let kinds: Vec<String> = sqlx::query_scalar(
-        "SELECT kind FROM telemetry_events WHERE sandbox_id = $1 ORDER BY ts",
-    )
-    .bind(sandbox_id)
-    .fetch_all(&pool)
-    .await
-    .expect("query kinds");
+    let kinds: Vec<String> =
+        sqlx::query_scalar("SELECT kind FROM telemetry_events WHERE sandbox_id = $1 ORDER BY ts")
+            .bind(sandbox_id)
+            .fetch_all(&pool)
+            .await
+            .expect("query kinds");
     assert_eq!(kinds, vec!["network", "network", "dns"], "{kinds:?}");
 
     let destination: String = sqlx::query_scalar(
@@ -377,13 +388,12 @@ async fn a_proxy_batch_lands_as_network_and_dns_with_redacted_bodies() {
     assert_eq!(dns_answer, "93.184.216.34");
 
     // 2. The body is stored redacted: the keyed value and the pasted token.
-    let request_body: String = sqlx::query_scalar(
-        "SELECT request_body FROM traffic_bodies WHERE sandbox_id = $1",
-    )
-    .bind(sandbox_id)
-    .fetch_one(&pool)
-    .await
-    .expect("the stored body");
+    let request_body: String =
+        sqlx::query_scalar("SELECT request_body FROM traffic_bodies WHERE sandbox_id = $1")
+            .bind(sandbox_id)
+            .fetch_one(&pool)
+            .await
+            .expect("the stored body");
     assert!(request_body.contains("[redacted]"), "{request_body}");
     assert!(!request_body.contains(SECRET), "{request_body}");
     assert!(!request_body.contains(PASTED_SECRET), "{request_body}");
@@ -407,13 +417,12 @@ async fn a_proxy_batch_lands_as_network_and_dns_with_redacted_bodies() {
     assert!(!is_error);
     assert_eq!(duration, 37);
 
-    let arguments: serde_json::Value = sqlx::query_scalar(
-        "SELECT arguments FROM mcp_tool_calls WHERE sandbox_id = $1",
-    )
-    .bind(sandbox_id)
-    .fetch_one(&pool)
-    .await
-    .expect("the arguments");
+    let arguments: serde_json::Value =
+        sqlx::query_scalar("SELECT arguments FROM mcp_tool_calls WHERE sandbox_id = $1")
+            .bind(sandbox_id)
+            .fetch_one(&pool)
+            .await
+            .expect("the arguments");
     assert_eq!(arguments["api_key"], "[redacted]");
     assert_eq!(arguments["path"], "/etc/hostname");
 
@@ -429,9 +438,11 @@ async fn a_proxy_batch_lands_as_network_and_dns_with_redacted_bodies() {
         .collect();
     assert!(names.contains(&"network".to_string()), "{names:?}");
     assert!(names.contains(&"dns".to_string()), "{names:?}");
-    assert!(events
-        .iter()
-        .all(|event| event.environment_id() == environment_id));
+    assert!(
+        events
+            .iter()
+            .all(|event| event.environment_id() == environment_id)
+    );
 }
 
 #[tokio::test]
@@ -441,11 +452,14 @@ async fn the_node_token_path_fails_closed() {
         return;
     };
     let environment_id = environment_id(&pool).await;
-    let sandbox_id = sandbox(&pool, environment_id, "token").await;
     let node = node(&pool).await;
+    let sandbox_id = sandbox_on(&pool, environment_id, "token", node.id).await;
 
     // A node whose row has no token locator cannot ingest, even with a guess.
-    let untokened = format!("telemetry-node-{}", &Uuid::new_v4().simple().to_string()[..8]);
+    let untokened = format!(
+        "telemetry-node-{}",
+        &Uuid::new_v4().simple().to_string()[..8]
+    );
     sqlx::query("INSERT INTO nodes (name, display_name) VALUES ($1, $1)")
         .bind(&untokened)
         .execute(&pool)
@@ -465,7 +479,11 @@ async fn the_node_token_path_fails_closed() {
 
     let cases = [
         ("unknown node", "no-such-node-here", node.token.as_str()),
-        ("node without a token", untokened.as_str(), node.token.as_str()),
+        (
+            "node without a token",
+            untokened.as_str(),
+            node.token.as_str(),
+        ),
         ("wrong token", node.name.as_str(), "not-the-token"),
         ("no token", node.name.as_str(), ""),
         ("no node", "", node.token.as_str()),
@@ -479,13 +497,12 @@ async fn the_node_token_path_fails_closed() {
     }
 
     // Nothing from a refused batch was written.
-    let rows: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM telemetry_events WHERE sandbox_id = $1",
-    )
-    .bind(sandbox_id)
-    .fetch_one(&pool)
-    .await
-    .expect("count");
+    let rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM telemetry_events WHERE sandbox_id = $1")
+            .bind(sandbox_id)
+            .fetch_one(&pool)
+            .await
+            .expect("count");
     assert_eq!(rows, 0);
 
     // And the correct token is accepted.
@@ -502,8 +519,8 @@ async fn a_batch_beyond_the_cap_is_refused_before_anything_is_written() {
         return;
     };
     let environment_id = environment_id(&pool).await;
-    let sandbox_id = sandbox(&pool, environment_id, "flood").await;
     let node = node(&pool).await;
+    let sandbox_id = sandbox_on(&pool, environment_id, "flood", node.id).await;
     let ctx = context(&pool, &node._dir.path().display().to_string());
 
     let entry = |index: usize| {
@@ -527,13 +544,12 @@ async fn a_batch_beyond_the_cap_is_refused_before_anything_is_written() {
     assert_eq!(error.code, ErrorCode::PAYLOAD_TOO_LARGE);
     assert_eq!(error.status, StatusCode::UNPROCESSABLE_ENTITY);
 
-    let rows: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM telemetry_events WHERE sandbox_id = $1",
-    )
-    .bind(sandbox_id)
-    .fetch_one(&pool)
-    .await
-    .expect("count");
+    let rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM telemetry_events WHERE sandbox_id = $1")
+            .bind(sandbox_id)
+            .fetch_one(&pool)
+            .await
+            .expect("count");
     assert_eq!(rows, 0, "a refused batch writes nothing");
 }
 
@@ -549,7 +565,10 @@ async fn a_batch_cannot_name_another_tenants_sandbox() {
          VALUES ('00000000-0000-0000-0000-000000000001', 'Other', $1, 'UTC', 30)
          RETURNING id",
     )
-    .bind(format!("other-{}", &Uuid::new_v4().simple().to_string()[..8]))
+    .bind(format!(
+        "other-{}",
+        &Uuid::new_v4().simple().to_string()[..8]
+    ))
     .fetch_one(&pool)
     .await
     .expect("create a second environment");
@@ -562,8 +581,10 @@ async fn a_batch_cannot_name_another_tenants_sandbox() {
     .execute(&pool)
     .await
     .expect("create a cluster for the second environment");
-    let foreign_sandbox = sandbox(&pool, other_environment, "foreign").await;
     let node = node(&pool).await;
+    // On the very node that sends the batch: the other environment is the only reason to
+    // refuse, so this test cannot pass for the wrong one.
+    let foreign_sandbox = sandbox_on(&pool, other_environment, "foreign", node.id).await;
     let ctx = context(&pool, &node._dir.path().display().to_string());
 
     let batch: ProxyBatch = serde_json::from_value(serde_json::json!({
@@ -582,13 +603,53 @@ async fn a_batch_cannot_name_another_tenants_sandbox() {
         .expect_err("a foreign sandbox is refused");
     assert_eq!(error.status, StatusCode::FORBIDDEN);
 
-    let rows: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM telemetry_events WHERE sandbox_id = $1",
-    )
-    .bind(foreign_sandbox)
-    .fetch_one(&pool)
-    .await
-    .expect("count");
+    let rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM telemetry_events WHERE sandbox_id = $1")
+            .bind(foreign_sandbox)
+            .fetch_one(&pool)
+            .await
+            .expect("count");
+    assert_eq!(rows, 0, "a refused batch writes nothing");
+}
+
+/// A node may not name a sandbox that runs on another machine (OP A13).
+///
+/// Without the check, one node token could write a timeline that belongs to a sandbox on a
+/// different node — bodies, MCP calls and DNS answers that read as that machine's evidence.
+#[tokio::test]
+async fn a_batch_naming_a_sandbox_on_another_node_is_refused() {
+    let Some(pool) = pool().await else {
+        eprintln!("skipping: TEST_DATABASE_URL is not set");
+        return;
+    };
+    let environment_id = environment_id(&pool).await;
+    let sender = node(&pool).await;
+    let elsewhere = node(&pool).await;
+    let sandbox_id = sandbox_on(&pool, environment_id, "elsewhere", elsewhere.id).await;
+    let ctx = context(&pool, &sender._dir.path().display().to_string());
+
+    let batch: ProxyBatch = serde_json::from_value(serde_json::json!({
+        "environment_id": environment_id,
+        "traffic": [{
+            "sandbox_id": sandbox_id,
+            "host": "mcp.example.com",
+            "port": 443,
+            "decision": "allow"
+        }]
+    }))
+    .expect("a valid batch");
+
+    let error = telemetry_service::ingest_batch(&ctx, &sender.name, &sender.token, batch)
+        .await
+        .expect_err("a sandbox on another node is refused");
+    assert_eq!(error.status, StatusCode::FORBIDDEN);
+
+    let rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM telemetry_events WHERE sandbox_id = $1")
+            .bind(sandbox_id)
+            .fetch_one(&pool)
+            .await
+            .expect("count");
     assert_eq!(rows, 0, "a refused batch writes nothing");
 }
 
@@ -599,8 +660,8 @@ async fn the_batch_insert_satisfies_row_level_security_as_the_application_role()
         return;
     };
     let environment_id = environment_id(&pool).await;
-    let sandbox_id = sandbox(&pool, environment_id, "rls").await;
     let node = node(&pool).await;
+    let sandbox_id = sandbox_on(&pool, environment_id, "rls", node.id).await;
 
     // The API connects as `nestbox_app`, a non-owner role, which is the only
     // configuration in which row-level security applies. `role` is a startup
@@ -661,13 +722,12 @@ async fn the_batch_insert_satisfies_row_level_security_as_the_application_role()
     assert_eq!(outcome.bodies, 1);
     assert_eq!(outcome.mcp_calls, 1);
 
-    let kinds: Vec<String> = sqlx::query_scalar(
-        "SELECT kind FROM telemetry_events WHERE sandbox_id = $1 ORDER BY ts",
-    )
-    .bind(sandbox_id)
-    .fetch_all(&pool)
-    .await
-    .expect("query kinds");
+    let kinds: Vec<String> =
+        sqlx::query_scalar("SELECT kind FROM telemetry_events WHERE sandbox_id = $1 ORDER BY ts")
+            .bind(sandbox_id)
+            .fetch_all(&pool)
+            .await
+            .expect("query kinds");
     assert_eq!(kinds, vec!["network", "network", "dns"], "{kinds:?}");
 
     // The single-event path shares the scope, so `POST /telemetry/ingest` and
@@ -736,21 +796,18 @@ async fn bodies_older_than_the_retention_window_are_purged() {
         .expect("purge");
     assert_eq!(purged, 1, "only this run's stale body is purged");
 
-    let kept: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM traffic_bodies WHERE event_id = $1",
-    )
-    .bind(fresh)
-    .fetch_one(&pool)
-    .await
-    .expect("count fresh");
+    let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM traffic_bodies WHERE event_id = $1")
+        .bind(fresh)
+        .fetch_one(&pool)
+        .await
+        .expect("count fresh");
     assert_eq!(kept, 1);
 
-    let dropped: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM traffic_bodies WHERE event_id = $1",
-    )
-    .bind(stale)
-    .fetch_one(&pool)
-    .await
-    .expect("count stale");
+    let dropped: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM traffic_bodies WHERE event_id = $1")
+            .bind(stale)
+            .fetch_one(&pool)
+            .await
+            .expect("count stale");
     assert_eq!(dropped, 0);
 }

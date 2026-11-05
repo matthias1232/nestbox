@@ -190,7 +190,7 @@ Control Center routes (Wave 0 stubs; each handler calls a service that answers 5
 
 | File | Purpose |
 |---|---|
-| `accounting.rs` | Accounting and the internal ingest the proxy calls; the record body keeps the proxy's `detail` object (cluster and member ids) instead of dropping it, and the data center comes from the sandbox the proxy named (`nb_sandbox_environment`, migration 0088) rather than from the environment count |
+| `accounting.rs` | Accounting and the internal ingest the proxy calls; the record body keeps the proxy's `detail` object (cluster and member ids) instead of dropping it, and the data center comes from the sandbox the proxy named (`nb_sandbox_environment`, migration 0088) rather than from the environment count. `ingest_authorised` distinguishes the appliance's ingest token from a node token, and a node's `inspect` may only name a sandbox it hosts (`require_hosted_by`, OP A13) |
 | `backups.rs` | Backups of persistent roots. |
 | `cudax.rs` | CUDA-X catalogue and per-node installation endpoints. |
 | `deployments.rs` | `POST /deployments/plan`: what a deployment would create, in which order, and nothing written (ADR 0071). `POST /deployments`: the reviewed plan, validated again, queued as one job, answered `202` with the job id |
