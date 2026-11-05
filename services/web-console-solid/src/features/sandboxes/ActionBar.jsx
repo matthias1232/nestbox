@@ -326,7 +326,12 @@ export default function ActionBar(props) {
           <p>The container is restarted in place. Its files, mounts and agents stay; running processes end.</p>
         </Show>
         <Show when={dialog() === 'stop'}>
-          <p>{busyCount()} agent session{busyCount() === 1 ? ' is' : 's are'} working right now. Stopping ends {busyCount() === 1 ? 'it' : 'them'}.</p>
+          <Show
+            when={busyCount() > 0}
+            fallback={<p>The sandbox stops. Its files and mounts stay; running processes end.</p>}
+          >
+            <p>{busyCount()} agent session{busyCount() === 1 ? ' is' : 's are'} working right now. Stopping ends {busyCount() === 1 ? 'it' : 'them'}.</p>
+          </Show>
         </Show>
       </ConfirmDialog>
 
