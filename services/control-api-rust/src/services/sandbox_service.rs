@@ -2971,6 +2971,15 @@ pub async fn reconcile_all(ctx: &ServiceContext) -> Result<u64, ApiError> {
             scope.commit().await.map_err(ApiError::from)?;
         }
     }
+    // A sandbox that was already running when the launcher shipped, or whose
+    // install failed, has no launcher until this pass writes one. It is a repair,
+    // not a reconcile failure: a single unreachable sandbox must not stop the
+    // loop that brings the others back (R04).
+    match crate::services::agent_launch_service::backfill_launchers(ctx).await {
+        Ok(0) => {}
+        Ok(installed) => tracing::info!(installed, "agent launchers backfilled"),
+        Err(error) => tracing::debug!(code = error.code.0, "launcher backfill skipped"),
+    }
     Ok(changed)
 }
 
@@ -3224,7 +3233,12 @@ pub async fn write_agent_files(
             crate::services::agent_launch_service::install(ctx, &sandbox.name, &modes, &egress_env)
                 .await
     {
+        // A mode switch that cannot install its launcher would otherwise report
+        // success while the next agent process still sees the gateway key (R04).
+        // The caller decides what to do: create and recreate log it, a mode switch
+        // answers 503 and the backfill loop retries.
         tracing::warn!(sandbox = %sandbox.name, code = error.code.0, "agent launcher not installed");
+        return Err(error);
     }
     Ok(written)
 }

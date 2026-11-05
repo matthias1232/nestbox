@@ -40,7 +40,10 @@ USER nestbox
 WORKDIR /home/nestbox
 
 ENV NPM_CONFIG_PREFIX=/home/nestbox/.local
-ENV PATH=/home/nestbox/.local/bin:${PATH}
+# The launcher comes first in PATH (ADR 0054): the entrypoint's `openchamber`
+# process spawns `opencode`, and a mode change must reach that child without a
+# login shell in between (R04).
+ENV PATH=/home/nestbox/.nestbox/bin:/home/nestbox/.local/bin:${PATH}
 
 RUN npm install -g "@openchamber/web@${OPENCHAMBER_VERSION}" "opencode-ai@${OPENCODE_VERSION}" \
     && openchamber --version \

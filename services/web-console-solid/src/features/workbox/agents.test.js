@@ -52,9 +52,14 @@ test('the login line names the account when there is one', () => {
   assert.equal(loginLine(null), 'Login unknown');
 });
 
-test('the subscription hint appears only for a missing login', () => {
-  assert.match(loginHint({ ...claude, mode: 'subscription', signed_in: false }), /claude login/);
+test('the subscription hint names the login that works', () => {
+  assert.match(loginHint({ ...claude, mode: 'subscription', signed_in: false }), /claude auth login/);
   assert.match(loginHint({ ...claude, mode: 'subscription', signed_in: false }), /\/login/);
+  assert.match(loginHint({ ...claude, mode: 'subscription', signed_in: false }), /Not signed in/);
+  assert.match(loginHint({ ...claude, mode: 'subscription', signed_in: null }), /claude auth login/);
+  assert.match(loginHint({ ...claude, agent: 'codex', mode: 'subscription', signed_in: false }), /codex login/);
+  assert.match(loginHint({ ...claude, agent: 'opencode', mode: 'subscription', signed_in: false }),
+    /opencode auth login/);
   assert.equal(loginHint({ ...claude, mode: 'gateway', signed_in: false }), null);
   assert.equal(loginHint({ ...claude, mode: 'subscription', signed_in: true, account: 'a@b' }), null);
 });

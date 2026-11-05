@@ -11,6 +11,10 @@ environment takes effect.
 `sh -n entrypoint.sh` must pass; the file is embedded in the generated
 Dockerfile and hashed into the image tag, so editing it produces a new image.
 
+The image puts `/home/nestbox/.nestbox/bin` before `~/.local/bin` on PATH. The
+entrypoint sources `env.sh`, but the `opencode` child it spawns inherits its own
+PATH; with the launcher first, the sign-in mode reaches that child too (R04).
+
 The image creates the `nestbox` account as uid 10001 before the installs run, and
 checks the uid after them. A gateway sandbox runs the workload as 10001 and
 refuses a working directory owned by another user, so an image whose account kept

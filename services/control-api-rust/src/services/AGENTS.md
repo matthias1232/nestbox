@@ -68,7 +68,7 @@ that push (ADR 0053).
 |---|---|
 | `auth_service.rs` | Login, logout, session validation, principal building |
 | `access_control.rs` | Permission evaluation and the refusal message |
-| `sandbox_service.rs` | Lifecycle, placement, bulk actions, and the proxy environment every sandbox receives; the list and detail compare a recipe sandbox's stored image with the recipe's current reference and report `image_update_available`, and `update_image` stores that reference and recreates the container in place. `act_with_reason`, `recreate_with_reason` and `delete_with_reason` record the operator's optional reason in the audit (`sandbox.start|stop|restart`, `sandbox.recreate`, `sandbox.delete`), and delete writes the `keep_data` answer there too ; a pack whose install is a recipe build (`desktop`) is refused with a 422 naming the recipe route instead of writing a sandbox that crash-loops |
+| `sandbox_service.rs` | Lifecycle, placement, bulk actions, and the proxy environment every sandbox receives; the list and detail compare a recipe sandbox's stored image with the recipe's current reference and report `image_update_available`, and `update_image` stores that reference and recreates the container in place. `act_with_reason`, `recreate_with_reason` and `delete_with_reason` record the operator's optional reason in the audit (`sandbox.start|stop|restart`, `sandbox.recreate`, `sandbox.delete`), and delete writes the `keep_data` answer there too; a pack whose install is a recipe build (`desktop`) is refused with a 422 naming the recipe route instead of writing a sandbox that crash-loops; `write_agent_files` returns a launcher install error instead of logging it, and `reconcile_all` runs `agent_launch_service::backfill_launchers` every pass |
 | `provider_service.rs` | Provider profiles with their probe status, the pending profile an install creates (by container name locally, by overlay address on a joined node), the in-use check on delete, and the reachable-only inference environment a sandbox receives |
 | `agent_service.rs` | Agents inside a sandbox: which packs may join, homes and their persistence, the supervisor command |
 | `policy_service.rs` | Validation, diff, scope rules, global override, and the egress decider (`check`: windows, rules, one evidence row; `authenticate_node`; `deployment`); `relay_proxy_hop` keeps the gateway's proxy hop a blind relay rather than an inspected endpoint; `ensure_proxy_hop` adds that entry when no rule supplied it |
@@ -370,8 +370,8 @@ uses to find it.
 
 | Service | Question it answers |
 |---|---|
-| `agent_auth_service` | which agent signs in how, how a change reaches a running agent, the sign-in rules that follow the mode, and the restart that waits for an idle agent |
-| `agent_launch_service` | the launcher, agentctl and env.sh written into a sandbox |
+| `agent_auth_service` | which agent signs in how, how a change reaches a running agent, the sign-in rules that follow the mode, and the restart that waits for an idle agent; `set` answers 503 with "the mode is saved, but the sandbox could not be updated" when the launcher install fails, so a switch cannot report a mode it did not apply (R04) |
+| `agent_launch_service` | the launcher, agentctl and env.sh written into a sandbox; `install` also puts the launcher first in an already-running tmux server, and `backfill_launchers` repairs a running sandbox that missed it (R04) |
 | `agent_activity_service` | which tmux panes run an agent, and whether one is busy |
 | `egress_live_service` | switching a sandbox's proxy mode without a new container, the revert timer that switches it back (`revert_plan`, `revert_due`), and the `direct` exception that still rebuilds |
 | `agent_activity_service` | which tmux panes run an agent, whether one is busy, restarting a pane or a supervised agent, recent model traffic |
@@ -441,8 +441,8 @@ Control Center services (Wave 0 stubs returning `ApiError::internal("not built: 
 |---|---|
 | `accounting_service.rs` | Request accounting: what a request used, what it cost, and what a window |
 | `agent_activity_service.rs` | What the agents in a sandbox are doing right now: their tmux panes, whether a |
-| `agent_auth_service.rs` | Switching an agent between the user's own subscription and the gateway; `run_pending_restarts` retries a waiting restart, warns at most once per 10 minutes per sandbox and agent, and clears the flag after 12 attempts with `node.runtime_unavailable` |
-| `agent_launch_service.rs` | The launcher inside a sandbox that starts each agent in its chosen sign-in |
+| `agent_auth_service.rs` | Switching an agent between the user's own subscription and the gateway; `run_pending_restarts` retries a waiting restart, warns at most once per 10 minutes per sandbox and agent, and clears the flag after 12 attempts with `node.runtime_unavailable`; `set` returns 503 when `write_agent_files` cannot install the launcher, because the saved mode would otherwise be a silent lie (R04) |
+| `agent_launch_service.rs` | The launcher inside a sandbox that starts each agent in its chosen sign-in; `INSTALL` updates an already-running tmux server's PATH, and `backfill_launchers` walks every data center's running sandboxes at most every 10 minutes and reinstalls a missing launcher (R04) |
 | `audit_service.rs` | Reading the audit trail. |
 | `backup_service.rs` | Backup and restore of persistent roots. |
 | `cudax_service.rs` | CUDA-X catalogue and per-node installation. |

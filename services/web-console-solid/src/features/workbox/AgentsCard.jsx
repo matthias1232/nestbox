@@ -131,7 +131,9 @@ export default function AgentsCard(props) {
               </Show>
 
               <Show when={loginHint(state)}>
-                <p class="muted small">{loginHint(state)}</p>
+                <p class={state.signed_in === false ? 'error small' : 'muted small'}>
+                  {loginHint(state)}
+                </p>
               </Show>
 
               <Show when={failure()?.agent === state.agent}>

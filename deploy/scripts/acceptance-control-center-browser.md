@@ -30,3 +30,8 @@ browser side of its checks 15 and 16.
         badge goes down.
 19. [ ] Reload the page: the alert stays away (an allow with no end is stored, not remembered in
         the page). Switch back to "Off" afterwards.
+20. [ ] Open `claude-01` (or `openchamber-01`). In the Agents card click **Subscription**, then
+        **Gateway**. The row changes without a reload and the console's own answer names the new
+        mode (the `switch smoke` line of `acceptance-agent-mode.py`). If no login is stored, the
+        row says **Not signed in** and names the command that fixes it (`claude auth login`,
+        `codex login`, `opencode auth login`) — the switch itself does not fail silently.

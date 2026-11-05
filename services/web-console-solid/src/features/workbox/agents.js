@@ -93,12 +93,27 @@ export function loginLine(state) {
   return state.account ? `Signed in · ${state.account}` : 'Signed in';
 }
 
-// The one-time hint a subscription needs when no login is stored yet, or null.
+// The command that signs an agent in, as a person would type it.
+// `claude login` stopped existing; `claude auth login` is the command today, and a
+// wrong hint sends the reader to a command that only prints usage.
+const LOGIN_COMMAND = {
+  claude: 'claude auth login',
+  codex: 'codex login',
+  opencode: 'opencode auth login',
+};
+
+// The hint a subscription needs when no login is stored yet, or when the probe
+// could not tell. It names the command that ends the state instead of leaving a
+// bare "Not signed in" with no next step.
 export function loginHint(state) {
-  if (!state || state.mode !== 'subscription' || state.signed_in !== false) return null;
-  const own = `Open a terminal and run \`${state.agent} login\` once; the login is kept.`;
-  if (state.agent === 'claude') {
-    return `Open a terminal and run \`claude login\` (or \`/login\` inside Claude Code) once; the login is kept.`;
+  if (!state || state.mode !== 'subscription') return null;
+  const command = LOGIN_COMMAND[state.agent] || `${state.agent} auth login`;
+  const login = state.agent === 'claude' ? `\`${command}\` (or \`/login\` inside Claude Code)` : `\`${command}\``;
+  if (state.signed_in === false) {
+    return `Not signed in. Open a terminal and run ${login} once; the login is kept for this sandbox.`;
   }
-  return own;
+  if (state.signed_in === null || state.signed_in === undefined) {
+    return `The login could not be checked. Open a terminal and run ${login} to sign in; the login is kept.`;
+  }
+  return null;
 }

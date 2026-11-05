@@ -27,7 +27,7 @@ use crate::domain::agent_auth::{
 };
 use crate::domain::auth::{Permission, Principal};
 use crate::domain::sandbox::{Sandbox, SandboxStatus};
-use crate::error::ApiError;
+use crate::error::{ApiError, ErrorCode};
 use crate::store::TenantScope;
 use crate::store::postgres::agent_auth as auth_store;
 use crate::store::postgres::login_rules;
@@ -242,6 +242,16 @@ pub async fn set(
                 code = error.code.0,
                 "agent config files not rewritten"
             );
+            // The mode is stored and the mode file is written, but the launcher
+            // is what makes the mode true for the next process. Reporting success
+            // here would leave a subscription agent holding the gateway key (R04).
+            return Err(ApiError::unavailable(
+                ErrorCode::NODE_RUNTIME_UNAVAILABLE,
+                format!(
+                    "The mode is saved, but the sandbox could not be updated: {}. It is retried automatically.",
+                    error.message
+                ),
+            ));
         }
     }
 

@@ -48,3 +48,7 @@ cannot half-write it and a credential is never written to disk by this script.
    that runs as `nestbox` and give files copied from the build context their
    owner with `COPY --chown=10001:10001`; a recursive chown over the installed
    interpreter is what stopped this image from building at all.
+5. `/home/nestbox/.nestbox/bin` comes first on PATH. The launcher is written
+   there at run time; a non-login shell that finds the vendor binary first would
+   ignore the sign-in mode (R04). The directory is absent until the first
+   install, and PATH lookup skips it harmlessly.
