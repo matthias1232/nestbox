@@ -25,6 +25,11 @@ RUN apt-get update \
 # without a uid gives 1001, and a gateway sandbox then refuses to start: the
 # image's working directory belongs to another user than the sandbox identity
 # ("OCI WorkingDir is not usable by the sandbox identity").
+#
+# `--create-home` makes /home/nestbox owned by 10001:10001, and every later step
+# in this file writes to it as that user. Nothing in the home is ever created by
+# root, so no step has to hand the tree to the sandbox user afterwards — see the
+# identity check at the end.
 RUN groupadd --gid 10001 nestbox \
     && useradd --create-home --uid 10001 --gid 10001 --shell /bin/bash nestbox
 USER nestbox
@@ -92,7 +97,7 @@ RUN printf '%s\n' \
 # profile. The egress proxy's CA is generated at deploy time (it cannot be baked
 # into an image that must also work without one), so it is installed here when
 # the file is present and skipped when it is not.
-COPY --chown=nestbox:nestbox entrypoint.sh /home/nestbox/entrypoint.sh
+COPY --chown=10001:10001 entrypoint.sh /home/nestbox/entrypoint.sh
 RUN chmod 0755 /home/nestbox/entrypoint.sh
 
 # A sandbox is a long-lived container, not a one-shot command.
@@ -103,8 +108,8 @@ CMD ["sleep", "infinity"]
 #
 # A gateway (OpenShell) sandbox refuses to start when its working directory
 # belongs to another user than the sandbox identity, and an agent that signs in
-# on a root account has the whole container to damage. The user is added here,
-# after every install step, so the image layers above stay cached.
+# on a root account has the whole container to damage.
+#
 # The account already exists (see above), so this step *checks* the identity
 # instead of skipping when one is present: a `|| useradd -u 10001` guard hides an
 # account created earlier with another uid, which is how this image shipped a
@@ -112,7 +117,13 @@ CMD ["sleep", "infinity"]
 USER root
 RUN test "$(id -u nestbox)" = "10001" \
     || { echo "nestbox must be uid 10001: a gateway sandbox runs the workload as 10001 and refuses a working directory owned by another user" >&2; exit 1; }
-RUN install -d -o nestbox -g nestbox /workspace /home/nestbox \
- && chown -R nestbox /workspace /home/nestbox
+# Only the working directory is created here; `/home/nestbox` already belongs to
+# 10001 because `--create-home` made it and every write into it ran as that user.
+# There is deliberately no `chown -R /home/nestbox`: after the Hermes install and
+# its uv-managed interpreter the home holds tens of thousands of files, and
+# walking and re-owning them stalled this build until it was killed. A chown is
+# only correct where root wrote a file, and nothing does (the entrypoint arrives
+# with `COPY --chown=10001:10001`).
+RUN install -d -o 10001 -g 10001 /workspace
 USER nestbox
 WORKDIR /workspace

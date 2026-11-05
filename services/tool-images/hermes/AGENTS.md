@@ -12,6 +12,7 @@ the installer reported.
 | Decision | Why |
 |---|---|
 | The `nestbox` account is created as uid 10001 before the installer runs | A gateway sandbox runs the workload as 10001 and refuses a working directory owned by another user. A bare `useradd` gives 1001, and no sandbox of this image starts: OpenShell reports `OCI WorkingDir is not usable by the sandbox identity` and the create ends as a boundary that received SIGTERM before supervisor confirmation. The check after the installs fails the build if the uid is wrong, so the guard cannot hide it again |
+| Ownership is created, never repaired: `--create-home` makes the home `10001:10001`, every install runs as `nestbox`, and the entrypoint arrives with `COPY --chown=10001:10001` | A `chown -R /home/nestbox` after the installs walked the tens of thousands of files of Hermes and its uv-managed interpreter and the build stalled there until it was killed. No step writes to the home as root, so a recursive chown can only cost time. Only `/workspace` is created by root, with a non-recursive `install -d` |
 | `model.default` / `model.provider` are set at build | A fresh sandbox answers `hermes -z "..."` without `hermes setup`; the failure mode without it is a vendor model the local key may not use, which looks like a broken agent |
 | The endpoint and the key are **not** baked | They arrive as environment variables from the provider profile, so a rotated key needs no rebuild (ADR 0005) |
 | `mcp==2.3.0` is installed into Hermes' own interpreter | Hermes' MCP client imports `mcp.client.streamable_http`. The standalone installer does not install its `mcp` extra, so without this step a remote HTTP server can be configured and is then unusable at connect time |
@@ -43,3 +44,7 @@ cannot half-write it and a credential is never written to disk by this script.
 3. The hub is configured here, but whether it is *reachable* is the network's
    answer: a policy without an allow rule for `mcp-hub` makes `hermes mcp test`
    fail, and that failure is real, not a configuration bug.
+4. No `chown -R` over the home. Keep every write to `/home/nestbox` in a step
+   that runs as `nestbox` and give files copied from the build context their
+   owner with `COPY --chown=10001:10001`; a recursive chown over the installed
+   interpreter is what stopped this image from building at all.
