@@ -20,6 +20,7 @@ import {
   sourceLabel,
 } from './models.js';
 import { notYetGranted } from './controlStrip.js';
+import { matchModels, offeredForProfile } from './modelPicker.js';
 import { onControl } from './useLive.js';
 
 // How many readiness events are kept. Only the last one per model is shown, so
@@ -51,6 +52,8 @@ export default function ModelsCard(props) {
   // (`''` nothing yet, `'__other'` the free form below).
   const [candidates, setCandidates] = createSignal([]);
   const [pick, setPick] = createSignal('');
+  // What was typed into the search above the provider's models.
+  const [modelQuery, setModelQuery] = createSignal('');
   const [error, setError] = createSignal(null);
   const [notice, setNotice] = createSignal(null);
   const [busy, setBusy] = createSignal(false);
@@ -67,6 +70,11 @@ export default function ModelsCard(props) {
   const readiness = createMemo(() => readinessFromEvents(events()));
   const mayManage = createMemo(() =>
     canManageModels(session.identity()?.role, owner(), session.identity()?.user_id));
+  // The chosen profile's own list, filtered by what was typed. It comes from the
+  // provider, never from the grants above, and stays empty when the list could
+  // not be loaded, which leaves the free-text path exactly as it was.
+  const profileModels = createMemo(() => offeredForProfile(offered(), form().profile));
+  const modelMatches = createMemo(() => matchModels(profileModels(), modelQuery()));
 
   async function loadOffered() {
     setOfferedError(null);
@@ -152,7 +160,11 @@ export default function ModelsCard(props) {
     setNotice(null);
     setAdding(true);
     setPick('');
+    setModelQuery('');
     await loadCandidates();
+    // The provider's list feeds the searchable picker behind "another endpoint".
+    // A failed load changes nothing: the free text is still the whole form.
+    await loadOffered();
     if (candidates().length) return;
     setPick('__other');
     try {
@@ -172,6 +184,8 @@ export default function ModelsCard(props) {
   // A profile switch may bring its own model name: only an untouched name
   // follows the new profile, a typed one is left alone.
   function chooseProfile(profileId) {
+    // A search for the old profile's names must not hide the new profile's list.
+    setModelQuery('');
     const next = profiles().find((item) => item.id === profileId);
     const prior = profiles().find((item) => item.id === form().profile);
     const current = form().model_name;
@@ -359,6 +373,36 @@ export default function ModelsCard(props) {
               <small class="muted">Defaults to the profile's model; the agents ask for it by this name.</small>
             </label>
           </div>
+          <Show when={profileModels().length > 0}>
+            <label class="field">
+              <span>Models this profile serves</span>
+              <input type="search" value={modelQuery()}
+                     placeholder="Search the provider's models…"
+                     onInput={(event) => setModelQuery(event.currentTarget.value)} />
+            </label>
+            <ul class="model-pick" aria-label="The models this provider profile serves">
+              <For each={modelMatches().shown}>
+                {(model) => (
+                  <li>
+                    <label>
+                      <input type="radio" name="grant-model"
+                             checked={form().model_name === model}
+                             onChange={() => setForm({ ...form(), model_name: model })} />
+                      <strong class="mono">{model}</strong>
+                    </label>
+                  </li>
+                )}
+              </For>
+            </ul>
+            <Show when={modelMatches().total > modelMatches().shown.length}>
+              <p class="muted small">
+                Showing the first {modelMatches().shown.length} of {modelMatches().total} matches; type to narrow.
+              </p>
+            </Show>
+            <Show when={modelMatches().total === 0}>
+              <p class="muted small">No model matches. The name above is used exactly as typed.</p>
+            </Show>
+          </Show>
           <label class="muted small">
             <input type="checkbox" checked={form().is_default}
                    onChange={(event) => setForm({ ...form(), is_default: event.currentTarget.checked })} />
@@ -386,31 +430,10 @@ export default function ModelsCard(props) {
       </Show>
 
       <Show when={rows().length > 0} fallback={
-        <div>
-          <Empty title="No models granted."
-                 hint={gatewayAgents().length
-                   ? 'Gateway agents use the provider default and may ask for any model it serves, listed below.'
-                   : 'No agent here uses the gateway, so this list is not used.'} />
-          <Show when={gatewayAgents().length > 0}>
-            <button class="secondary tiny" onClick={loadOffered}>
-              {offered() ? 'Refresh provider models' : 'Show provider models'}
-            </button>
-            <Show when={offeredError()}><p class="error small">{offeredError()}</p></Show>
-            <For each={offered() || []}>
-              {(entry) => (
-                <details class="offered" open={(offered() || []).length === 1}>
-                  <summary>
-                    {entry.profile_name} · {entry.detail ? 'could not be read' : `${entry.models.length} models`}
-                  </summary>
-                  <Show when={entry.detail}><p class="error small">{entry.detail}</p></Show>
-                  <ul class="mono small">
-                    <For each={entry.models}>{(id) => <li>{id}</li>}</For>
-                  </ul>
-                </details>
-              )}
-            </For>
-          </Show>
-        </div>
+        <Empty title="No models granted."
+               hint={gatewayAgents().length
+                 ? 'Gateway agents use the provider default and may ask for any model it serves, listed below.'
+                 : 'No agent here uses the gateway, so this list is not used.'} />
       }>
         <div class="table-scroll">
           <table class="dense">
@@ -465,6 +488,36 @@ export default function ModelsCard(props) {
             </tbody>
           </table>
         </div>
+      </Show>
+
+      {/* The provider's own list, kept apart from the grants (nothing is merged
+          here). Folded away once a grant exists, because the table above then
+          answers the question; with no grant it is open and reads as the list of
+          what the gateway serves. */}
+      <Show when={gatewayAgents().length > 0}>
+        <details class="offered" open={rows().length === 0}>
+          <summary>
+            Provider models
+            <span class="muted small"> · what the gateway serves when no grant narrows it</span>
+          </summary>
+          <button class="secondary tiny" onClick={loadOffered}>
+            {offered() ? 'Refresh provider models' : 'Show provider models'}
+          </button>
+          <Show when={offeredError()}><p class="error small">{offeredError()}</p></Show>
+          <For each={offered() || []}>
+            {(entry) => (
+              <details class="offered" open={(offered() || []).length === 1}>
+                <summary>
+                  {entry.profile_name} · {entry.detail ? 'could not be read' : `${entry.models.length} models`}
+                </summary>
+                <Show when={entry.detail}><p class="error small">{entry.detail}</p></Show>
+                <ul class="mono small">
+                  <For each={entry.models}>{(id) => <li>{id}</li>}</For>
+                </ul>
+              </details>
+            )}
+          </For>
+        </details>
       </Show>
     </section>
   );
