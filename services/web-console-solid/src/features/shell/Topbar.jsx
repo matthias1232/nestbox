@@ -103,6 +103,15 @@ export default function Topbar(props) {
             <button role="menuitem" onClick={() => choosePopups('off')}>Pop-ups off, just the count</button>
             <button role="menuitem" onClick={() => choosePopups({ until: Date.now() + HOUR_MS })}>Pop-ups on for 1 hour</button>
             <button role="menuitem" onClick={() => choosePopups('on')}>Pop-ups on until I turn them off</button>
+            <Show when={ui.alerts.quietCount() > 0}>
+              {/* A1 left the bell menu to the shell: hidden or allowed destinations stay
+                  quiet for ten minutes, and this is the one place to bring them back
+                  before then. The count keeps counting either way. */}
+              <button
+                role="menuitem"
+                onClick={() => { setBellMenuOpen(false); ui.alerts.showAll(); }}
+              >Show pop-ups again · {ui.alerts.quietCount()}</button>
+            </Show>
           </div>
         </Show>
       </div>
