@@ -1348,11 +1348,29 @@ fn spawn_model_readiness(ctx: &ServiceContext, environment_id: Uuid, sandbox_id:
 }
 
 /// Run a lifecycle action.
+///
+/// The caller's path when no reason is at hand (a move, a bulk job): it is the
+/// same call as [`act_with_reason`] with an empty note.
 pub async fn act(
     ctx: &ServiceContext,
     principal: &Principal,
     id: Uuid,
     action: LifecycleAction,
+) -> Result<Sandbox, ApiError> {
+    act_with_reason(ctx, principal, id, action, None).await
+}
+
+/// Run a lifecycle action, with the operator's optional reason.
+///
+/// The attempt is audited before the runtime call, so a stop that the runtime
+/// refuses is still on record — and the reason stays next to the decision it
+/// explains. `reason` is trimmed; an empty one is the same as none.
+pub async fn act_with_reason(
+    ctx: &ServiceContext,
+    principal: &Principal,
+    id: Uuid,
+    action: LifecycleAction,
+    reason: Option<&str>,
 ) -> Result<Sandbox, ApiError> {
     require(principal, Permission::SandboxWrite)?;
 
@@ -1392,6 +1410,8 @@ pub async fn act(
     {
         tracing::warn!(sandbox = %sandbox.name, code = error.code.0, "agent files not rewritten before restart");
     }
+    record_lifecycle(ctx, principal, &sandbox, action, reason).await?;
+
     let outcome = match action {
         LifecycleAction::Start => ctx.runtime.start(&sandbox.name).await,
         LifecycleAction::Stop => ctx.runtime.stop(&sandbox.name).await,
@@ -1441,8 +1461,70 @@ pub async fn act(
     }
 }
 
+/// The reason as it is written to the audit: trimmed, and none when it says nothing.
+fn reason_text(reason: Option<&str>) -> Option<&str> {
+    reason.map(str::trim).filter(|text| !text.is_empty())
+}
+
+/// Record one lifecycle attempt in the audit, with the reason when there is one.
+async fn record_lifecycle(
+    ctx: &ServiceContext,
+    principal: &Principal,
+    sandbox: &Sandbox,
+    action: LifecycleAction,
+    reason: Option<&str>,
+) -> Result<(), ApiError> {
+    let mut scope = TenantScope::begin_for(&ctx.pool, principal)
+        .await
+        .map_err(ApiError::from)?;
+    let kind = match action {
+        LifecycleAction::Start => "sandbox.start",
+        LifecycleAction::Stop => "sandbox.stop",
+        LifecycleAction::Restart => "sandbox.restart",
+    };
+    let detail = match reason_text(reason) {
+        Some(note) => serde_json::json!({ "name": sandbox.name, "reason": note }),
+        None => serde_json::json!({ "name": sandbox.name }),
+    };
+    crate::store::postgres::audit::record(
+        &mut scope,
+        crate::store::postgres::audit::NewAuditEvent {
+            actor_id: Some(principal.user_id),
+            actor_label: &principal.display_name,
+            kind,
+            subject_type: Some("sandbox"),
+            subject_id: Some(sandbox.id),
+            detail: &detail,
+            request_id: None,
+        },
+    )
+    .await
+    .map_err(ApiError::from)?;
+    scope.commit().await.map_err(ApiError::from)?;
+    Ok(())
+}
+
 /// Delete a sandbox and its container.
+///
+/// The path a bulk job or a failed build takes: no reason, and the files stay.
 pub async fn delete(ctx: &ServiceContext, principal: &Principal, id: Uuid) -> Result<(), ApiError> {
+    delete_with_reason(ctx, principal, id, None, true).await
+}
+
+/// Delete a sandbox and its container, recording the operator's optional reason.
+///
+/// `keep_data` carries the operator's answer about the sandbox's persistent
+/// roots. This function does not unmake files itself — archiving or purging a
+/// root belongs to the persistent-data path (`persist_service::delete`) — so the
+/// flag is written into the audit event, where the answer stays answerable.
+/// True keeps the files, and is what every caller did before the choice existed.
+pub async fn delete_with_reason(
+    ctx: &ServiceContext,
+    principal: &Principal,
+    id: Uuid,
+    reason: Option<&str>,
+    keep_data: bool,
+) -> Result<(), ApiError> {
     require(principal, Permission::SandboxWrite)?;
 
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
@@ -1461,6 +1543,10 @@ pub async fn delete(ctx: &ServiceContext, principal: &Principal, id: Uuid) -> Re
         tracing::warn!(sandbox = %sandbox.name, error = %error, "runtime clear_forwards failed; continuing");
     }
 
+    let mut detail = serde_json::json!({ "name": sandbox.name, "keep_data": keep_data });
+    if let Some(note) = reason_text(reason) {
+        detail["reason"] = serde_json::json!(note);
+    }
     crate::store::postgres::audit::record(
         &mut scope,
         crate::store::postgres::audit::NewAuditEvent {
@@ -1469,7 +1555,7 @@ pub async fn delete(ctx: &ServiceContext, principal: &Principal, id: Uuid) -> Re
             kind: "sandbox.delete",
             subject_type: Some("sandbox"),
             subject_id: Some(id),
-            detail: &serde_json::json!({ "name": sandbox.name }),
+            detail: &detail,
             request_id: None,
         },
     )
@@ -1641,6 +1727,13 @@ fn reject_unpinned_image(image: &str, digest: Option<&str>) -> Result<(), ApiErr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reason_is_trimmed_and_empty_is_none() {
+        assert_eq!(reason_text(Some("  disk full  ")), Some("disk full"));
+        assert_eq!(reason_text(Some("   ")), None);
+        assert_eq!(reason_text(None), None);
+    }
 
     #[test]
     fn latest_is_refused() {
@@ -2452,6 +2545,16 @@ pub async fn recreate(
     principal: &Principal,
     id: Uuid,
 ) -> Result<serde_json::Value, ApiError> {
+    recreate_with_reason(ctx, principal, id, None).await
+}
+
+/// Replace the container, recording the operator's optional reason.
+pub async fn recreate_with_reason(
+    ctx: &ServiceContext,
+    principal: &Principal,
+    id: Uuid,
+    reason: Option<&str>,
+) -> Result<serde_json::Value, ApiError> {
     require(principal, Permission::SandboxWrite)?;
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
         .await
@@ -2526,6 +2629,10 @@ pub async fn recreate(
         .spec
         .get("cpu_shares")
         .and_then(|value| value.as_i64());
+    let mut detail = serde_json::json!({ "mounts": mounts.len() });
+    if let Some(note) = reason_text(reason) {
+        detail["reason"] = serde_json::json!(note);
+    }
     crate::store::postgres::audit::record(
         &mut scope,
         crate::store::postgres::audit::NewAuditEvent {
@@ -2534,7 +2641,7 @@ pub async fn recreate(
             kind: "sandbox.recreate",
             subject_type: Some("sandbox"),
             subject_id: Some(id),
-            detail: &serde_json::json!({ "mounts": mounts.len() }),
+            detail: &detail,
             request_id: None,
         },
     )

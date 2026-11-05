@@ -3,13 +3,22 @@
 //
 // The bar owns its busy state and its calls; the parent only learns what changed through
 // `onChanged` (re-read the sandbox) and `onControl` (the control summary the quick call answers).
+//
+// Three rules this bar keeps:
+//   * a recipe sandbox offers "Update image", because "Recreate" is refused by the API (409) for
+//     a container whose entrypoint the build generated; a pack sandbox keeps "Recreate";
+//   * the actions that change a container or remove one take an optional reason, which lands in
+//     the audit entry: Stop/Restart when they are asked for through the More menu, Recreate and
+//     Delete always through their dialog;
+//   * every action ends in a toast that says what happened, success or refusal.
 import { For, Show, createSignal } from 'solid-js';
 import * as api from '../../api/sandboxes.js';
-import * as deck from '../../api/deck.js';
 import * as quick from '../../api/quick.js';
+import { query, request } from '../../api/client.js';
 import ConfirmDialog from '../../components/ConfirmDialog.jsx';
 import Countdown from '../../components/Countdown.jsx';
 import MoveDialog from '../workbox/MoveDialog.jsx';
+import { stripState, undoAction } from '../workbox/controlStrip.js';
 import { useUi } from '../../state/ui.jsx';
 import { navigate, paths } from '../../routing.js';
 
@@ -27,9 +36,13 @@ function busySessions(control) {
 export default function ActionBar(props) {
   const ui = useUi();
   const [busy, setBusy] = createSignal(false);
-  const [confirm, setConfirm] = createSignal(null); // 'stop' | 'recreate' | null
+  // Which dialog is open: 'stop' | 'restart' | 'recreate' | 'delete' | null.
+  const [dialog, setDialog] = createSignal(null);
+  // The delete answer about the sandbox's persistent files: kept unless asked otherwise.
+  const [keepData, setKeepData] = createSignal(true);
   const [moving, setMoving] = createSignal(false);
-  const [menu, setMenu] = createSignal(false);
+  const [menu, setMenu] = createSignal(false); // the console chooser (existing ▾)
+  const [more, setMore] = createSignal(false); // the More menu: reason and delete
 
   const id = () => props.sandbox?.id;
   const status = () => props.sandbox?.status || '';
@@ -39,13 +52,15 @@ export default function ActionBar(props) {
   const lastMode = () => ui?.console.mode(id()) || 'shell';
   const toast = (tone, text) => ui?.toast.show({ tone, text });
 
-  // Run one call with the bar disabled; say what happened in a toast.
-  async function run(work, done) {
+  // Run one call with the bar disabled; say what happened in a toast. `extra`
+  // adds the toast's own options (an undo, a longer life) for the calls that
+  // can be put back for ten seconds.
+  async function run(work, done, extra = {}) {
     if (busy()) return;
     setBusy(true);
     try {
       const answer = await work();
-      toast('ok', done);
+      ui.toast.show({ tone: 'ok', text: done, ...extra });
       props.onChanged?.();
       return answer;
     } catch (failure) {
@@ -55,24 +70,90 @@ export default function ActionBar(props) {
     }
   }
 
-  const lifecycle = (action, word) => run(() => api.act(id(), action), `${props.sandbox?.name}: ${word}.`);
+  // A lifecycle call with the operator's optional reason. The reason travels in
+  // the body; an empty one is left out rather than sent as "".
+  const lifecycle = (action, word, reason) =>
+    run(
+      () =>
+        request(`sandboxes/${id()}/actions`, {
+          method: 'POST',
+          body: reason ? { action, reason } : { action },
+        }),
+      `${props.sandbox?.name}: ${word}.`,
+    );
 
   function askStop() {
-    if (busySessions(props.control).length > 0) setConfirm('stop');
+    if (busySessions(props.control).length > 0) setDialog('stop');
     else lifecycle('stop', 'stopped');
   }
 
-  function confirmed() {
-    const what = confirm();
-    setConfirm(null);
-    if (what === 'stop') lifecycle('stop', 'stopped');
-    if (what === 'recreate') run(() => deck.recreate(id()), 'recreated');
+  // Recreate and delete are refused or accepted by the server; the dialog collects the
+  // reason (optional), and delete also the answer about the files.
+  function recreate(reason) {
+    setDialog(null);
+    run(
+      () =>
+        request(`sandboxes/${id()}/recreate${reason ? query({ reason }) : ''}`, { method: 'POST' }),
+      `${props.sandbox?.name}: recreated.`,
+    );
+  }
+
+  async function destroy(reason) {
+    setDialog(null);
+    const name = props.sandbox?.name;
+    let gone = false;
+    await run(async () => {
+      await request(`sandboxes/${id()}${query({ reason, keep_data: keepData() })}`, {
+        method: 'DELETE',
+      });
+      gone = true;
+    }, `${name}: deleted.`);
+    // The page it was on no longer exists; the list is the honest place to land.
+    // A refusal keeps the page where it is, so the toast can be read next to it.
+    if (gone) navigate(paths.menu('sandboxes'));
+  }
+
+  function confirmed(reason) {
+    const what = dialog();
+    if (what === 'stop') {
+      setDialog(null);
+      lifecycle('stop', 'stopped', reason);
+    } else if (what === 'restart') {
+      setDialog(null);
+      lifecycle('restart', 'restarted', reason);
+    } else if (what === 'recreate') {
+      recreate(reason);
+    } else if (what === 'delete') {
+      destroy(reason);
+    }
   }
 
   async function toggleAllowAll() {
+    // Capture the control before the click, so the toast can put it back: a
+    // running allow-all keeps the minutes it had left, a quiet one stays quiet.
+    const before = stripState(props.control || {});
+    const wasOn = allowAll();
+    const action = wasOn
+      ? { what: 'allow_all', value: false, minutes: null }
+      : { what: 'allow_all', value: true, minutes: ALLOW_MINUTES };
+    const undo = undoAction(before, action);
     const answer = await run(
-      () => (allowAll() ? quick.set(id(), 'allow_all', false) : quick.set(id(), 'allow_all', true, ALLOW_MINUTES)),
-      allowAll() ? 'Allow-all was closed.' : `Everything is allowed for ${ALLOW_MINUTES} min.`,
+      () => quick.set(id(), 'allow_all', action.value, action.minutes),
+      wasOn ? 'Allow-all was closed.' : `Everything is allowed for ${ALLOW_MINUTES} min.`,
+      undo
+        ? {
+            ms: 10000,
+            undo: () => {
+              quick
+                .set(id(), 'allow_all', undo.value, undo.minutes)
+                .then(() => {
+                  props.onChanged?.();
+                  toast('ok', 'Allow-all is back where it was.');
+                })
+                .catch((failure) => toast('bad', failure?.message || 'The undo failed.'));
+            },
+          }
+        : {},
     );
     if (answer && typeof answer === 'object') props.onControl?.(answer);
   }
@@ -83,12 +164,29 @@ export default function ActionBar(props) {
   }
 
   const busyCount = () => busySessions(props.control).length;
-  // The detail body nests runtime facts, the list row does not; the action belongs
-  // where the flag is true either way. Only a recipe sandbox has an image to move
-  // to; a pack sandbox is recreated from its reference instead.
+  // The image a recipe sandbox was built from; the recipe built a newer one when the
+  // runtime says so. Only a recipe sandbox has an image to move to — a pack sandbox is
+  // recreated from its reference instead, which is the button it keeps.
+  const isRecipe = () => String(props.sandbox?.image || '').startsWith('nestbox-recipe/');
   const updateAvailable = () =>
-    Boolean(props.sandbox?.image_update_available ?? props.sandbox?.runtime?.image_update_available) &&
-    String(props.sandbox?.image || '').startsWith('nestbox-recipe/');
+    isRecipe() &&
+    Boolean(props.sandbox?.image_update_available ?? props.sandbox?.runtime?.image_update_available);
+
+  const dialogTitle = () => {
+    const name = props.sandbox?.name;
+    if (dialog() === 'delete') return `Delete ${name}?`;
+    if (dialog() === 'recreate') return `Recreate ${name}?`;
+    if (dialog() === 'restart') return `Restart ${name}?`;
+    return `Stop ${name}?`;
+  };
+
+  const dialogAction = () => {
+    const name = props.sandbox?.name;
+    if (dialog() === 'delete') return `Delete ${name}`;
+    if (dialog() === 'recreate') return `Recreate ${name}`;
+    if (dialog() === 'restart') return `Restart ${name}`;
+    return `Stop ${name}`;
+  };
 
   return (
     <div class="ac-actionbar" role="toolbar" aria-label="Sandbox actions">
@@ -97,15 +195,19 @@ export default function ActionBar(props) {
       </Show>
       <button class={live() ? 'primary tiny' : 'secondary tiny'} disabled={busy() || !live()} onClick={askStop}>Stop</button>
       <button class="secondary tiny" disabled={busy() || !live()} onClick={() => lifecycle('restart', 'restarted')}>Restart</button>
-      <Show when={updateAvailable()}>
+      <Show when={isRecipe()}>
         <button
           class="primary tiny"
-          title="Recreate the container on the image the recipe built now"
-          disabled={busy()}
+          title={updateAvailable()
+            ? 'Recreate the container on the image the recipe built now'
+            : 'This sandbox already runs the image its recipe built; rebuild the recipe to move it'}
+          disabled={busy() || !updateAvailable()}
           onClick={() => run(() => api.updateImage(id()), 'updated to the recipe image')}
         >Update image</button>
       </Show>
-      <button class="secondary tiny" disabled={busy()} onClick={() => setConfirm('recreate')}>Recreate</button>
+      <Show when={!isRecipe()}>
+        <button class="secondary tiny" disabled={busy()} onClick={() => setDialog('recreate')}>Recreate</button>
+      </Show>
       <button class="secondary tiny" disabled={busy()} onClick={() => setMoving(true)}>Move…</button>
 
       <span class="ac-split">
@@ -132,6 +234,47 @@ export default function ActionBar(props) {
         </Show>
       </span>
 
+      <span class="ac-split">
+        <button
+          class="secondary tiny"
+          aria-haspopup="menu"
+          aria-expanded={more()}
+          aria-label="More actions"
+          onClick={() => setMore(!more())}
+          onKeyDown={(event) => { if (event.key === 'Escape') setMore(false); }}
+        >More ▾</button>
+        <Show when={more()}>
+          <ul class="ac-menu" role="menu" onKeyDown={(event) => { if (event.key === 'Escape') setMore(false); }}>
+            <li role="none">
+              <button
+                role="menuitem"
+                class="ghost tiny"
+                disabled={!live()}
+                title="Stop and write why into the audit"
+                onClick={() => { setMore(false); setDialog('stop'); }}
+              >Stop with a reason…</button>
+            </li>
+            <li role="none">
+              <button
+                role="menuitem"
+                class="ghost tiny"
+                disabled={!live()}
+                title="Restart and write why into the audit"
+                onClick={() => { setMore(false); setDialog('restart'); }}
+              >Restart with a reason…</button>
+            </li>
+            <li role="none">
+              <button
+                role="menuitem"
+                class="ghost tiny"
+                title="Remove the container and its record; the files can stay"
+                onClick={() => { setMore(false); setKeepData(true); setDialog('delete'); }}
+              >Delete…</button>
+            </li>
+          </ul>
+        </Show>
+      </span>
+
       <button
         class={allowAll() ? 'danger tiny' : 'secondary tiny'}
         disabled={busy() || !live()}
@@ -141,7 +284,8 @@ export default function ActionBar(props) {
         <Show when={allowAll()} fallback={`Allow all ${ALLOW_MINUTES} min`}>
           Stop allowing{' '}
           <Show when={props.control?.allow_all_until}>
-            (<Countdown until={props.control.allow_all_until} onExpire={() => props.onChanged?.()} />)
+            (<Countdown until={props.control.allow_all_until}
+              onExpire={() => props.onChanged?.()} />)
           </Show>
         </Show>
       </button>
@@ -150,19 +294,44 @@ export default function ActionBar(props) {
       <button class="ghost tiny" onClick={() => navigate(paths.box(id()))}>Workbox</button>
 
       <ConfirmDialog
-        open={confirm() !== null}
-        title={confirm() === 'recreate' ? `Recreate ${props.sandbox?.name}?` : `Stop ${props.sandbox?.name}?`}
-        onClose={() => setConfirm(null)}
+        open={dialog() !== null}
+        askReason={true}
+        title={dialogTitle()}
+        onClose={() => setDialog(null)}
         actions={[
-          { label: 'Cancel', tone: 'secondary', onClick: () => setConfirm(null) },
-          { label: confirm() === 'recreate' ? `Recreate ${props.sandbox?.name}` : `Stop ${props.sandbox?.name}`, tone: 'danger', onClick: confirmed },
+          { label: 'Cancel', tone: 'secondary', onClick: () => setDialog(null) },
+          { label: dialogAction(), tone: 'danger', onClick: confirmed },
         ]}
       >
-        <Show
-          when={confirm() === 'recreate'}
-          fallback={<p>{busyCount()} agent session{busyCount() === 1 ? ' is' : 's are'} working right now. Stopping ends {busyCount() === 1 ? 'it' : 'them'}.</p>}
-        >
+        <Show when={dialog() === 'delete'}>
+          <p>
+            Its container and its record are removed. Everything on a persistent root stays on
+            the node unless you uncheck the box below, and open terminals end.
+          </p>
+          <label class="field">
+            <span>
+              <input
+                type="checkbox"
+                checked={keepData()}
+                onChange={(event) => setKeepData(event.currentTarget.checked)}
+              />{' '}
+              Keep its files on the node
+            </span>
+          </label>
+        </Show>
+        <Show when={dialog() === 'recreate'}>
           <p>The container is replaced. Everything on a persistent root stays; anything written elsewhere inside the container is lost, and open terminals end.</p>
+        </Show>
+        <Show when={dialog() === 'restart'}>
+          <p>The container is restarted in place. Its files, mounts and agents stay; running processes end.</p>
+        </Show>
+        <Show when={dialog() === 'stop'}>
+          <Show
+            when={busyCount() > 0}
+            fallback={<p>The sandbox stops. Its files and mounts stay; running processes end.</p>}
+          >
+            <p>{busyCount()} agent session{busyCount() === 1 ? ' is' : 's are'} working right now. Stopping ends {busyCount() === 1 ? 'it' : 'them'}.</p>
+          </Show>
         </Show>
       </ConfirmDialog>
 

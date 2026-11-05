@@ -47,7 +47,7 @@ not gateways and sandboxes.
 | `countdown.js` | Time formatting behind `Countdown`, pure and node-tested |
 | `bulkActions.js` | Pure bulk-bar rules: `actionsFor(kind, role)`, `paramsValid`, `paramsFor`, `confirmText`, `needsDialog` (F21) |
 | `bulkActions.test.js` | Tests for `bulkActions.js` |
-| `ConfirmDialog.jsx` | A centred modal whose buttons the caller names |
+| `ConfirmDialog.jsx` | A centred modal whose buttons the caller names. `askReason` adds a 500-character "Reason (optional)" field and hands the trimmed text to every answer (`onClick(reason)`), so Recreate/Delete can put it in the audit without a second dialog; every opening starts empty |
 | `Banner.jsx` | A one-line notice coloured by tone |
 | `PresenceDots.jsx` | Who is in a sandbox, as up to five initials plus "+N" |
 

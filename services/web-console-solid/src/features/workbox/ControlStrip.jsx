@@ -28,6 +28,7 @@ import {
   nextAllowAllAction,
   recordingAction,
   stripState,
+  undoAction,
 } from './controlStrip.js';
 
 // Props: sandboxId, control (the summary), onChanged (reload the page's picture).
@@ -52,11 +53,21 @@ export default function ControlStrip(props) {
   const locked = () => busy() || !allowed();
 
   // One call, one redraw; a failure is a toast and the strip keeps what the server has.
-  async function send(action) {
+  //
+  // `before` is the strip state from before the click. When it is passed, the toast
+  // offers Undo for ten seconds, and the undo is the call that restores that state.
+  async function send(action, before = null) {
     setBusy(true);
     try {
       const answer = await quick.set(props.sandboxId, action.what, action.value, action.minutes);
       if (answer && typeof answer === 'object') setLatest(answer);
+      const undo = undoAction(before, action);
+      ui.toast.show({
+        tone: 'ok',
+        text: doneSentence(action),
+        undo: undo ? () => send(undo) : null,
+        ms: undo ? 10000 : 6000,
+      });
       props.onChanged?.();
     } catch (failure) {
       ui.toast.show({ tone: 'bad', text: failure.message || 'The change was refused.' });
@@ -65,15 +76,29 @@ export default function ControlStrip(props) {
     }
   }
 
+  // What a finished click says.
+  function doneSentence(action) {
+    if (action.what === 'allow_all') {
+      return action.value
+        ? `Everything is allowed${action.minutes ? ` for ${action.minutes} min` : ' until you stop it'}.`
+        : 'Allow-all was closed.';
+    }
+    if (action.what === 'egress_mode') return `Proxy mode: ${labelFor('mode', action.value)}.`;
+    if (action.what === 'recording') {
+      return `Recording: ${String(labelFor('recording', action.value)).split(' — ')[0]}.`;
+    }
+    return `${action.what}: ${action.value ? 'open' : 'closed'}.`;
+  }
+
   function pickAllowAll(choice) {
     setLastChoice(choice);
-    send(nextAllowAllAction(state(), choice));
+    send(nextAllowAllAction(state(), choice), state());
   }
 
   function pickMode(value) {
     if (value === state().mode) return;
     // The proxy-off mode reverts by itself after 15 minutes; the banner says so.
-    send({ what: 'egress_mode', value, minutes: value === 'off_allow_all' ? 15 : null });
+    send({ what: 'egress_mode', value, minutes: value === 'off_allow_all' ? 15 : null }, state());
   }
 
   return (
@@ -131,7 +156,7 @@ export default function ControlStrip(props) {
             }))}
             value={state().recording}
             disabled={locked()}
-            onChange={(value) => value !== state().recording && send(recordingAction(value))}
+            onChange={(value) => value !== state().recording && send(recordingAction(value), state())}
           />
           <span class="wb-strip-state muted small">{labelFor('recording', state().recording).split(' — ')[1]}</span>
         </div>
