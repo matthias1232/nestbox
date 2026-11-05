@@ -61,12 +61,16 @@ export default function ModelPage(props) {
       setError(failure.message);
     }
   }
-  async function uninstall(row) {
-    if (!window.confirm(`Uninstall ${row.model_name || row.model_key} from ${row.node_name}?`)) return;
+  async function uninstall(row, options = {}) {
+    // The installs table asks and offers the "also delete the file" choice;
+    // a second confirm here would ask the same question twice.
     setError(null);
     try {
-      await models.uninstall(row.model_key, row.node_name);
-      setNotice(`${row.model_name || row.model_key} removed from ${row.node_name}.`);
+      await models.uninstall(row.model_key, row.node_name, options.deleteArtifact === true);
+      setNotice(
+        `${row.model_name || row.model_key} removed from ${row.node_name}` +
+        `${options.deleteArtifact ? ', its file deleted' : ''}.`,
+      );
       await data.refresh(false);
     } catch (failure) {
       setError(failure.message);

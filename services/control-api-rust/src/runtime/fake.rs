@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 
 use chrono::Utc;
+use uuid::Uuid;
 use crate::domain::metrics::{InventoryProbe, ProcessEntry, ProcessTable};
 use crate::domain::pack_access::ForwardState;
 use crate::domain::runtime::{
@@ -452,7 +453,12 @@ impl RuntimeAdapter for FakeRuntime {
         })
     }
 
-    async fn model_logs(&self, model_key: &str, tail: u32) -> Result<String, RuntimeError> {
+    async fn model_logs(
+        &self,
+        _node_id: Option<Uuid>,
+        model_key: &str,
+        tail: u32,
+    ) -> Result<String, RuntimeError> {
         if !lock(&self.models).contains_key(model_key) {
             return Err(RuntimeError::NotFound(format!("model-{model_key}")));
         }
@@ -461,6 +467,7 @@ impl RuntimeAdapter for FakeRuntime {
 
     async fn model_metrics(
         &self,
+        _node_id: Option<Uuid>,
         model_key: &str,
     ) -> Result<serde_json::Value, RuntimeError> {
         if !lock(&self.models).contains_key(model_key) {
@@ -499,8 +506,23 @@ impl RuntimeAdapter for FakeRuntime {
         })
     }
 
-    async fn stop_model(&self, model_key: &str) -> Result<(), RuntimeError> {
+    async fn stop_model(
+        &self,
+        _node_id: Option<Uuid>,
+        model_key: &str,
+    ) -> Result<(), RuntimeError> {
         lock(&self.models).remove(model_key);
+        Ok(())
+    }
+
+    async fn delete_model_artifact(
+        &self,
+        _node_id: Option<Uuid>,
+        model_key: &str,
+    ) -> Result<(), RuntimeError> {
+        // The fake has no model files; recording the call would be the only
+        // observable, and the service test asserts the request, not the disk.
+        let _ = model_key;
         Ok(())
     }
 

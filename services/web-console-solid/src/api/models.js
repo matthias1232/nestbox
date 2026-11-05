@@ -55,8 +55,18 @@ export function install(key, node, force = false) {
   return request(`models/${key}/install`, { method: 'POST', body: { node, force } });
 }
 
-export function uninstall(key, node) {
-  return request(`models/${key}/uninstall`, { method: 'POST', body: node ? { node } : {} });
+/**
+ * Uninstall from one node.
+ *
+ * `deleteArtifact` also removes the downloaded file on that node; without it
+ * the row goes and the bytes stay, so a reinstall needs no download. The
+ * catalogue entry is never touched by either form.
+ */
+export function uninstall(key, node, deleteArtifact = false) {
+  return request(
+    `models/${key}/uninstall${query({ delete_artifact: deleteArtifact ? 'true' : undefined })}`,
+    { method: 'POST', body: node ? { node } : {} },
+  );
 }
 
 /**

@@ -18,7 +18,8 @@ Install on a model the API will refuse.
 - A cloud model is labelled as such. It is not installed here, and confusing the
   two makes the GPU story a lie.
 - Install and uninstall are jobs. The screen shows the job, not a spinner that
-  claims success.
+  claims success. Uninstall asks whether the downloaded file on that node should
+  go too; the default keeps it, and the catalogue row always stays.
 - The download does not exist yet (Phase 2). The page says so in plain words
   instead of implying that an install job fetches the weights.
 - "Probe hardware again" is the primary action, and a successful probe switches
@@ -50,7 +51,7 @@ VRAM arithmetic.
 | `BulkDeployWizard.jsx` | Model → Nodes → Options → Review → live progress; one `installBulk` call |
 | `NodePicker.jsx` | nodes grouped data center › site with checkboxes, fit badges, quick selections |
 | `DeployProgress.jsx` | per-node meters, overall meter, log tail, "Open cluster" |
-| `InstallsTable.jsx` | the installs of one model, enabled switch, logs/metrics drawer, uninstall |
+| `InstallsTable.jsx` | the installs of one model, enabled switch, logs/metrics drawer, uninstall with an explicit "also delete the downloaded file" choice |
 | `ModelCard.jsx` | one catalogue card |
 | `useModels.js` | catalogue + installs + hardware on one 20 s poll, filters |
 | `bulkDeploy.js` | pure: preview fit per node, selection helpers, request body, progress rows (tested in `bulkDeploy.test.js`) |

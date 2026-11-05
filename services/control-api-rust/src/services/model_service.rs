@@ -712,6 +712,12 @@ pub async fn install(
 
 /// Remove a model from a node and release what it reserved.
 ///
+/// The server stops on the node the row names, then the row goes. The
+/// downloaded artefact stays unless `delete_artifact` is set, because
+/// reinstalling without a download is the cheap path; with it, the file on
+/// that node is removed too and the catalogue row is untouched, so the model
+/// remains installable elsewhere.
+///
 /// A profile that a sandbox selects is not deleted silently: the uninstall is
 /// refused with `provider.in_use` and the sandbox names, because the workload
 /// would otherwise keep an endpoint that no longer resolves.
@@ -720,6 +726,7 @@ pub async fn uninstall(
     principal: &Principal,
     key: &str,
     node_name: Option<&str>,
+    delete_artifact: bool,
 ) -> Result<serde_json::Value, ApiError> {
     require(principal, Permission::ModelInstall)?;
 
@@ -775,10 +782,10 @@ pub async fn uninstall(
     // The server goes before the rows do. If the node cannot stop it, the
     // row stays: an install that is gone from the database while its container
     // still holds memory is worse than an uninstall that has to be retried.
-    // The artefact stays on disk, so installing the same model again does not
-    // download it a second time.
+    // The artefact stays on disk unless the caller asked for it to go, so
+    // installing the same model again does not download it a second time.
     scope.commit().await.map_err(ApiError::from)?;
-    if let Err(error) = ctx.runtime.stop_model(&install.model_key).await {
+    if let Err(error) = ctx.runtime.stop_model(Some(install.node_id), &install.model_key).await {
         return Err(ApiError::new(
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::NODE_RUNTIME_UNAVAILABLE,
@@ -788,6 +795,26 @@ pub async fn uninstall(
                 install.model_key
             ),
         ));
+    }
+    if delete_artifact {
+        // The file is on that node's disk, so the delete goes to the same
+        // runner as the stop. A failure here keeps the row: the server is
+        // already gone, and a retry deletes the file and the row together.
+        if let Err(error) = ctx
+            .runtime
+            .delete_model_artifact(Some(install.node_id), &install.model_key)
+            .await
+        {
+            return Err(ApiError::new(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                ErrorCode::NODE_RUNTIME_UNAVAILABLE,
+                format!(
+                    "The server for '{}' stopped, but its file could not be deleted: {error}. \
+                     The install was kept so the delete can be retried.",
+                    install.model_key
+                ),
+            ));
+        }
     }
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
         .await
@@ -817,6 +844,7 @@ pub async fn uninstall(
                 "node": node.name,
                 "released_ram_bytes": install.reserved_ram_bytes,
                 "released_vram_bytes": install.reserved_vram_bytes,
+                "artifact_deleted": delete_artifact,
             }),
             request_id: None,
         },
@@ -831,7 +859,12 @@ pub async fn uninstall(
         "released_ram_bytes": install.reserved_ram_bytes,
         "released_vram_bytes": install.reserved_vram_bytes,
         "server_stopped": true,
-        "note": "The artefact stays on the node; installing this model again reuses it.",
+        "artifact_deleted": delete_artifact,
+        "note": if delete_artifact {
+            "The server stopped and its downloaded file was deleted from the node. The catalogue entry stays."
+        } else {
+            "The artefact stays on the node; installing this model again reuses it."
+        },
     }))
 }
 
@@ -973,7 +1006,7 @@ pub async fn update_install(
             }
         }
         scope.commit().await.map_err(ApiError::from)?;
-        ctx.runtime.stop_model(&install.model_key).await.map_err(|error| {
+        ctx.runtime.stop_model(Some(install.node_id), &install.model_key).await.map_err(|error| {
             ApiError::new(
                 axum::http::StatusCode::SERVICE_UNAVAILABLE,
                 ErrorCode::NODE_RUNTIME_UNAVAILABLE,
@@ -1138,7 +1171,7 @@ pub async fn update_install(
 
     // A running container keeps its old limit until it is replaced.
     if install.enabled {
-        if let Err(error) = ctx.runtime.stop_model(&install.model_key).await {
+        if let Err(error) = ctx.runtime.stop_model(Some(install.node_id), &install.model_key).await {
             let message = format!("The old server could not be stopped for the restart: {error}");
             fail_install(ctx, principal.environment_id, install.id, job.id, &message).await?;
             return Err(ApiError::new(
@@ -1245,7 +1278,7 @@ pub async fn logs(
     scope.commit().await.map_err(ApiError::from)?;
 
     let container = model_container_name(key);
-    let text = ctx.runtime.model_logs(key, tail).await.map_err(|error| {
+    let text = ctx.runtime.model_logs(Some(node.id), key, tail).await.map_err(|error| {
         ApiError::new(
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::NODE_RUNTIME_UNAVAILABLE,
@@ -1296,7 +1329,7 @@ pub async fn metrics(
     };
     scope.commit().await.map_err(ApiError::from)?;
 
-    let sampled = ctx.runtime.model_metrics(key).await;
+    let sampled = ctx.runtime.model_metrics(Some(node.id), key).await;
     let current = match sampled {
         Ok(value) => {
             let metrics = value
@@ -1514,7 +1547,7 @@ pub async fn run_install(
             let message = format!("The node could not start the model server: {error}");
             // A container that failed to start may still exist half-created;
             // removing it keeps the next attempt from finding a stale name.
-            let _ = ctx.runtime.stop_model(&model.key).await;
+            let _ = ctx.runtime.stop_model(Some(install.node_id), &model.key).await;
             return fail_install(ctx, environment_id, install_id, job_id, &message).await;
         }
     };
@@ -1596,7 +1629,7 @@ pub async fn run_install(
             Ok(())
         }
         Err(detail) => {
-            let _ = ctx.runtime.stop_model(&model.key).await;
+            let _ = ctx.runtime.stop_model(Some(install.node_id), &model.key).await;
             let message = format!("The model server never answered: {detail}");
             fail_install(ctx, environment_id, install_id, job_id, &message).await
         }
@@ -1631,8 +1664,8 @@ pub async fn settle_serving(ctx: &ServiceContext, environment_id: Uuid) -> Resul
     let mut scope = TenantScope::begin(&ctx.pool, environment_id)
         .await
         .map_err(ApiError::from)?;
-    let stale = sqlx::query_scalar::<_, String>(
-        "SELECT model_key FROM model_installs
+    let stale = sqlx::query_as::<_, (String, Uuid)>(
+        "SELECT model_key, node_id FROM model_installs
           WHERE environment_id = $1 AND state IN ('downloading', 'starting')",
     )
     .bind(environment_id)
@@ -1641,10 +1674,11 @@ pub async fn settle_serving(ctx: &ServiceContext, environment_id: Uuid) -> Resul
     .map_err(|error| ApiError::from(StoreError::Database(error)))?;
     scope.commit().await.map_err(ApiError::from)?;
 
-    for key in &stale {
+    for (key, node_id) in &stale {
         // Best effort: a node that is gone has nothing to stop, and the row
-        // still has to be settled.
-        let _ = ctx.runtime.stop_model(key).await;
+        // still has to be settled. The row names the node, so the stop reaches
+        // the machine that may hold the half-started container.
+        let _ = ctx.runtime.stop_model(Some(*node_id), key).await;
     }
 
     let mut scope = TenantScope::begin(&ctx.pool, environment_id)

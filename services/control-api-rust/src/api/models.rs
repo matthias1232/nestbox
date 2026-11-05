@@ -242,16 +242,32 @@ pub async fn install_bulk(
     Ok((axum::http::StatusCode::ACCEPTED, Json(value)))
 }
 
+/// Query of an uninstall: whether the downloaded file should go as well.
+#[derive(Debug, Default, Deserialize)]
+pub struct UninstallQuery {
+    /// Delete the model file from the node, not only the install row.
+    #[serde(default)]
+    pub delete_artifact: bool,
+}
+
 /// Uninstall a model from a node.
 pub async fn uninstall(
     State(state): State<AppState>,
     auth: Auth,
     Path(key): Path<String>,
+    Query(query): Query<UninstallQuery>,
     body: Option<Json<NodeRequest>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let node = body.and_then(|Json(request)| request.node);
     Ok(Json(
-        model_service::uninstall(&state.services, &auth.principal, &key, node.as_deref()).await?,
+        model_service::uninstall(
+            &state.services,
+            &auth.principal,
+            &key,
+            node.as_deref(),
+            query.delete_artifact,
+        )
+        .await?,
     ))
 }
 

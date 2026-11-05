@@ -29,6 +29,7 @@ control plane.
 | `POST` | `/v1/models/download` | Fetch one GGUF into `NESTBOX_MODEL_BASE` |
 | `POST` | `/v1/models/serve` | Start one model server container; on a joined node publish it on the node's overlay address and answer `published: "<ip>:<port>"` |
 | `GET`/`DELETE` | `/v1/models/serve/{key}` | Inspect or stop it |
+| `DELETE` | `/v1/models/artifact/{key}` | Delete the downloaded file of one model; refuses while a server still runs |
 | `GET` | `/v1/egress` | The sandbox network, the proxy, and the redirect state, as facts |
 | `GET` | `/v1/sandboxes/{name}/stats` | One `docker stats` sample |
 | `GET` | `/v1/sandboxes/{name}/processes` | `docker top`, capped and typed |

@@ -10,6 +10,7 @@
 import { For, Show, createEffect, createSignal } from 'solid-js';
 import Drawer from '../../components/Drawer.jsx';
 import StatusBadge from '../../components/StatusBadge.jsx';
+import { gib } from '../../components/ResourceBars.jsx';
 import BudgetBars from './BudgetBars.jsx';
 import { kindLabel, statusTone } from './nodeFormat.js';
 import { useNodeDetail } from './useNodes.js';
@@ -117,6 +118,26 @@ export default function NodeDrawer(props) {
           hardwareKnown={node().hardware_known}
           detectedAt={node().detected_at}
         />
+
+        <Show when={(node().gpus || []).length > 0}>
+          <h3>GPUs</h3>
+          <dl class="facts">
+            <For each={node().gpus}>
+              {(gpu) => (
+                <>
+                  <dt>GPU {gpu.index}</dt>
+                  <dd>
+                    {gpu.name}
+                    <span class="mono small"> · {gib(gpu.memory_bytes)}</span>
+                    <Show when={gpu.free_bytes !== null && gpu.free_bytes !== undefined}>
+                      <span class="muted small"> · {gib(gpu.free_bytes)} free when measured</span>
+                    </Show>
+                  </dd>
+                </>
+              )}
+            </For>
+          </dl>
+        </Show>
 
         <div class="node-probe">
           <button class="secondary" onClick={() => state.probe()} disabled={state.probing()}>
