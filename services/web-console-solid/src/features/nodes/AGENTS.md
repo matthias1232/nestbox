@@ -42,9 +42,13 @@ the only place those two facts are shown together.
   asks first, because it moves all of the node's traffic through this gateway.
   The node list does not report the current lock yet, so the select starts at
   "not read" rather than assuming `strict`.
-- **A credential never stays on the page.** `ConnectNode` empties its password and
-  key fields as soon as the request is answered, and the server is not allowed to
-  store them at all.
+- **A credential never stays on the server.** The connect source sends the
+  password or key in the one request that installs the machine; the control plane
+  uses it for that install and stores neither (ADR 0057).
+- **Roles follow ADR 0064.** Adding a node and changing the egress lock are
+  `EnvironmentManage` (admin); measuring, renaming, draining and deleting a node
+  are `NodeManage` (operator or admin). The ACTIONS column and the delete dialog
+  render for both roles; ADD NODE and the egress select are admin-only.
 - **The table has one column per fact, and every column is visible (V25).** It is
   `table-layout: fixed` with the widths in `styles/nodes.css`; the NODE column takes
   what is left and never wraps — the name, the key and the description are one line
@@ -62,15 +66,13 @@ the only place those two facts are shown together.
 
 | File | Responsibility |
 |---|---|
-| `NodesPage.jsx` | The table: name and key, kind, status, tunnel state, egress lock, container GPU, sandbox count, budget; fixed column widths (V25), a PROBE action per row; opens the drawer; keeps the tunnel list fresh (a 10 s poll plus the shared state stream's `node` event with `type: node_tunnel_changed` — no stream of its own) |
-| `NodeDrawer.jsx` | One node: facts, budget, probe, its sandboxes, display rename |
-| `NodeWizard.jsx` | Add node wizard: source (script, connect by IP, rent), placement, details, optional model, review; Finish makes one `POST /nodes/quick` and follows the job |
+| `NodesPage.jsx` | The table: name and key, kind, status, tunnel state, egress lock, container GPU, sandbox count, budget; fixed column widths (V25), a PROBE action per row for `NodeManage` roles and ADD NODE for admin; opens the drawer; keeps the tunnel list fresh (a 10 s poll plus the shared state stream's `node` event with `type: node_tunnel_changed` — no stream of its own) |
+| `NodeDrawer.jsx` | One node: facts, budget, probe and display rename (both `NodeManage`), its sandboxes |
+| `NodeWizard.jsx` | Add node wizard (admin): source (script, connect by IP, rent), placement, details, optional model, review; Finish makes one `POST /nodes/quick` and follows the job |
 | `nodeWizard.js` | Pure wizard logic: `steps`, `validate`, `bodyFor`, `reviewLines`, `progressStates`; no JSX |
 | `nodeWizard.test.js` | Its rules, run with `node --test` |
 | `JobProgress.jsx` | A job's step ticks, last log line and optional join-command copy box; polls every 3 s plus live `job` events |
-| `DeleteNodeDialog.jsx` | Delete a node: loads the summary, drains first (move or stop only) when it is not empty |
-| `JoinNode.jsx` | Add a machine by handing out a one-time join command |
-| `ConnectNode.jsx` | Add an existing machine by address: SSH login used once, WireGuard port, egress lock |
+| `DeleteNodeDialog.jsx` | Delete a node (`NodeManage`): loads the summary and offers to drain first (move or stop only) when it is not empty |
 | `TunnelBadge.jsx` | One node's tunnel as a badge: state word, handshake age, colour |
 | `tunnels.js` | Tunnel wording and colour: `tunnelLabel`, `ageText`, `tunnelTone`; no JSX |
 | `tunnels.test.js` | The wording rules, run with `node --test` |
@@ -91,4 +93,5 @@ identity per sandbox, so the only client-side way is one sandbox request per nod
 plus a second placement model in the browser — that duplicates the server's
 placement and would restructure the graph. It belongs in an endpoint change.
 
-`JoinNode.jsx` and `ConnectNode.jsx` are no longer mounted by `NodesPage` (the wizard replaced them) but are kept.
+`JoinNode.jsx` and `ConnectNode.jsx` were deleted after the wizard replaced them; there is no
+second add-node form to keep in step (A12).

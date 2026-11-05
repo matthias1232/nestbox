@@ -213,7 +213,9 @@ export default function NodePage(props) {
         <button type="button" class="primary" onClick={() => navigate(`${paths.menu('models')}?deploy=1&node=${encodeURIComponent(name())}`)}>Deploy model here</button>
         <button type="button" class="secondary" disabled={busy() === 'probe'} onClick={probe}>Probe</button>
         <button type="button" class="secondary" onClick={() => { setTarget(siblings()[0]?.name || ''); setDialog('drain'); }}>Drain…</button>
-        <span class="inv-lock" title="How this node reaches the internet">
+      </Show>
+      <Show when={role() === 'admin'}>
+        <span class="inv-lock" title="How this node reaches the internet (admin only)">
           <span class="muted small">Egress lock</span>
           <Segmented
             value={currentLock()}
@@ -223,7 +225,7 @@ export default function NodePage(props) {
           />
         </span>
       </Show>
-      <Show when={role() === 'admin'}>
+      <Show when={isOperator()}>
         <button
           type="button"
           class="danger"

@@ -6,4 +6,4 @@
 | `homeStats.js` | Pure `totals`, `health`, `diskHealth`, `graphFromTree`, `pathFor` over the inventory tree (C3); `diskHealth` turns free bytes below 15 GiB into the first health row |
 | `homeStats.test.js` | Tests for `homeStats.js` |
 | `HealthList.jsx` | Rows of things needing attention, each a link with a status badge |
-| `QuickActions.jsx` | New sandbox, Add node, Deploy model, My sandboxes buttons |
+| `QuickActions.jsx` | New sandbox, Add node (admin only, ADR 0064), Deploy model, My sandboxes buttons |

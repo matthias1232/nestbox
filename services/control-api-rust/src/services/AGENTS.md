@@ -354,9 +354,9 @@ uses to find it.
 |---|---|
 | `tenancy_service.rs` | Customers, data centers, sites, sandbox grants, invitations |
 | `oidc_service.rs` | Sign-in through an identity provider: PKCE flow, profile parsing, who a stranger is |
-| `node_join_service.rs` | Join tokens, the join script, overlay addresses, the hub's peer list, the sync loop |
+| `node_join_service.rs` | Join tokens, the join script, overlay addresses, the hub's peer list, the sync loop; a script join starts under the default `strict` egress lock (ADR 0058), and `remove` needs `NodeManage` (ADR 0064) |
 | `node_join/` | The scripts and the compose file a joined node runs (embedded with `include_str!`): `prepare.sh` installs and makes the key, `apply.sh` brings up the tunnel, the egress lock and the node package, `join.sh` is both with the join request in the middle |
-| `node_join_service.rs` | Join tokens, the join script, overlay addresses, the hub's peer list, the sync loop; `join_with_key` also stores the endpoint the hub dials |
+| `node_join_service.rs` | Join tokens, the join script, overlay addresses, the hub's peer list, the sync loop; `join_with_key` also stores the endpoint the hub dials; `join` uses `strict`, `remove` needs `NodeManage` |
 | `node_join/` | The three scripts (`join.sh`, `prepare.sh`, `apply.sh`) and the compose file a joined node runs (embedded with `include_str!`) |
 | `image_sync_service.rs` | Image assignments, the images x nodes matrix, the pull loop |
 | `move_service.rs` | Moving a sandbox and its folders to another node with restic snapshots; the preflight that says whether it can work, the rollback after a failed cutover, and the model warm-up on the target |

@@ -90,7 +90,7 @@ export default function DeleteNodeDialog(props) {
                   </select>
                 </label>
                 <Switch checked={stopOnly()} onChange={setStopOnly} label={stopOnly() ? 'Stop only: on' : 'Stop only: off'} />
-                <p class="muted small">Model installs are not moved; they are removed with the node.</p>
+                <p class="muted small">Model installs are not moved; uninstall them from the Models tab before deleting the node.</p>
               </Show>
               <Show when={drainJob()}>
                 <JobProgress jobId={drainJob()} steps={false}

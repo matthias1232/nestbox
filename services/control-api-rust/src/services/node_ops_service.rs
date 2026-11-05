@@ -378,6 +378,9 @@ impl Tracker {
 ///
 /// Every sandbox of the node is moved to `to_node` (preflight and move run through the existing
 /// move service) or, with `stop_only`, stopped. Model installs stay where they are.
+///
+/// `NodeManage`, like probe, rename and delete; only `quick` (which deploys a machine) and the
+/// egress lock are admin (`EnvironmentManage`), as ADR 0064 records.
 pub async fn drain(
     ctx: &ServiceContext,
     config: &Config,

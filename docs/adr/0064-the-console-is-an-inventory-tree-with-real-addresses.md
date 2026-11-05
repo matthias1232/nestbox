@@ -78,5 +78,7 @@ center), it becomes lazy per level with the same node shape.
 `EnvironmentManage` (admin) and none has an internal variant without that check. So `quick`
 requires `EnvironmentManage` itself, up front: an operator who holds only `NodeManage` is refused
 at once with a clear message, instead of a job that fails in its first step. Drain, summary and
-the other node actions keep `NodeManage`. If operators should one day deploy nodes, the three
-services need an internal function that takes a checked principal; that is a separate decision.
+the other node actions keep `NodeManage`; that includes deleting an empty node and setting its
+address, but not the egress lock (ADR 0058) or adding a machine. If operators should one day
+deploy nodes, the three services need an internal function that takes a checked principal; that
+is a separate decision.

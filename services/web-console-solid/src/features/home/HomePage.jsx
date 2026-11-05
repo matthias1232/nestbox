@@ -46,6 +46,7 @@ export default function HomePage() {
   });
 
   const member = () => session.identity()?.role === 'member';
+  const admin = () => session.identity()?.role === 'admin';
   // The home page is about the data center the user is in, not the whole organisation: the
   // topbar picker scopes every other page, so the numbers, the map and the empty state follow
   // it too (U06-04).
@@ -109,7 +110,7 @@ export default function HomePage() {
       <PageHeader
         title={member() ? 'My overview' : 'Overview'}
         subtitle={root()?.name}
-        actions={<QuickActions member={member()} onNavigate={navigate} />}
+        actions={<QuickActions member={member()} admin={admin()} onNavigate={navigate} />}
       />
       <Show when={inventory.error() && !root()}>
         <div class="notice">{inventory.error()}</div>
@@ -125,10 +126,10 @@ export default function HomePage() {
                   title="No nodes yet"
                   hint="Add a node so sandboxes have somewhere to run."
                   action={
-                    <>
+                    <Show when={admin()}>
                       <img class="home-art" src="/illustrations/empty-nodes.webp" alt="" onError={(event) => { event.currentTarget.style.display = 'none'; }} />
                       <button type="button" class="primary" onClick={() => navigate('/nodes?add=1')}>Add your first node</button>
-                    </>
+                    </Show>
                   }
                 />
               }
