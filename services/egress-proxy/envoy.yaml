@@ -264,7 +264,9 @@ static_resources:
                         server_uri:
                           uri: http://control-api:8000
                           cluster: control_api
-                          timeout: 1s
+                          # The policy check is one database read; 1 s was too tight under
+                          # load and a timeout answers 403 with no decision and no alert.
+                          timeout: 3s
                         # Envoy appends the original request path to
                         # `path_prefix`; the control API registers the exact
                         # path and the suffixed form.
@@ -457,7 +459,9 @@ static_resources:
                             server_uri:
                               uri: http://control-api:8000
                               cluster: control_api
-                              timeout: 1s
+                              # The policy check is one database read; 1 s was too tight under
+                          # load and a timeout answers 403 with no decision and no alert.
+                          timeout: 3s
                             path_prefix: /api/v1/internal/policy/check
                             authorization_request:
                               headers_to_add:
@@ -572,7 +576,9 @@ static_resources:
                         server_uri:
                           uri: http://control-api:8000
                           cluster: control_api
-                          timeout: 1s
+                          # The policy check is one database read; 1 s was too tight under
+                          # load and a timeout answers 403 with no decision and no alert.
+                          timeout: 3s
                         path_prefix: /api/v1/internal/policy/check
                         # This node's identity and token. They are filled in when
                         # the container starts (`start-egress-proxy.sh`) and they

@@ -292,3 +292,8 @@ name on a shared address against the first one's and refused wildcard certificat
 before the request reaches this port; the port is loopback only.
 | `mitm/livetap.go` | Report a streamed answer live, without changing a byte of it |
 | `mitm/meta.go` | Record the upstream address and the router's own headers |
+
+- `ext_authz` waits **3 s** for the policy check. 1 s was too tight on a loaded appliance: the
+  call timed out, Envoy answered 403 and the access log carried `decision: null`, so no alert was
+  raised for a refusal the user saw. A timeout still refuses; the longer wait only stops a slow
+  database read from turning a decision into an invisible refusal.
