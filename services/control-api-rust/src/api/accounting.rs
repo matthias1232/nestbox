@@ -41,8 +41,13 @@ pub async fn overview(
 ) -> Result<Json<Overview>, ApiError> {
     let timeframe = parse_timeframe(query.timeframe.as_deref())?;
     Ok(Json(
-        accounting_service::overview(&state.services, &auth.principal, timeframe, query.sandbox_id)
-            .await?,
+        accounting_service::overview(
+            &state.services,
+            &auth.principal,
+            timeframe,
+            query.sandbox_id,
+        )
+        .await?,
     ))
 }
 
@@ -82,7 +87,9 @@ pub async fn prices(
     State(state): State<AppState>,
     auth: Auth,
 ) -> Result<Json<accounting_service::PriceList>, ApiError> {
-    Ok(Json(accounting_service::prices(&state.services, &auth.principal).await?))
+    Ok(Json(
+        accounting_service::prices(&state.services, &auth.principal).await?,
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -142,7 +149,9 @@ pub async fn get_settings(
     State(state): State<AppState>,
     auth: Auth,
 ) -> Result<Json<AccountingSettings>, ApiError> {
-    Ok(Json(accounting_service::settings(&state.services, &auth.principal).await?))
+    Ok(Json(
+        accounting_service::settings(&state.services, &auth.principal).await?,
+    ))
 }
 
 /// A settings save: the whole row, so a partial write cannot clear a field.
@@ -168,7 +177,9 @@ pub async fn put_settings(
         updated_by: None,
         updated_at: None,
     };
-    Ok(Json(accounting_service::set_settings(&state.services, &auth.principal, update).await?))
+    Ok(Json(
+        accounting_service::set_settings(&state.services, &auth.principal, update).await?,
+    ))
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -225,7 +236,9 @@ pub(crate) fn authorised(headers: &HeaderMap) -> Result<(), ApiError> {
     let expected_hash = Sha256::digest(expected.as_bytes());
     let presented_hash = Sha256::digest(presented.as_bytes());
     if presented.is_empty() || expected_hash.ct_eq(&presented_hash).unwrap_u8() != 1 {
-        return Err(ApiError::unauthenticated("The accounting token is not valid."));
+        return Err(ApiError::unauthenticated(
+            "The accounting token is not valid.",
+        ));
     }
     Ok(())
 }
@@ -338,7 +351,10 @@ pub async fn ingest(
 /// node's own token, which the control API already verifies for every policy
 /// check. Accepting both is not a second trust boundary — both are processes on
 /// this appliance, and neither is reachable from a sandbox.
-pub(crate) async fn ingest_authorised(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
+pub(crate) async fn ingest_authorised(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(), ApiError> {
     if authorised(headers).is_ok() {
         return Ok(());
     }
@@ -493,7 +509,9 @@ async fn sandbox_id_by_name(
         .await
         .map_err(ApiError::from)?;
     scope.commit().await.map_err(ApiError::from)?;
-    id.ok_or_else(|| ApiError::not_found(ErrorCode::NOT_FOUND, "No such sandbox in this environment."))
+    id.ok_or_else(|| {
+        ApiError::not_found(ErrorCode::NOT_FOUND, "No such sandbox in this environment.")
+    })
 }
 
 #[cfg(test)]
@@ -536,4 +554,3 @@ mod tests {
         assert!(body.detail.is_none());
     }
 }
-

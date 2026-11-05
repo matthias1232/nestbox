@@ -248,10 +248,7 @@ fn launcher_with_origin(egress_env: &BTreeMap<String, String>) -> String {
 
 /// [`launcher_with_origin`] with the deploy-wide origin passed in, so the text can be
 /// tested without the process environment.
-fn launcher_with_origin_for(
-    egress_env: &BTreeMap<String, String>,
-    origin: Option<&str>,
-) -> String {
+fn launcher_with_origin_for(egress_env: &BTreeMap<String, String>, origin: Option<&str>) -> String {
     let block = docker_accounting_rewrite_for(egress_env, origin).unwrap_or_default();
     LAUNCHER.replace(ORIGIN_MARKER, &block)
 }
@@ -412,8 +409,14 @@ mod tests {
         let branch_at = launcher
             .find("if [ \"$mode\" = subscription ]")
             .expect("the branch exists");
-        assert!(block_at > branch_at, "the block must sit after the subscription branch");
-        assert!(!launcher.contains("nestbox: gateway-origin"), "the marker is replaced");
+        assert!(
+            block_at > branch_at,
+            "the block must sit after the subscription branch"
+        );
+        assert!(
+            !launcher.contains("nestbox: gateway-origin"),
+            "the marker is replaced"
+        );
         assert!(parses(&launcher, "launcher-docker"));
         // `env.sh` is sourced by every login shell, so no gateway address there
         // (ADR 0055); a sandbox with nothing to correct gets no block at all.
