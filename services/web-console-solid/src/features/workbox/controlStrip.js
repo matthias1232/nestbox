@@ -139,6 +139,46 @@ export function channelAction(key, on, minutes) {
   return { what: key, value: Boolean(on), minutes: on ? minutes : null };
 }
 
+// How many whole minutes a window still has, at least one; null when it has no end.
+function minutesLeft(until) {
+  if (!until) return null;
+  const left = Date.parse(until) - Date.now();
+  if (!Number.isFinite(left)) return null;
+  return Math.max(1, Math.ceil(left / 60000));
+}
+
+// The call that puts a control back where it was before `action`, for the
+// ten-second Undo in the toast. Null for what the promise does not cover: the
+// three channel switches, whose own window is the undo.
+//
+// `state` is a strip state (`stripState`), read before the click, so the previous
+// value and the time a running allow-all still had are both known.
+export function undoAction(state, action) {
+  if (!state || !action) return null;
+  if (action.what === 'allow_all') {
+    if (state.allowAll?.on) {
+      return { what: 'allow_all', value: true, minutes: minutesLeft(state.allowAll.until) };
+    }
+    return { what: 'allow_all', value: false, minutes: null };
+  }
+  if (action.what === 'egress_mode') {
+    // The proxy-off mode is a timed mode; putting it back means giving it its 15 minutes again.
+    return {
+      what: 'egress_mode',
+      value: state.mode,
+      minutes: state.mode === 'off_allow_all' ? 15 : null,
+    };
+  }
+  if (action.what === 'recording') {
+    return {
+      what: 'recording',
+      value: state.recording,
+      minutes: state.recording === 'full' ? null : 1440,
+    };
+  }
+  return null;
+}
+
 // ---- live log ---------------------------------------------------------------
 
 // Filter chips of the live log.

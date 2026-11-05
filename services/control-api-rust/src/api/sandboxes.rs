@@ -182,7 +182,47 @@ pub async fn create(
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct ActionRequest {
+    /// start, stop, restart or update_image.
     pub action: String,
+    /// Why it happens. Optional, trimmed, at most 500 characters; stored in the audit event.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// The optional reason a destructive request carries in its query string.
+///
+/// A query parameter rather than a body, because a recreate and a delete are
+/// POST/DELETE calls that older clients send without one, and an empty query
+/// has to keep working.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+pub struct ReasonQuery {
+    /// Why it happens. Optional, trimmed, at most 500 characters.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// What a delete request decides besides the reason.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+pub struct DeleteQuery {
+    /// Why it happens. Optional, trimmed, at most 500 characters.
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// Keep the sandbox's persistent files on the node. Defaults to true.
+    #[serde(default)]
+    pub keep_data: Option<bool>,
+}
+
+/// Normalise the optional reason: trimmed, empty means none, at most 500 characters.
+fn clean_reason(reason: Option<String>) -> Result<Option<String>, ApiError> {
+    let Some(text) = reason else { return Ok(None) };
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    if text.chars().count() > 500 {
+        return Err(ApiError::validation("A reason is at most 500 characters."));
+    }
+    Ok(Some(text.to_string()))
 }
 
 /// Run a lifecycle action, or move a recipe sandbox to the image its recipe built.
@@ -192,6 +232,7 @@ pub async fn action(
     Path(id): Path<Uuid>,
     Json(body): Json<ActionRequest>,
 ) -> Result<Json<crate::domain::sandbox::Sandbox>, ApiError> {
+    let reason = clean_reason(body.reason)?;
     if body.action == "update_image" {
         let sandbox = sandbox_service::update_image(&state.services, &auth.principal, id).await?;
         return Ok(Json(sandbox));
@@ -199,7 +240,14 @@ pub async fn action(
     let action = LifecycleAction::parse(&body.action).ok_or_else(|| {
         ApiError::validation("Unknown action; expected start, stop, restart or update_image.")
     })?;
-    let sandbox = sandbox_service::act(&state.services, &auth.principal, id, action).await?;
+    let sandbox = sandbox_service::act_with_reason(
+        &state.services,
+        &auth.principal,
+        id,
+        action,
+        reason.as_deref(),
+    )
+    .await?;
     Ok(Json(sandbox))
 }
 
@@ -208,8 +256,17 @@ pub async fn delete(
     State(state): State<AppState>,
     auth: Auth,
     Path(id): Path<Uuid>,
+    Query(query): Query<DeleteQuery>,
 ) -> Result<StatusCode, ApiError> {
-    sandbox_service::delete(&state.services, &auth.principal, id).await?;
+    let reason = clean_reason(query.reason)?;
+    sandbox_service::delete_with_reason(
+        &state.services,
+        &auth.principal,
+        id,
+        reason.as_deref(),
+        query.keep_data.unwrap_or(true),
+    )
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -363,8 +420,16 @@ pub async fn recreate(
     State(state): State<AppState>,
     auth: Auth,
     Path(id): Path<Uuid>,
+    Query(query): Query<ReasonQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let reason = clean_reason(query.reason)?;
     Ok(Json(
-        sandbox_service::recreate(&state.services, &auth.principal, id).await?,
+        sandbox_service::recreate_with_reason(
+            &state.services,
+            &auth.principal,
+            id,
+            reason.as_deref(),
+        )
+        .await?,
     ))
 }

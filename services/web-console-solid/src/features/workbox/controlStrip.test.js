@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   addLine, allowAllChoice, channelAction, draftsSentence, filterLines, labelFor, laneAlerts,
   logLine, mayControl, nextAllowAllAction, recordingAction, rulesSentence, stripState,
-  summarizeTraffic, windowFor,
+  summarizeTraffic, undoAction, windowFor,
 } from './controlStrip.js';
 
 const later = new Date(Date.now() + 600000).toISOString();
@@ -117,6 +117,47 @@ test('quick call bodies', () => {
   assert.deepEqual(recordingAction('flows'), { what: 'recording', value: 'flows', minutes: 1440 });
   assert.deepEqual(channelAction('dns', true, 60), { what: 'dns', value: true, minutes: 60 });
   assert.deepEqual(channelAction('dns', false, 60), { what: 'dns', value: false, minutes: null });
+});
+
+test('undo puts allow-all back the way it was', () => {
+  const quiet = stripState({});
+  assert.deepEqual(undoAction(quiet, { what: 'allow_all', value: true, minutes: 15 }), {
+    what: 'allow_all', value: false, minutes: null,
+  });
+  const running = stripState(SUMMARY); // allow_all until `later`
+  const undo = undoAction(running, { what: 'allow_all', value: false, minutes: null });
+  assert.equal(undo.value, true);
+  assert.ok(undo.minutes >= 1 && undo.minutes <= 10);
+});
+
+test('undo of an unbounded allow-all stays unbounded', () => {
+  const forever = stripState({ allow_all: true, allow_all_until: null });
+  assert.deepEqual(undoAction(forever, { what: 'allow_all', value: false, minutes: null }), {
+    what: 'allow_all', value: true, minutes: null,
+  });
+});
+
+test('undo of a proxy mode restores the mode and its own timer', () => {
+  assert.deepEqual(undoAction(stripState({}), { what: 'egress_mode', value: 'hybrid', minutes: null }), {
+    what: 'egress_mode', value: 'forward_proxy', minutes: null,
+  });
+  assert.deepEqual(
+    undoAction(stripState({ egress: { mode: 'off_allow_all' } }), { what: 'egress_mode', value: 'forward_proxy', minutes: null }),
+    { what: 'egress_mode', value: 'off_allow_all', minutes: 15 },
+  );
+});
+
+test('undo of a recording level restores what was recorded', () => {
+  assert.deepEqual(undoAction(stripState({ recording: { mode: 'flows' } }), { what: 'recording', value: 'off', minutes: 1440 }), {
+    what: 'recording', value: 'flows', minutes: 1440,
+  });
+  assert.deepEqual(undoAction(stripState({ recording: { mode: 'full' } }), { what: 'recording', value: 'off', minutes: 1440 }), {
+    what: 'recording', value: 'full', minutes: null,
+  });
+});
+
+test('a channel switch carries no undo of its own', () => {
+  assert.equal(undoAction(stripState({}), channelAction('dns', true, 60)), null);
 });
 
 test('log lines of another sandbox are dropped, refused ones are marked', () => {

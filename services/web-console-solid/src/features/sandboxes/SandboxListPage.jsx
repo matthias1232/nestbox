@@ -8,8 +8,10 @@ import { For, Show, onCleanup, onMount } from 'solid-js';
 import StatusBadge from '../../components/StatusBadge.jsx';
 import Empty from '../../components/Empty.jsx';
 import Drawer from '../../components/Drawer.jsx';
+import ConfirmDialog from '../../components/ConfirmDialog.jsx';
 import { useSandboxes } from './useSandboxes.js';
 import { useUi } from '../../state/ui.jsx';
+import { query, request } from '../../api/client.js';
 import SandboxDetail from './SandboxDetail.jsx';
 import CreateSandboxWizard from './CreateSandboxWizard.jsx';
 import ConnectPanel from './ConnectPanel.jsx';
@@ -26,6 +28,9 @@ import { modeEffect } from '../workbox/egressMode.js';
 import '../../styles/stacks.css';
 import '../../styles/sandbox-hierarchy.css';
 
+// What the toast says after a lifecycle call.
+const ACT_WORD = { start: 'started', stop: 'stopped', restart: 'restarted' };
+
 export default function SandboxListPage(props) {
   const state = useSandboxes();
   // The bulk selection is shared with the tree and the bulk bar (BulkHost).
@@ -37,6 +42,9 @@ export default function SandboxListPage(props) {
   // The sandbox whose connection details are open; `null` closes the drawer.
   const [connecting, setConnecting] = createSignal(null);
   const [created, setCreated] = createSignal(null);
+  // The sandbox waiting for its delete answer, and whether its files stay.
+  const [deleting, setDeleting] = createSignal(null);
+  const [keepData, setKeepData] = createSignal(true);
   // `?new=1` opens the wizard straight away (the command palette and the home page link to it).
   onMount(() => {
     if (new URLSearchParams(window.location.search).get('new') === '1') setCreating(true);
@@ -92,12 +100,50 @@ export default function SandboxListPage(props) {
   const leadName = (id) => state.items().find((item) => item.id === id)?.name;
 
   function confirmDestroy(sandbox) {
-    const members = state.items().filter((item) => item.parent_id === sandbox.id).length;
-    const note = members > 0
-      ? ` Its ${members} member${members === 1 ? '' : 's'} stay${members === 1 ? 's' : ''} as sandboxes of their own.`
-      : '';
-    if (window.confirm(`Delete sandbox "${sandbox.name}"? Its container and its state are removed.${note}`)) {
-      state.destroy(sandbox.id);
+    setDeleting(sandbox);
+    setKeepData(true);
+  }
+
+  // One lifecycle call from this page. The toast carries the outcome either way,
+  // and a reason (when the caller has one) reaches the audit through the body.
+  async function act(sandbox, action, reason) {
+    try {
+      await request(`sandboxes/${sandbox.id}/actions`, {
+        method: 'POST',
+        body: reason ? { action, reason } : { action },
+      });
+      ui.toast.show({ tone: 'ok', text: `${sandbox.name}: ${ACT_WORD[action] || action}.` });
+      await state.load();
+    } catch (failure) {
+      ui.toast.show({ tone: 'bad', text: failure?.message || 'The action failed.' });
+    }
+  }
+
+  // One action on every member of a stack; the count of failures is the toast.
+  async function actAll(items, action) {
+    state.setError(null);
+    await state.actAll(items.map((item) => item.id), action);
+    const failed = state.error();
+    ui.toast.show({
+      tone: failed ? 'bad' : 'ok',
+      text: failed || `${items.length} sandbox${items.length === 1 ? '' : 'es'} ${ACT_WORD[action] || action}.`,
+    });
+  }
+
+  // Delete the chosen sandbox. The answer about its files travels as `keep_data`;
+  // the reason (optional) goes to the audit next to the deletion.
+  async function destroy(reason) {
+    const sandbox = deleting();
+    setDeleting(null);
+    if (!sandbox) return;
+    try {
+      await request(`sandboxes/${sandbox.id}${query({ reason, keep_data: keepData() })}`, {
+        method: 'DELETE',
+      });
+      ui.toast.show({ tone: 'ok', text: `${sandbox.name}: deleted.` });
+      await state.load({ cursor: null });
+    } catch (failure) {
+      ui.toast.show({ tone: 'bad', text: failure?.message || 'The sandbox could not be deleted.' });
     }
   }
 
@@ -244,21 +290,21 @@ export default function SandboxListPage(props) {
                       <button class="tiny" onClick={() => setOpenId(sandbox.id)}>Details</button>
                       <Show when={state.canStop(sandbox)}
                             fallback={<button class="tiny" disabled={!state.canStart(sandbox)}
-                                              onClick={() => state.act(sandbox.id, 'start')}>Start</button>}>
-                        <button class="tiny" onClick={() => state.act(sandbox.id, 'stop')}>Stop</button>
+                                              onClick={() => act(sandbox, 'start')}>Start</button>}>
+                        <button class="tiny" onClick={() => act(sandbox, 'stop')}>Stop</button>
                       </Show>
                       <details class="more-menu">
                         <summary class="tiny" title="Restart, stack, delete">More</summary>
                         <div class="more-pop">
                           <button class="tiny" disabled={!sandbox.status.includes('running')}
-                                  onClick={() => state.act(sandbox.id, 'restart')}>Restart</button>
+                                  onClick={() => act(sandbox, 'restart')}>Restart</button>
                           <Show when={row.role === 'lead'}>
                             <button class="tiny" title="Start every member and the lead"
-                                    onClick={() => state.actAll([sandbox, ...row.members].filter(state.canStart).map((s) => s.id), 'start')}>
+                                    onClick={() => actAll([sandbox, ...row.members].filter(state.canStart), 'start')}>
                               Start all
                             </button>
                             <button class="tiny" title="Stop every member and the lead"
-                                    onClick={() => state.actAll([sandbox, ...row.members].filter(state.canStop).map((s) => s.id), 'stop')}>
+                                    onClick={() => actAll([sandbox, ...row.members].filter(state.canStop), 'stop')}>
                               Stop all
                             </button>
                           </Show>
@@ -431,6 +477,37 @@ export default function SandboxListPage(props) {
           />
         </Show>
       </Drawer>
+      {/* The delete question, with the optional reason and the answer about the
+          files. Both reach the server; the reason lands in the audit entry. */}
+      <ConfirmDialog
+        open={deleting() !== null}
+        askReason={true}
+        title={`Delete ${deleting()?.name || 'sandbox'}?`}
+        onClose={() => setDeleting(null)}
+        actions={[
+          { label: 'Cancel', tone: 'secondary', onClick: () => setDeleting(null) },
+          {
+            label: `Delete ${deleting()?.name || 'sandbox'}`,
+            tone: 'danger',
+            onClick: (reason) => destroy(reason),
+          },
+        ]}
+      >
+        <p>
+          Its container and its record are removed. Everything on a persistent root stays on
+          the node unless you uncheck the box below, and open terminals end.
+        </p>
+        <label class="field">
+          <span>
+            <input
+              type="checkbox"
+              checked={keepData()}
+              onChange={(event) => setKeepData(event.currentTarget.checked)}
+            />{' '}
+            Keep its files on the node
+          </span>
+        </label>
+      </ConfirmDialog>
     </section>
   );
 }
