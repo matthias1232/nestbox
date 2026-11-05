@@ -50,6 +50,7 @@ pub mod persist_service;
 pub mod policy_preview_service;
 pub mod policy_service;
 pub mod presence_service;
+pub mod preference_service;
 pub mod privacy_exceptions;
 pub mod privacy_service;
 pub mod provider_service;

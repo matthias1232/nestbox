@@ -37,6 +37,7 @@ pub mod permissions;
 pub mod persistent_roots;
 pub mod policies;
 pub mod privacy_exceptions;
+pub mod preferences;
 pub mod presence;
 pub mod privacy;
 pub mod backups;

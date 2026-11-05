@@ -266,6 +266,8 @@ pub const OPERATIONS: &[Operation] = &[
     op("DELETE", "/api/v1/permissions", "Take a user's role in a scope away", "users", "admin", true, StreamKind::None),
     op("GET", "/api/v1/users/me/tours", "List the first-run tours the user has seen", "users", "viewer", true, StreamKind::None),
     op("PUT", "/api/v1/users/me/tours/{tour}", "Mark a first-run tour as seen", "users", "viewer", true, StreamKind::None),
+    op("GET", "/api/v1/users/me/preferences", "The caller's own UI preferences", "users", "viewer", false, StreamKind::None),
+    op("PUT", "/api/v1/users/me/preferences", "Store the caller's UI preferences", "users", "viewer", true, StreamKind::None),
     op("GET", "/api/v1/audit-events", "Recent audit events", "audit", "viewer", false, StreamKind::None),
     // Admin Center: resource history, processes, inventory
     op("GET", "/api/v1/sandboxes/{id}/metrics", "CPU, memory, network and disk over a window", "sandboxes", "viewer", false, StreamKind::None),

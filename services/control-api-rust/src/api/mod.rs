@@ -44,6 +44,7 @@ pub mod permissions;
 pub mod persistent_roots;
 pub mod policies;
 pub mod policy_preview;
+pub mod preferences;
 pub mod presence;
 pub mod principal;
 pub mod privacy;
@@ -870,6 +871,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v1/users/me/tours", get(tours::list_seen))
         .route("/api/v1/users/me/tours/{tour}", put(tours::mark_seen))
+        .route(
+            "/api/v1/users/me/preferences",
+            get(preferences::get).put(preferences::put),
+        )
         // Audit
         .route("/api/v1/audit-events", get(system::audit_events))
         // A CONNECT's request target is `host:port`, not a path, so no route can
