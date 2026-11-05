@@ -31,7 +31,7 @@ The node page shows the tunnel as *up* or *down*, with the time of the last hand
 
 ## Egress lock
 
-The egress lock decides what the node's own proxy allows its sandboxes to reach even when a policy says yes. *Strict* allows only what policies allow. Keep it on *strict* unless you have a reason.
+The egress lock decides how the node reaches the internet (ADR 0058). *Strict* sends everything through the hub's tunnel and keeps the node's own exit shut; *exit_local* sends only the overlay through the hub and lets the internet leave from the node itself. The lock does not replace policy: a sandbox still needs an allow rule for a destination. The node applies a change with its sync timer within five minutes.
 
 ## Drain a node
 

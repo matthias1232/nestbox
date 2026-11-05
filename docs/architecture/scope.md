@@ -81,9 +81,13 @@ machines from Proxmox with deletion. Proven by tests only (no live provider): OI
 Also proven since: scheduled snapshots of folders working on a joined node, pruning, and recovery of a
 sandbox after its machine was powered off. DigitalOcean and Vultr drivers: unit tests only.
 
-Not built, deliberately listed: Brev/AWS/GCP drivers; models, builds and CUDA-X on a joined node;
-node-to-node links; automatic (unattended) failover; site-level roles and a general `role_bindings`
-table; billing. See the amendments of ADR 0044-0050.
+Not built, deliberately listed: Brev/AWS/GCP drivers; builds on a joined node (the router sends
+`build` to the local runner); node-to-node links (all traffic goes through the hub); automatic
+(unattended) re-placement of a sandbox when its node dies; site-level roles and a general
+`role_bindings` table; billing. Models do install on a joined node: `model_service::install`
+names the node in `ModelDownload`/`ModelServe`. CUDA-X can be assigned to any node and is
+assessed against that node's probe, but its image pull still goes to the local runner
+(`RuntimeRouter::install_libraries`). See the amendments of ADR 0044-0050.
 
 ## Control Center (2026-11)
 

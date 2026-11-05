@@ -100,7 +100,11 @@ Each of these would have shipped if the code had only been compiled:
 4. **A deployment run against the real runtime.** The plan and the deployment
    job exist and are proven against the fake runtime; running one on the
    appliance and answering the agent's gateway call from it is still manual.
-5. **Interactive terminal (PTY).** Exec is request/response.
+5. **Terminal replay.** The browser terminal is a real PTY in the sandbox (a
+   WebSocket handled by `services/control-api-rust/src/api/sandboxes_terminal.rs`,
+   with tmux-backed tabs), but a session records only the actor, the open and
+   close times, the close reason and the byte counts — never the bytes that
+   crossed (ADR 0023). A past session cannot be replayed.
 6. **Ingress renderer, certificates, address assignment UI.** Schema and API
    surface exist from the M1 plan; no console screens and no execution path.
 7. **Live traffic from a real gateway.** The stream, buffer, pause, and draft
