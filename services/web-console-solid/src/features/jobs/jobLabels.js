@@ -21,6 +21,7 @@ const LABELS = {
   session_cleanup: 'Clean up sessions',
   catalog_sync: 'Sync model catalog',
   recipe_build: 'Build image',
+  deployment: 'Deploy sandboxes',
   metrics_rollup: 'Roll up metrics',
   metrics_partition_maintenance: 'Maintain metrics partitions',
   telemetry_partition_maintenance: 'Maintain telemetry partitions',
@@ -58,7 +59,7 @@ export function summaryLine(job) {
 
 // Whether the kind fans out to targets and so has a per-target result table.
 export function hasTargets(kind) {
-  return ['sandbox_bulk_action', 'model_bulk_install', 'node_drain'].includes(kind);
+  return ['sandbox_bulk_action', 'model_bulk_install', 'node_drain', 'deployment'].includes(kind);
 }
 
 // Per-target results from log rows. A row's message is either JSON `{sandbox_id|node, ok, message}`

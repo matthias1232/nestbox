@@ -149,6 +149,7 @@ pub fn router(state: AppState) -> Router {
             get(sandboxes::list).post(sandboxes::create),
         )
         .route("/api/v1/deployments/plan", post(deployments::plan))
+        .route("/api/v1/deployments", post(deployments::run))
         .route(
             "/api/v1/sandboxes/{id}",
             get(sandboxes::get).delete(sandboxes::delete),
