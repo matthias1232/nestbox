@@ -707,7 +707,7 @@
     "login": "member",
     "steps": [
       {
-        "expectSelector": ".wb-boxes"
+        "expectText": "No sandboxes yet."
       },
       {
         "eval": "document.querySelectorAll('.wb-box').length === 0"
