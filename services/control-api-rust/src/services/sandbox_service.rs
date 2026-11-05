@@ -216,11 +216,11 @@ pub async fn get(
     let mut runtime = ctx.runtime.inspect(&sandbox.name).await.ok();
     // For a recipe sandbox the stored row is the only place the reference it was
     // created with survives; a container cannot see that its recipe moved.
-    if let Some(facts) = runtime.as_mut() {
-        if let Some(current) = recipe_image.as_deref() {
-            facts.image_update_available =
-                crate::domain::sandbox::image_update_available(&sandbox.image, Some(current));
-        }
+    if let Some(facts) = runtime.as_mut()
+        && let Some(current) = recipe_image.as_deref()
+    {
+        facts.image_update_available =
+            crate::domain::sandbox::image_update_available(&sandbox.image, Some(current));
     }
     let sandbox = reconcile_transitional(ctx, principal, sandbox, runtime.as_ref()).await;
     Ok(SandboxDetail { sandbox, runtime })
@@ -339,16 +339,15 @@ async fn check_stack_lead(
             "That sandbox is itself a member of a stack. A stack has one lead and its members, nothing deeper.",
         ));
     }
-    if let Some(member_id) = member {
-        if store::member_count(scope, member_id)
+    if let Some(member_id) = member
+        && store::member_count(scope, member_id)
             .await
             .map_err(ApiError::from)?
             > 0
-        {
-            return Err(ApiError::validation(
-                "This sandbox leads a stack of its own. Move its members first.",
-            ));
-        }
+    {
+        return Err(ApiError::validation(
+            "This sandbox leads a stack of its own. Move its members first.",
+        ));
     }
     Ok(())
 }
@@ -983,10 +982,10 @@ pub async fn create(
         "egress_proxy": &egress_proxy,
         "login": login.as_deref().unwrap_or("gateway"),
     });
-    if !request.command.is_empty() {
-        if let Some(object) = spec.as_object_mut() {
-            object.insert("command".to_string(), serde_json::json!(&command));
-        }
+    if !request.command.is_empty()
+        && let Some(object) = spec.as_object_mut()
+    {
+        object.insert("command".to_string(), serde_json::json!(&command));
     }
 
     // A helper created without a lead joins the node's only agent. Done before the
@@ -1279,8 +1278,8 @@ pub async fn create(
             // An agent starts with the Nestbox MCP hub attached when the hub is
             // deployed (the same condition that put its address in the environment).
             // Attached before the files are written, so the hub is in them.
-            if configured_environment.contains_key("NESTBOX_MCP_URL") {
-                if let Err(error) = crate::services::mcp_service::attach(
+            if configured_environment.contains_key("NESTBOX_MCP_URL")
+                && let Err(error) = crate::services::mcp_service::attach(
                     ctx,
                     principal,
                     sandbox.id,
@@ -1288,9 +1287,8 @@ pub async fn create(
                     true,
                 )
                 .await
-                {
-                    tracing::warn!(sandbox = %sandbox.name, code = error.code.0, "could not attach the MCP hub");
-                }
+            {
+                tracing::warn!(sandbox = %sandbox.name, code = error.code.0, "could not attach the MCP hub");
             }
             let health = health_from_runtime(&facts);
             let updated = set_status(
@@ -1389,10 +1387,10 @@ pub async fn act(
     // `$HOME/.nestbox/env.sh` when their shell starts, and a rewrite after the restart
     // arrives too late for the processes that came up. A start is the other way round —
     // the container has to exist before its files can be written.
-    if action == LifecycleAction::Restart {
-        if let Err(error) = write_agent_files(ctx, principal.environment_id, id).await {
-            tracing::warn!(sandbox = %sandbox.name, code = error.code.0, "agent files not rewritten before restart");
-        }
+    if action == LifecycleAction::Restart
+        && let Err(error) = write_agent_files(ctx, principal.environment_id, id).await
+    {
+        tracing::warn!(sandbox = %sandbox.name, code = error.code.0, "agent files not rewritten before restart");
     }
     let outcome = match action {
         LifecycleAction::Start => ctx.runtime.start(&sandbox.name).await,
@@ -1421,10 +1419,10 @@ pub async fn act(
             // rewriting the files after a start repairs a sandbox whose environment was
             // written by an earlier version — no recreate needed. Best effort: the start
             // itself succeeded and must not fail because a file could not be written.
-            if matches!(action, LifecycleAction::Start | LifecycleAction::Restart) {
-                if let Err(error) = write_agent_files(ctx, principal.environment_id, id).await {
-                    tracing::warn!(sandbox = %sandbox.name, code = error.code.0, "agent files not rewritten after start");
-                }
+            if matches!(action, LifecycleAction::Start | LifecycleAction::Restart)
+                && let Err(error) = write_agent_files(ctx, principal.environment_id, id).await
+            {
+                tracing::warn!(sandbox = %sandbox.name, code = error.code.0, "agent files not rewritten after start");
             }
             Ok(settled)
         }
@@ -1713,9 +1711,11 @@ mod tests {
 
     #[test]
     fn health_is_derived_the_same_way_on_every_path() {
-        let mut facts = crate::domain::runtime::RuntimeFacts::default();
-        facts.status = "running".into();
-        facts.health = "unknown".into();
+        let mut facts = crate::domain::runtime::RuntimeFacts {
+            status: "running".into(),
+            health: "unknown".into(),
+            ..Default::default()
+        };
         assert_eq!(health_from_runtime(&facts), SandboxHealth::Healthy);
 
         facts.status = "exited".into();
@@ -2093,26 +2093,26 @@ pub async fn set_resources(
         .map(crate::domain::runtime::normalize_memory_limit)
         .transpose()
         .map_err(ApiError::validation)?;
-    if let Some(cpus) = request.cpu_limit {
-        if !(0.1..=64.0).contains(&cpus) {
-            return Err(ApiError::validation(
-                "CPU cores must be between 0.1 and 64.",
-            ));
-        }
+    if let Some(cpus) = request.cpu_limit
+        && !(0.1..=64.0).contains(&cpus)
+    {
+        return Err(ApiError::validation(
+            "CPU cores must be between 0.1 and 64.",
+        ));
     }
-    if let Some(pids) = request.pids_limit {
-        if !(32..=65536).contains(&pids) {
-            return Err(ApiError::validation(
-                "The process limit must be between 32 and 65536.",
-            ));
-        }
+    if let Some(pids) = request.pids_limit
+        && !(32..=65536).contains(&pids)
+    {
+        return Err(ApiError::validation(
+            "The process limit must be between 32 and 65536.",
+        ));
     }
-    if let Some(shares) = request.cpu_shares {
-        if !(2..=262_144).contains(&shares) {
-            return Err(ApiError::validation(
-                "CPU shares must be between 2 and 262144.",
-            ));
-        }
+    if let Some(shares) = request.cpu_shares
+        && !(2..=262_144).contains(&shares)
+    {
+        return Err(ApiError::validation(
+            "CPU shares must be between 2 and 262144.",
+        ));
     }
     let reservation = request
         .memory_reservation
@@ -2146,12 +2146,12 @@ pub async fn set_resources(
         .map_err(ApiError::validation)?;
     // A soft target above the hard ceiling would never be reached; refusing it
     // is kinder than storing a number that cannot happen.
-    if let (Some(soft), Some(hard)) = (reservation_bytes, memory_bytes) {
-        if soft > hard {
-            return Err(ApiError::validation(
-                "The memory reservation cannot be larger than the memory limit.",
-            ));
-        }
+    if let (Some(soft), Some(hard)) = (reservation_bytes, memory_bytes)
+        && soft > hard
+    {
+        return Err(ApiError::validation(
+            "The memory reservation cannot be larger than the memory limit.",
+        ));
     }
     if let Some(wanted) = memory_bytes {
         let budget =
@@ -3023,13 +3023,12 @@ pub async fn write_agent_files(
     // The launcher reads the mode files; without it a subscription agent would still
     // see the gateway key in its environment. A sandbox without a switchable agent
     // (a plain ubuntu-dev, a tool image) has nothing to launch, so nothing is written.
-    if !modes.is_empty() {
-        if let Err(error) =
+    if !modes.is_empty()
+        && let Err(error) =
             crate::services::agent_launch_service::install(ctx, &sandbox.name, &modes, &egress_env)
                 .await
-        {
-            tracing::warn!(sandbox = %sandbox.name, code = error.code.0, "agent launcher not installed");
-        }
+    {
+        tracing::warn!(sandbox = %sandbox.name, code = error.code.0, "agent launcher not installed");
     }
     Ok(written)
 }

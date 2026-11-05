@@ -10,7 +10,6 @@
 //!
 //! Skips cleanly without `TEST_DATABASE_URL`.
 
-use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -56,7 +55,7 @@ fn context(pool: &sqlx::PgPool) -> ServiceContext {
         pool.clone(),
         Arc::new(FakeRuntime::new()),
         Arc::new(LocalBus::new()),
-        PathBuf::from(std::env::temp_dir()),
+        std::env::temp_dir(),
     )
 }
 

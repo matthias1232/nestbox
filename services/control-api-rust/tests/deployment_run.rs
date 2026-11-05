@@ -10,7 +10,6 @@
 //!
 //! Skips cleanly without `TEST_DATABASE_URL`.
 
-use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -68,7 +67,7 @@ fn context(pool: &sqlx::PgPool, runtime: Arc<dyn RuntimeAdapter>) -> ServiceCont
         pool.clone(),
         runtime,
         Arc::new(LocalBus::new()),
-        PathBuf::from(std::env::temp_dir()),
+        std::env::temp_dir(),
     )
 }
 
@@ -282,7 +281,7 @@ async fn an_unhealthy_gateway_stops_the_run_before_the_agent_exists() {
         eprintln!("skipping: TEST_DATABASE_URL is not set");
         return;
     };
-    let ctx = context(&pool, Arc::new(UnhealthyGateway::default()));
+    let ctx = context(&pool, Arc::new(UnhealthyGateway));
     let principal = principal(&pool).await;
 
     let (job_id, status) = run_plan(&ctx, &principal, &pool, 2).await;
