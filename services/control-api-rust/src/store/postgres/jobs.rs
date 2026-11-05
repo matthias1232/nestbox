@@ -294,7 +294,9 @@ pub async fn list_schedules(scope: &mut TenantScope<'_>) -> Result<Vec<Schedule>
 /// itself carries no policy, so the ids are listed on the pool and one scope is
 /// opened per data center, which is what makes the settle cross-tenant without
 /// any bypass. It stays narrow: only the kinds the caller names, only rows still
-/// in flight, and only this table. `pending` is this schema's "queued"
+/// in flight, and only this table. The statement also names `environment_id`
+/// beside the scope: row-level security is the guard, and the predicate says out
+/// loud which tenant the row belongs to. `pending` is this schema's "queued"
 /// (`jobs_status_valid`, migration 0006), the state a job is created in before
 /// its task calls `start`.
 pub async fn settle_interrupted(
@@ -315,10 +317,11 @@ pub async fn settle_interrupted(
         let done = sqlx::query(
             "UPDATE jobs
                 SET status = 'failed', error = $2, finished_at = now(), updated_at = now()
-              WHERE kind = ANY($1) AND status IN ('pending', 'running')",
+              WHERE environment_id = $3 AND kind = ANY($1) AND status IN ('pending', 'running')",
         )
         .bind(&kinds)
         .bind(error)
+        .bind(environment_id)
         .execute(scope.connection())
         .await?;
         settled += done.rows_affected();

@@ -54,6 +54,11 @@ not another.
   heuristic and stays above the UUID length on purpose: a 36-character id must
   remain readable. It is the only defence for a secret pasted into a body with no
   key name, which is what a prompt looks like.
+- The opaque-run pass keeps one identifier readable: a 64-character lowercase hex
+  content hash that directly follows `nestbox-recipe/<name>:` or `sha256:`
+  (`is_named_content_hash`). The exemption is the exact token before the colon,
+  not the shape of the run, so a job log can say which image it built while a
+  bare hash, or one after `token=`, stays masked.
 
 ## Files
 

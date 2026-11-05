@@ -122,6 +122,13 @@ pub async fn list(
             .into_iter()
             .map(|(id, name, status)| (id, (name, status)))
             .collect();
+    // Recipe-backed rows are compared with the image their recipe points at now, not with the
+    // reference the container was created from; Docker resolves the old reference to the old
+    // image and would always answer "current".
+    let ids: Vec<Uuid> = page.items.iter().map(|sandbox| sandbox.id).collect();
+    let recipe_images = store::recipe_images(&mut scope, &ids)
+        .await
+        .map_err(ApiError::from)?;
     scope.commit().await.map_err(ApiError::from)?;
 
     let facts = ctx.runtime.list().await.ok();
@@ -155,7 +162,13 @@ pub async fn list(
                 address: live.map(|facts| facts.ip.clone()).filter(|ip| !ip.is_empty()),
                 uptime_seconds: live.map(|facts| facts.uptime_seconds),
                 container_name: live.map(|facts| facts.container_name.clone()),
-                image_update_available: live.map(|facts| facts.image_update_available),
+                image_update_available: match recipe_images.get(&sandbox.id) {
+                    Some(current) => Some(crate::domain::sandbox::image_update_available(
+                        &sandbox.image,
+                        Some(current.as_str()),
+                    )),
+                    None => live.map(|facts| facts.image_update_available),
+                },
                 runtime_available,
                 sandbox,
             }
@@ -181,11 +194,23 @@ pub async fn get(
         .await
         .map_err(ApiError::from)?;
     let sandbox = store::get(&mut scope, id).await.map_err(ApiError::from)?;
+    let recipe_image = store::recipe_image_for_sandbox(&mut scope, id)
+        .await
+        .map_err(ApiError::from)?
+        .and_then(|recipe| recipe.image_ref);
     scope.commit().await.map_err(ApiError::from)?;
 
     // A runtime that cannot be reached is a normal state, not an error: the
     // stored state is still worth showing.
-    let runtime = ctx.runtime.inspect(&sandbox.name).await.ok();
+    let mut runtime = ctx.runtime.inspect(&sandbox.name).await.ok();
+    // For a recipe sandbox the stored row is the only place the reference it was
+    // created with survives; a container cannot see that its recipe moved.
+    if let Some(facts) = runtime.as_mut() {
+        if let Some(current) = recipe_image.as_deref() {
+            facts.image_update_available =
+                crate::domain::sandbox::image_update_available(&sandbox.image, Some(current));
+        }
+    }
     let sandbox = reconcile_transitional(ctx, principal, sandbox, runtime.as_ref()).await;
     Ok(SandboxDetail { sandbox, runtime })
 }
@@ -2379,6 +2404,92 @@ pub async fn recreate(
     }
 }
 
+/// Point a recipe-backed sandbox at the image its recipe built, and create its container again.
+///
+/// A container keeps the image reference it was created with, so restarting it can never pick up a
+/// newer build. This stores the recipe's current reference on the row and then recreates the
+/// container from the same mounts, mode and agents, which is the only way to move the sandbox to
+/// the new image. A sandbox that is not recipe-backed is refused: a pack sandbox has its own image
+/// and no recipe to ask.
+pub async fn update_image(
+    ctx: &ServiceContext,
+    principal: &Principal,
+    id: Uuid,
+) -> Result<Sandbox, ApiError> {
+    require(principal, Permission::SandboxWrite)?;
+    let mut scope = TenantScope::begin_for(&ctx.pool, principal)
+        .await
+        .map_err(ApiError::from)?;
+    let sandbox = store::get(&mut scope, id).await.map_err(ApiError::from)?;
+    let recipe = store::recipe_image_for_sandbox(&mut scope, id)
+        .await
+        .map_err(ApiError::from)?
+        .ok_or_else(|| {
+            ApiError::conflict(
+                ErrorCode::SANDBOX_INVALID_STATE,
+                "This sandbox was not built from a recipe; it has no recipe image to move to.",
+            )
+        })?;
+    let Some(current) = recipe.image_ref.clone() else {
+        return Err(ApiError::conflict(
+            ErrorCode::RECIPE_NOT_BUILT,
+            format!(
+                "Recipe '{}' has no image yet. Build it before updating the sandbox.",
+                recipe.name
+            ),
+        ));
+    };
+    if !crate::domain::sandbox::image_update_available(&sandbox.image, Some(current.as_str())) {
+        return Err(ApiError::conflict(
+            ErrorCode::SANDBOX_INVALID_STATE,
+            "This sandbox already runs the image its recipe currently points at.",
+        ));
+    }
+    let previous = sandbox.image.clone();
+    store::set_image(
+        &mut scope,
+        id,
+        &current,
+        recipe.content_hash.as_deref(),
+        recipe.revision,
+    )
+    .await
+    .map_err(ApiError::from)?;
+    crate::store::postgres::audit::record(
+        &mut scope,
+        crate::store::postgres::audit::NewAuditEvent {
+            actor_id: Some(principal.user_id),
+            actor_label: &principal.display_name,
+            kind: "sandbox.update_image",
+            subject_type: Some("sandbox"),
+            subject_id: Some(id),
+            detail: &serde_json::json!({
+                "recipe": recipe.name,
+                "from": previous,
+                "to": current,
+                "revision": recipe.revision,
+            }),
+            request_id: None,
+        },
+    )
+    .await
+    .map_err(ApiError::from)?;
+    scope.commit().await.map_err(ApiError::from)?;
+
+    // The container holds its name, and the new one is created with the same name: it has to go
+    // first. The same order `sandbox_service::recreate` uses; a missing container is not fatal.
+    if let Err(error) = ctx.runtime.remove(&sandbox.name).await {
+        tracing::warn!(sandbox = %sandbox.name, error = %error, "remove before the image update failed; continuing");
+    }
+    crate::services::builder_service::recreate_in_place(ctx, principal, id).await?;
+
+    let mut scope = TenantScope::begin_for(&ctx.pool, principal)
+        .await
+        .map_err(ApiError::from)?;
+    let updated = store::get(&mut scope, id).await.map_err(ApiError::from)?;
+    scope.commit().await.map_err(ApiError::from)?;
+    Ok(updated)
+}
 
 /// Keep the stored state and the runtime in step, for every tenant.
 ///

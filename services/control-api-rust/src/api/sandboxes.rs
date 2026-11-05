@@ -183,15 +183,19 @@ pub struct ActionRequest {
     pub action: String,
 }
 
-/// Run a lifecycle action.
+/// Run a lifecycle action, or move a recipe sandbox to the image its recipe built.
 pub async fn action(
     State(state): State<AppState>,
     auth: Auth,
     Path(id): Path<Uuid>,
     Json(body): Json<ActionRequest>,
 ) -> Result<Json<crate::domain::sandbox::Sandbox>, ApiError> {
+    if body.action == "update_image" {
+        let sandbox = sandbox_service::update_image(&state.services, &auth.principal, id).await?;
+        return Ok(Json(sandbox));
+    }
     let action = LifecycleAction::parse(&body.action).ok_or_else(|| {
-        ApiError::validation("Unknown action; expected start, stop or restart.")
+        ApiError::validation("Unknown action; expected start, stop, restart or update_image.")
     })?;
     let sandbox = sandbox_service::act(&state.services, &auth.principal, id, action).await?;
     Ok(Json(sandbox))

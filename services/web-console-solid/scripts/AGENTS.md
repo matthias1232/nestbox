@@ -8,8 +8,14 @@ headless Chromium against a running console. Nothing here is imported by `src/` 
 | `smoke.mjs` | The clicking smoke suite: signs in once, opens the `default` data center, runs the scenarios over CDP, and reports PASS/FAIL per step plus a screenshot under `/tmp/cc-smoke/`. A console error is printed one line each with its scenario and stack, in the scenario it appeared in, because the count alone does not say what broke. |
 | `smoke-scenarios.json` | The scenarios `smoke.mjs` runs: `{ name, path, wait?, login?, note?, steps }`, one step per action or assertion. `note` is a comment for a reader and is ignored by the runner. A scenario that needs a refusal creates it with an `eval` against `POST /api/v1/telemetry/ingest` (session cookie + CSRF token), because no console page refuses a destination on demand; scenario 21 and 22 do that with a random host per run. |
 | `shot.mjs` | One page as a PNG, with its visible text, requests, exceptions and console errors. |
+| `perf-probe.mjs` | The numbers for four routes (`/`, `/sandboxes/{desktop01}`, `/models`, `/traffic`): `domContentLoaded`, `load`, the largest JS chunk by bytes on the wire (gzip) and `performance.memory.usedJSHeapSize` after `PERF_IDLE_MS` (default 60 s) in a fresh tab with the cache disabled. Prints one Markdown table, writes JSON to `PERF_OUT`, and takes the 1440×900 login, home and public-site screenshots in `PERF_SHOTS`. It prints numbers and grades nothing: thresholds belong to the report, so a run never hides that a figure got worse. |
 | `check-help.mjs` | Validates `public/help/*.md` (front matter has title, slug, tags; the slug equals the file name; every `/docs/<slug>` link and every image path resolves) and writes `public/help/index.json`. Exits 1 with one line per problem. |
 | `copy-docs.mjs` | Copies the Swagger UI and ReDoc bundles into `dist/`. |
+
+Step kinds: `click`, `type`, `key`, `wait`, `expectText`, `expectNoText`, `expectSelector`, `eval`
+and `waitEval` (`{ expr, timeout, interval }`, default 15000 ms / 250 ms), which samples `expr`
+until it is true and, when it never turns true, fails with the last value it returned — the right
+step for a canvas that paints its first frame late, where a single `eval` only samples noise.
 
 Rules: a scenario asserts what the contract says (route, visible label, selector), never repairs
 a page, and runs before `20-member`, which keeps the member session it signs in with.

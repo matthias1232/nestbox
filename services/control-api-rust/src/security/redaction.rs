@@ -303,6 +303,54 @@ fn mask_opaque_runs(input: &str) -> String {
         classes.iter().filter(|present| **present).count() >= 2
     }
 
+    /// Whether `run` is a full content hash: exactly 64 lowercase hex digits.
+    ///
+    /// The builder names an image `nestbox-recipe/<name>:<content hash>`, and a
+    /// `sha256:` digest has the same shape. Both are identifiers, not secrets,
+    /// so the redactor must keep them.
+    fn is_content_hash(run: &str) -> bool {
+        let lower_hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+        run.len() == 64 && run.bytes().all(lower_hex)
+    }
+
+    /// Whether `prefix` is a label whose `:` may be followed by a content hash.
+    ///
+    /// Only the exact token before the colon counts: `sha256`, or an image name
+    /// under `nestbox-recipe/` with the character set the runner accepts.
+    fn labels_a_content_hash(prefix: &str) -> bool {
+        if prefix == "sha256" {
+            return true;
+        }
+        match prefix.strip_prefix("nestbox-recipe/") {
+            Some(name) => {
+                !name.is_empty()
+                    && name.len() <= 63
+                    && name.bytes().all(|byte| {
+                        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+                    })
+            }
+            None => false,
+        }
+    }
+
+    /// Whether the run starting at `start` is the content hash of an image name.
+    ///
+    /// The exemption is lexical position, not shape: the hash must follow the
+    /// colon of `nestbox-recipe/<name>:` or `sha256:` directly, with no space in
+    /// between. The same 64 hex characters anywhere else — after `token=`, or
+    /// bare — stay masked.
+    fn is_named_content_hash(chars: &[char], start: usize, run: &str) -> bool {
+        if !is_content_hash(run) || start == 0 || chars[start - 1] != ':' {
+            return false;
+        }
+        let mut word_start = start - 1;
+        while word_start > 0 && is_run_char(chars[word_start - 1]) {
+            word_start -= 1;
+        }
+        let prefix: String = chars[word_start..start - 1].iter().collect();
+        labels_a_content_hash(&prefix)
+    }
+
     let chars: Vec<char> = input.chars().collect();
     let mut out = String::with_capacity(input.len());
     let mut index = 0usize;
@@ -318,7 +366,7 @@ fn mask_opaque_runs(input: &str) -> String {
             index += 1;
         }
         let run: String = chars[start..index].iter().collect();
-        if looks_like_a_credential(&run) {
+        if looks_like_a_credential(&run) && !is_named_content_hash(&chars, start, &run) {
             out.push_str(MASK);
         } else {
             out.push_str(&run);
@@ -356,6 +404,11 @@ pub fn redact_json(value: &serde_json::Value) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The 64-character content hash the builder puts after an image name.
+    const HASH: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+    /// An image name in the shape the builder writes into the job log.
+    const IMAGE: &str = "nestbox-recipe/desktop-claude";
 
     #[test]
     fn a_key_value_pair_is_masked() {
@@ -457,6 +510,39 @@ mod tests {
         let out = redact(&format!("value {key} end"));
         assert!(!out.contains(key), "{out}");
         assert_eq!(out, format!("value {MASK} end"));
+    }
+
+    #[test]
+    fn a_built_image_tag_keeps_its_content_hash() {
+        // The job log must name the image it produced: the operator reads this
+        // line to learn the tag, so the hash cannot be masked.
+        let line = format!("Built {IMAGE}.");
+        assert_eq!(redact(&line), line);
+    }
+
+    #[test]
+    fn a_sha256_digest_is_readable_after_its_label() {
+        let line = format!("pushed manifest sha256:{HASH} for review");
+        assert_eq!(redact(&line), line);
+    }
+
+    #[test]
+    fn the_content_hash_exemption_is_the_exact_prefix_not_the_shape() {
+        // One letter off the prefix, and the same hash is a credential again.
+        let near_miss = format!("Built notnestbox-recipe/desktop-claude:{HASH}.");
+        assert!(!redact(&near_miss).contains(HASH), "{near_miss}");
+        // A space means the hash does not directly follow the label.
+        let spaced = format!("sha256: {HASH}");
+        assert!(!redact(&spaced).contains(HASH), "{spaced}");
+        // The runner writes lowercase hex; an uppercase run is not that shape.
+        let upper = format!("Built {IMAGE}:{}", HASH.to_ascii_uppercase());
+        assert!(!redact(&upper).contains(&HASH.to_ascii_uppercase()), "{upper}");
+    }
+
+    #[test]
+    fn a_content_hash_next_to_a_sensitive_key_is_still_masked() {
+        let line = format!("token={HASH}");
+        assert_eq!(redact(&line), format!("token={MASK}"));
     }
 
     #[test]

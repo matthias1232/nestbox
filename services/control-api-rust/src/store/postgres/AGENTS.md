@@ -28,7 +28,7 @@ the codebase where SQL appears.
 | File | Aggregate |
 |---|---|
 | `mod.rs` | Re-exports and shared row helpers, and `is_missing_function`: whether an error is SQLSTATE 42883, the only case a caller may answer with a fallback for a schema that predates a function (review finding F11) |
-| `sandboxes.rs` | Sandbox list, read, insert, status change, delete; `set_telemetry_mute` and `telemetry_mute` (recording mutes, B11). The insert writes `owner_user_id` in the same statement as the row: the policy that lets a member write only what is theirs (migration 0090) has no window for an unowned row |
+| `sandboxes.rs` | Sandbox list, read, insert, status change, delete; `set_telemetry_mute` and `telemetry_mute` (recording mutes, B11). `recipe_image_for_sandbox` and `recipe_images` join the recipe for the image a sandbox was built from, and `set_image` moves the stored reference and the spec's build fields after a rebuild. The insert writes `owner_user_id` in the same statement as the row: the policy that lets a member write only what is theirs (migration 0090) has no window for an unowned row |
 | `auth.rs` | Users, sessions, API tokens, scopes |
 | `policies.rs` | Policy documents, versions, network rules, drafts, the compiled rule-set hash, traffic windows (open, list, revoke, the environment's `max_window_minutes`) |
 | `egress.rs` | Compilation hash record, decisions, open windows for the decider, node token locator, deployment comparison |
@@ -41,7 +41,7 @@ the codebase where SQL appears.
 | `model_installs.rs` | One model on one node: reservation, state, provider link, its job |
 | `nodes.rs` | Nodes, the local node, seed marks, display fields, sandbox counts per node |
 | `node_gateway.rs` | A node's tunnel state and egress lock, the gateway columns a join writes, the credentials a node presents (`nodes` has no policy: unscoped reads) |
-| `jobs.rs` | Jobs, targets, schedules; `settle_interrupted` (pool, not scope: the boot has no principal) marks the given kinds' `pending`/`running` rows failed, for the jobs a restart killed |
+| `jobs.rs` | Jobs, targets, schedules; `settle_interrupted` (pool, not scope: the boot has no principal) marks the given kinds' `pending`/`running` rows failed, for the jobs a restart killed; each `UPDATE` names its own `environment_id` beside the scope's row-level policy |
 | `environments.rs` | Environments, clusters, nodes, overview counts |
 | `providers.rs` | Provider profiles, secret references; `set_endpoint` corrects the address once a server on a joined node reports where it is published |
 | `agent_packs.rs` | Baselines, agent packs, and the tool catalog (global data, no tenant filter) |

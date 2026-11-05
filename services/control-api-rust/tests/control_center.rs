@@ -874,3 +874,71 @@ async fn a_restart_settles_the_jobs_it_interrupted() {
     assert_eq!(status, "running", "a kind with its own settle is left alone");
     assert!(error.is_none(), "and it carries no reason it did not earn");
 }
+
+/// A settle reaches the jobs of every data center, not only those of the first.
+#[tokio::test]
+async fn a_settle_reaches_two_data_centers() {
+    let Some(pool) = pool().await else {
+        eprintln!("skipping: TEST_DATABASE_URL is not set");
+        return;
+    };
+    let ctx = context(&pool, std::env::temp_dir());
+    let suffix = tag();
+
+    // One pass first turns whatever an earlier test stranded into `failed`, so
+    // the count below is exactly the two jobs this test writes.
+    job_service::settle_interrupted(&ctx)
+        .await
+        .expect("the emptying settle");
+
+    // Two data centers below the platform organisation, each with one job that
+    // a restart would have stranded.
+    let organization: Uuid = sqlx::query_scalar(
+        "INSERT INTO organizations (name, slug, parent_id, kind)
+         VALUES ($1, $2, $3::uuid, 'customer') RETURNING id",
+    )
+    .bind(format!("Settle {suffix}"))
+    .bind(format!("cc-settle-{suffix}"))
+    .bind(PLATFORM_ORG)
+    .fetch_one(&pool)
+    .await
+    .expect("insert the customer");
+
+    let mut jobs = Vec::new();
+    for side in ["a", "b"] {
+        let environment: Uuid = sqlx::query_scalar(
+            "INSERT INTO environments (organization_id, name, slug)
+             VALUES ($1, $2, $3) RETURNING id",
+        )
+        .bind(organization)
+        .bind(format!("Settle {suffix} {side}"))
+        .bind(format!("settle-{side}-{suffix}"))
+        .fetch_one(&pool)
+        .await
+        .expect("insert the data center");
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO jobs (environment_id, kind, status, total, payload)
+             VALUES ($1, 'sandbox_bulk_action', 'running', 1, $2) RETURNING id",
+        )
+        .bind(environment)
+        .bind(json!({ "test": suffix }))
+        .fetch_one(&pool)
+        .await
+        .expect("a running job");
+        jobs.push((id, environment));
+    }
+
+    let settled = job_service::settle_interrupted(&ctx).await.expect("the settle");
+    assert_eq!(settled, 2, "one job in each data center is settled");
+
+    for (id, environment) in jobs {
+        let (status, row_environment): (String, Uuid) =
+            sqlx::query_as("SELECT status, environment_id FROM jobs WHERE id = $1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .expect("the job row");
+        assert_eq!(status, "failed", "the job of this data center ended too");
+        assert_eq!(row_environment, environment, "and kept its tenant");
+    }
+}
