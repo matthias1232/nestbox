@@ -5,13 +5,22 @@
 // mute. The quiet destinations (a refusal hidden, ignored or allowed, for ten minutes) are the
 // second persisted piece, in localStorage['nestbox:alert-quiet']: a view preference that expires
 // by itself. Ignored alerts, selections and toasts live in memory only.
+//
+// Since migration 0091 the account also carries the alert pop-up switch (`alertPopups`), so the
+// choice follows the person to another device instead of dying with this browser. localStorage is
+// then only a cache: it paints the first frame, and the server's answer replaces it once the
+// console has signed in.
 
-import { createContext, createEffect, createSignal, onCleanup, useContext } from 'solid-js';
+import { createContext, createEffect, createSignal, onCleanup, onMount, useContext } from 'solid-js';
 import { STORAGE_KEY, parse, serialize } from './uiPrefs.js';
+import * as alertsApi from '../api/alerts.js';
+import { request } from '../api/client.js';
+import { SHELLLESS, parsePath } from '../routing.js';
 import {
   destinationKey,
   isQuiet,
   nextQuietExpiry,
+  popupsFromServer,
   popupsUntil,
   pruneQuiet,
   QUIET_KEY,
@@ -77,6 +86,41 @@ function readStoredQuiet() {
   }
 }
 
+// ---- the account's copy of what the server has to know ---------------------------------
+
+/** The preference document of the signed-in person (`GET`/`PUT`, migration 0091). */
+const PREFERENCES_PATH = 'users/me/preferences';
+
+/** How often a pop-out window asks how many refusals are waiting, in milliseconds. */
+const POPOUT_COUNT_MS = 15000;
+
+/** A leading `(3) ` in the window title, which this console put there. */
+const TITLE_COUNT = /^\(\d+\)\s*/;
+
+/** Read the account's preferences; `{}` when the server has none stored yet. */
+async function readPreferences() {
+  const answer = await request(PREFERENCES_PATH);
+  return answer && typeof answer === 'object' ? answer : {};
+}
+
+/** Store preferences for the account. A failure leaves the cache in charge. */
+function writePreferences(patch) {
+  return request(PREFERENCES_PATH, { method: 'PUT', body: patch });
+}
+
+/** The window title without the count this console added, so a page keeps its own title. */
+function titleBase() {
+  const title = typeof document === 'undefined' ? '' : String(document.title || '');
+  return title.replace(TITLE_COUNT, '');
+}
+
+/** Write `(N) <page title>` into the window title; a count of zero leaves the page's own title. */
+function paintTitle(count) {
+  if (typeof document === 'undefined') return;
+  const next = count > 0 ? `(${count}) ${titleBase()}` : titleBase();
+  if (document.title !== next) document.title = next;
+}
+
 // Provide `useUi()` to the tree.
 export function UiProvider(props) {
   const initial = readStored();
@@ -136,7 +180,7 @@ export function UiProvider(props) {
 
   // Remember a pop-up choice and wake the console when a timed mute ends, so the bell and the
   // Alerts tab stop saying "muted" on their own, without a reload.
-  function choosePopups(value) {
+  function applyPopups(value) {
     setAlertPopups(value);
     if (popupTimer !== null) {
       timers.delete(popupTimer);
@@ -153,6 +197,68 @@ export function UiProvider(props) {
       timers.add(popupTimer);
     }
   }
+
+  // The operator's own choice: keep it here and hand it to the account as well, so the next
+  // device starts with it (migration 0091). A failed write is not an error the person can act
+  // on — the switch works either way, and the next change tries again.
+  function choosePopups(value) {
+    applyPopups(value);
+    writePreferences({ alertPopups: value }).catch(() => {});
+  }
+
+  // The account's copy is the truth; the cache above only painted the first frame. A server that
+  // does not answer (offline, signed out, an older installation) leaves the cache in charge, and
+  // an account that never stored a choice adopts this browser's, so a mute set before the server
+  // kept one is not silently dropped.
+  onMount(async () => {
+    try {
+      const stored = await readPreferences();
+      const server = popupsFromServer(stored.alertPopups);
+      if (server === null) {
+        writePreferences({ alertPopups: alertPopups() }).catch(() => {});
+      } else if (JSON.stringify(server) !== JSON.stringify(alertPopups())) {
+        applyPopups(server);
+      }
+    } catch {
+      // Signed out, offline or an installation without the route: localStorage stays the truth.
+    }
+  });
+
+  // A pop-out window has no topbar, so nothing would poll for it. It asks for the count itself,
+  // and every window writes that count into its title: with four windows open, every tab says
+  // whether something was refused, not only the one that carries the bell.
+  onMount(() => {
+    if (!SHELLLESS.has(parsePath(window.location.pathname).kind)) return;
+    let stopped = false;
+    const tick = async () => {
+      try {
+        const answer = await alertsApi.list({ window: '15m' });
+        if (!stopped) setAlertCount((answer?.items || []).length);
+      } catch {
+        // A window that cannot ask keeps the count it had.
+      }
+    };
+    tick();
+    const timer = setInterval(tick, POPOUT_COUNT_MS);
+    timers.add(timer);
+    onCleanup(() => {
+      stopped = true;
+      clearInterval(timer);
+      timers.delete(timer);
+    });
+  });
+
+  // The count in the title follows the bell, and a page that sets its own title later (a pop-out
+  // names its sandbox on mount) must not wipe it: watch the title element and re-apply.
+  createEffect(() => paintTitle(alertCount()));
+  onMount(() => {
+    if (typeof MutationObserver === 'undefined') return;
+    const node = document.querySelector('title');
+    if (!node) return;
+    const observer = new MutationObserver(() => paintTitle(alertCount()));
+    observer.observe(node, { childList: true, characterData: true, subtree: true });
+    onCleanup(() => observer.disconnect());
+  });
 
   let quietTimer = null;
 

@@ -1,8 +1,9 @@
 // The top bar: menu button, wordmark, the data-center picker, search, alerts, help and the user.
 //
-// The bell is a split control (U05): the bell itself opens the dock's Alerts tab as before; the
-// small ▾ opens the pop-up menu (on, mute for an hour, mute until turned on). Muted, the bell
-// draws the crossed bell, and a new refusal makes the count flash once — the count never stops.
+// The bell is a split control (U05): the bell itself opens the alert list under the bar (A15 — the
+// dock's Alerts tab is one click further in the footer of that list); the small ▾ opens the
+// pop-up menu (on, mute for an hour, mute until turned on). Muted, the bell draws the crossed
+// bell, and a new refusal makes the count flash once — the count never stops.
 import { Show, createEffect, createSignal, onCleanup } from 'solid-js';
 import { useSession } from '../../state/session.jsx';
 import { useUi } from '../../state/ui.jsx';
@@ -10,6 +11,7 @@ import ContextBar from '../tenants/ContextBar.jsx';
 import KeyHint from '../../components/KeyHint.jsx';
 import { Icon } from '../../components/icons.jsx';
 import { navigate, paths } from '../../routing.js';
+import AlertPopover from '../dock/AlertPopover.jsx';
 
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -18,6 +20,7 @@ export default function Topbar(props) {
   const ui = useUi();
   const [menuOpen, setMenuOpen] = createSignal(false);
   const [bellMenuOpen, setBellMenuOpen] = createSignal(false);
+  const [popoverOpen, setPopoverOpen] = createSignal(false);
   const [flash, setFlash] = createSignal(false);
   let userRoot;
   let bellRoot;
@@ -28,11 +31,16 @@ export default function Topbar(props) {
   function onDocClick(event) {
     if (menuOpen() && userRoot && !userRoot.contains(event.target)) setMenuOpen(false);
     if (bellMenuOpen() && bellRoot && !bellRoot.contains(event.target)) setBellMenuOpen(false);
+    // The popover lives inside the bell group, so a click in it counts as a click on the bell.
+    if (popoverOpen() && bellRoot && !bellRoot.contains(event.target)) setPopoverOpen(false);
   }
   function onDocKey(event) {
     if (event.key === 'Escape') {
+      // A dialog opened from the popover (the "forever" question) answers this Escape itself.
+      if (document.querySelector('.nb-dialog')) return;
       setMenuOpen(false);
       setBellMenuOpen(false);
+      setPopoverOpen(false);
     }
   }
   document.addEventListener('click', onDocClick);
@@ -79,7 +87,12 @@ export default function Topbar(props) {
         <button
           class="ghost cc-bell"
           aria-label={`Alerts, ${ui.alerts.count()} waiting`}
-          onClick={() => { ui.dock.setTab('alerts'); ui.dock.setOpen(true); }}
+          aria-haspopup="dialog"
+          aria-expanded={popoverOpen()}
+          onClick={() => {
+            setBellMenuOpen(false);
+            setPopoverOpen(!popoverOpen());
+          }}
         >
           <Show when={ui.alerts.popups() === 'off'} fallback={<Icon name="Bell" />}>
             <Icon name="BellOff" />
@@ -94,7 +107,10 @@ export default function Topbar(props) {
           aria-label="Alert pop-up settings"
           aria-haspopup="menu"
           aria-expanded={bellMenuOpen()}
-          onClick={() => setBellMenuOpen(!bellMenuOpen())}
+          onClick={() => {
+            setPopoverOpen(false);
+            setBellMenuOpen(!bellMenuOpen());
+          }}
         >
           <span aria-hidden="true">▾</span>
         </button>
@@ -113,6 +129,11 @@ export default function Topbar(props) {
               >Show pop-ups again · {ui.alerts.quietCount()}</button>
             </Show>
           </div>
+        </Show>
+        {/* The list of refusals, under the bell (A15). It covers the top right corner only; a
+            click outside or Escape closes it, and the dock's Alerts tab stays one line away. */}
+        <Show when={popoverOpen()}>
+          <AlertPopover onClose={() => setPopoverOpen(false)} />
         </Show>
       </div>
       <button class="ghost cc-icon-button" aria-label="Help" title="Help" onClick={() => ui.help.open()}><Icon name="Help" /></button>

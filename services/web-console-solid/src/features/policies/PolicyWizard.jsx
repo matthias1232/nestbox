@@ -1,6 +1,7 @@
 // The policy wizard: Network, DNS, Filesystem, Process and Landlock, Tools, Observation,
 // Review. Nothing is written before Finish; Review shows the compiled document first.
-// Props: policyId (edit), sandboxId (suggestions, assign, observation), onClose().
+// Props: policyId (edit), sandboxId (suggestions, assign, observation), onClose(). `?host=`,
+// `?port=` and `?protocol=` prefill one allow entry, which is how a blocked row opens it (A15).
 
 import { For, Show, createEffect, createMemo, createSignal, on, onMount } from 'solid-js';
 import Wizard from '../../components/Wizard.jsx';
@@ -17,8 +18,8 @@ import ObservationStep from './ObservationStep.jsx';
 import ReviewStep from './ReviewStep.jsx';
 import { dnsToPayload } from './policyForms.js';
 import {
-  applyPlan, dnsSuggestionsFrom, filesystemLists, newState, runPlan, setFilesystemLists,
-  stepsFor, suggestionsFrom, validateStep,
+  addAllow, applyPlan, dnsSuggestionsFrom, filesystemLists, newState, runPlan,
+  setFilesystemLists, stepsFor, suggestionsFrom, validateStep,
 } from './policyWizard.js';
 import '../../styles/policy-wizard.css';
 
@@ -74,6 +75,35 @@ function ToolsStep(props) {
   );
 }
 
+/**
+ * The address that opens the wizard with one blocked destination already allowed.
+ *
+ * The Policies page opens the wizard for `wizard=1&sandbox=<id>`; the wizard itself reads `host`,
+ * `port` and `protocol` from the same query (see its `onMount`), so a row that was refused becomes
+ * the rule it needs without retyping the destination (A15).
+ */
+export function policyWizardPath(sandboxId, destination = {}) {
+  const query = new URLSearchParams({ wizard: '1' });
+  if (sandboxId) query.set('sandbox', sandboxId);
+  if (destination.host) query.set('host', destination.host);
+  if (destination.port) query.set('port', String(destination.port));
+  if (destination.protocol) query.set('protocol', destination.protocol);
+  return `${paths.menu('policies')}?${query.toString()}`;
+}
+
+/**
+ * The allow list's protocol word for a value from a query string or a traffic row.
+ *
+ * A proxy alert says `tls` or `https`, which the list does not offer; a rule matches the host and
+ * the port either way, so anything unknown becomes `rest` rather than an option nobody can select.
+ */
+function wizardProtocol(protocol) {
+  const word = String(protocol || '').toLowerCase();
+  if (word === 'mcp' || word === 'jsonrpc') return word;
+  if (word === 'tcp' || word === 'udp') return 'tcp';
+  return 'rest';
+}
+
 // Loads the policy (when editing), walks the steps and applies the plan.
 export default function PolicyWizard(props) {
   const ui = useUi();
@@ -106,6 +136,24 @@ export default function PolicyWizard(props) {
     } catch (failure) {
       setLoadError(failure.message);
     }
+  });
+
+  // A blocked row opens the wizard with its destination already in the allow list (A15): the
+  // address carries host, port and protocol, and the Network step shows the entry the operator can
+  // adjust before anything is written. Read once, on the first render, like the page's own query.
+  onMount(() => {
+    const query = new URLSearchParams(window.location.search);
+    const host = (query.get('host') || '').trim();
+    if (!host) return;
+    const port = Number(query.get('port'));
+    setState((current) => ({
+      ...current,
+      spec: addAllow(current.spec, {
+        host,
+        port: Number.isFinite(port) && port > 0 ? port : undefined,
+        protocol: wizardProtocol(query.get('protocol')),
+      }),
+    }));
   });
 
   async function refreshPreview() {

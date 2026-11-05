@@ -66,7 +66,7 @@ half-faded lime bar with a floating square was unreadable on the Users page.
 | `dataTable.test.js` | Sort, filter, search, group and CSV behaviour, including nulls, dates and CSV quoting |
 | `dlpText.test.js` | Splitting a masked text into marked parts and recorded-only findings |
 | `liveTicker.test.js` | Bounded size, merging by key, time order and removal |
-| `QuickAllow.jsx` | Four buttons that allow one denied destination for 15 min, 1 h, 24 h or permanently |
+| `QuickAllow.jsx` | Four buttons that allow one denied destination for 15 min, 1 h, 24 h or — after one question — for good. The rule is a normal allow rule with an end, so the expiry job removes it and records `rule.expired`; it calls the API itself because it is a self-contained control in a row (A15) |
 
 Control Center placeholders (Wave 0; each renders a "coming in package" note until its package builds it, props in
 contract C15): `icons.jsx` (F02, the complete icon set), `IconButton`, `StatTile`, `Gauge`, `Sparkline`, `KeyHint`,
@@ -97,7 +97,7 @@ Control Center primitives (package F02; styles in `styles/primitives.css`):
 | `HelpTip.jsx` | A "?" button that opens the help drawer at an anchor |
 | `gauge.test.js`, `sparkline.test.js`, `tree.test.js`, `table.test.js` | Node tests for the helpers |
 F04: `CommandPalette.jsx` is the search dialog (props in, `onOpen(path)` out). Each row draws an `Icon` for its kind (X10). `palette.js` holds its pure logic (matching, grouping, filters, arrow movement, stale-answer counter); `palette.test.js` tests it.
-- `AlertPopup.jsx` — one refused destination with its answers, card or table row (F13); the card is V11: eyebrow `REFUSED · <age>` in `--bad`, one line `<sandbox> → <host>:<port> (<channel>, N×)`, frame `1px solid var(--bad)`, and the four answers `Allow 15 min` (primary) · `Allow site` · `Draft rule` · `Ignore`.
+- `AlertPopup.jsx` — one refused destination with its answers, card or table row (F13); the card is V11: eyebrow `REFUSED · <age>` in `--bad`, one line `<sandbox> → <host>:<port> (<channel>, N×)`, frame `1px solid var(--bad)`, and the four answers `Allow 15 min` (primary) · `Allow site` · `Draft rule` · `Ignore`. A caller that passes `onAllowExact`/`onOpenPolicy` gets those two answers as well, and only then (A15).
 `Allow site` sends `cover: 'site'` and releases `*.host` on every port, because a page
 is never one host (ADR 0069). With `onHide` the card also draws a `×` (`aria-label="Hide this pop-up"`) that hides this pop-up only, leaving the alert open and the bell counting (U05). `alertAnswers.js` holds the pure answer list (used by the table row), request bodies, and `reasonNote`, which says when a refusal came from OpenShell's policy resolver (`policy_dns_*`) rather than a Nestbox rule (tested).
 Topology (F16): `TopologyCanvas.jsx` is the layered SVG drawing with zoom, pan, traffic-window switch and legend;

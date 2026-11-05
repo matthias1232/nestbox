@@ -94,7 +94,7 @@ Three answers, and only three:
 | `useWindows.js` | The master switches: read the windows in force, open one, revoke one |
 | `MasterSwitches.jsx` | The switch panel (markup only): one card per channel, name and state, description, durations |
 | `useDecisions.js` | Denied targets, hide/show, allow-for-a-time, draft, and the request preview |
-| `DecisionsPanel.jsx` | The decisions table and the draft preview (markup only) |
+| `DecisionsPanel.jsx` | The decisions table and the draft preview (markup only). Each row answers a denial with `QuickAllow` (a rule with an end: 15 min, 1 h, 24 h or for good), `Draft rule`, or `Create policy`, which opens the wizard with that destination prefilled via `openPolicyWizard` (A15) |
 
 ## Control Center layout (F17)
 

@@ -39,6 +39,22 @@ export function popupsUntil(value, now = Date.now()) {
   return null;
 }
 
+/**
+ * The account's stored `alertPopups` in the shape this console stores, or null when the account
+ * has none yet.
+ *
+ * The server row (migration 0091) is the truth and `localStorage` is only its cache, so after
+ * sign-in the console adopts whatever the account says. An absent key means "never chosen": the
+ * caller keeps its cached choice and publishes it once, instead of overwriting a preference the
+ * operator had before the server kept one. A value the server should not have written is treated
+ * the same way as an absent one.
+ */
+export function popupsFromServer(value) {
+  if (value === 'on' || value === 'off') return value;
+  if (value && typeof value === 'object' && Number.isFinite(value.until)) return { until: value.until };
+  return null;
+}
+
 // ---- quiet destinations ------------------------------------------------------------------
 //
 // Answering a refusal, hiding one card, or pressing "Hide all" makes that destination quiet for

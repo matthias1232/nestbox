@@ -9,6 +9,7 @@ import {
   destinationKey,
   isQuiet,
   nextQuietExpiry,
+  popupsFromServer,
   popupsUntil,
   pruneQuiet,
   quietFor,
@@ -48,6 +49,26 @@ test('the end of a live timed setting is named, and only while it lasts', () => 
   assert.equal(popupsUntil('off', NOW), null);
   assert.equal(popupsUntil('on', NOW), null);
   assert.equal(popupsUntil({}, NOW), null);
+});
+
+// The account's copy (migration 0091): localStorage is the cache, the server row is what another
+// device starts with.
+test('the account value is read in the shapes this console stores', () => {
+  assert.equal(popupsFromServer('on'), 'on');
+  assert.equal(popupsFromServer('off'), 'off');
+  assert.deepEqual(popupsFromServer({ until: NOW }), { until: NOW });
+});
+
+test('an account with no choice yet answers null, so the cache is published instead', () => {
+  assert.equal(popupsFromServer(undefined), null);
+  assert.equal(popupsFromServer(null), null);
+  assert.equal(popupsFromServer({}), null);
+});
+
+test('a value the server should not have written never turns pop-ups on', () => {
+  assert.equal(popupsFromServer('maybe'), null);
+  assert.equal(popupsFromServer(true), null);
+  assert.equal(popupsFromServer({ until: 'later' }), null);
 });
 
 // ---- quiet destinations ------------------------------------------------------------------

@@ -156,7 +156,8 @@ verifies the node token in the service, with the same check that guards the node
 | `chat_live.rs` | The internal live report from the broker and the accounting proxy |
 | `privacy_exceptions.rs` | DLP exceptions: list, create, delete |
 | `privacy_refusal.rs` | A refusal without a finding, reported by the proxy |
-| `quick_allow.rs` | Allow rules with an end |
+| `quick_allow.rs` | Allow rules with an end: `POST /sandboxes/{id}/quick-allow`, `GET /sandboxes/{id}/quick-allow` (A15) |
+| `preferences.rs` | `GET`/`PUT /users/me/preferences`: the caller's own UI preferences (`alertPopups`), own row only, no permission beyond a session (A15) |
 
 Control Center routes (Wave 0 stubs; each handler calls a service that answers 500 "not built: <package>" until its package lands):
 

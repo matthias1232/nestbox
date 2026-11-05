@@ -37,7 +37,7 @@ what makes the workflow meaningful (ADR 0011).
 
 | File | Role |
 |---|---|
-| `PolicyWizard.jsx` | The `Wizard` page: loads the policy, walks the steps, runs `applyPlan`. Also holds the small Filesystem and Tools steps. |
+| `PolicyWizard.jsx` | The `Wizard` page: loads the policy, walks the steps, runs `applyPlan`. Also holds the small Filesystem and Tools steps. Exports `policyWizardPath(sandboxId, destination)` — the address a blocked row opens (`?wizard=1&sandbox=…&host=…&port=…&protocol=…`) — and reads that query on mount to prefill one allow entry (A15). |
 | `policyWizard.js` | Pure logic: `emptySpec`, `stepsFor`, `addAllow`, `removeEntry`, `setDns`, `setProcess`, `validateStep`, `applyPlan`, `runPlan`, suggestions. Tested in `policyWizard.test.js`. |
 | `NetworkStep.jsx` | Allow list table, quick add, suggestions from the last 24 h of decisions. |
 | `DnsStep.jsx` | Allow and block patterns; saved as DNS rules of the policy, not in the document. |
