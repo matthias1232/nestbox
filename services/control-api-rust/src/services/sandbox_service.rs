@@ -155,6 +155,7 @@ pub async fn list(
                 address: live.map(|facts| facts.ip.clone()).filter(|ip| !ip.is_empty()),
                 uptime_seconds: live.map(|facts| facts.uptime_seconds),
                 container_name: live.map(|facts| facts.container_name.clone()),
+                image_update_available: live.map(|facts| facts.image_update_available),
                 runtime_available,
                 sandbox,
             }

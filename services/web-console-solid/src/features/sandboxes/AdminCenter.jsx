@@ -264,8 +264,16 @@ export default function AdminCenter(props) {
         subtitle={
           sandbox() ? (
             <>
-              {sandbox().pack_key || 'pack'} · {sandbox().image || 'image'} · <span class="mono">{digest()}</span> ·{' '}
-              {sandbox().node_name || 'local'} · <span class="mono">{address()}</span>
+              {sandbox().pack_key || 'pack'} · {sandbox().image || 'image'} · <span class="mono">{digest()}</span>
+              <Show when={sandbox().runtime?.image_update_available}>
+                {' '}<span
+                  class="badge warn"
+                  title={`Running ${sandbox().runtime?.image_id || 'an unknown image'}, this node serves ${sandbox().runtime?.current_image_id || 'an unknown image'} now`}
+                >
+                  <i />restart to update
+                </span>
+              </Show>{' '}
+              · {sandbox().node_name || 'local'} · <span class="mono">{address()}</span>
             </>
           ) : null
         }

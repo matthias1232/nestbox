@@ -168,7 +168,7 @@ seconds instead of half an hour.
 |---|---|
 | `app/main.py` | The FastAPI adapter, the sandbox network, the egress wiring, and model serving |
 | `app/ca_bundle.py` | The CA and CA-bundle files a sandbox is given: built here, mounted read-only in every mode that uses the proxy, never in `direct` |
-| `app/images.py` | The one image allowlist shared by sandbox creation and the package catalogue |
+| `app/images.py` | The one image allowlist shared by sandbox creation and the package catalogue, and the running-versus-served image id comparison behind "restart to update" |
 | `app/catalogue.py` | Live package search and post-build verification: fixed scripts, validated query, throwaway container |
 | `app/stats.py` | One-shot `docker stats` samples and the poster loop |
 | `app/processes.py` | `docker top` for one sandbox |
@@ -190,6 +190,7 @@ seconds instead of half an hour.
 | `app/telemetry_shipper.py` | Reads the egress proxy's JSON access log from its container output and posts it as batches; the field map is pure, including the `would_deny` verdict |
 | `tests/test_terminal.py` | The pump and the frame rules, without FastAPI and without Docker (`python3 -m unittest discover -s tests -t .`) |
 | `tests/test_telemetry_shipper.py` | The access-log field map, the batch size cut, and the ship/drop/retry rule, without Docker |
+| `tests/test_images.py` | The image id comparison: same id is current, a different id means restart, and a missing id is unknown rather than outdated |
 | `Dockerfile` | Image build |
 
 ## Samples, processes, inventory

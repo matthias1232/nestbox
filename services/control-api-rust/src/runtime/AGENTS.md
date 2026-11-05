@@ -28,7 +28,7 @@ services can be tested against `FakeAdapter` without a container runtime.
 | File | Responsibility |
 |---|---|
 | `mod.rs` | The `RuntimeAdapter` trait (create, inspect, list, lifecycle, logs, exec, hardware, processes, inventory, build, model download/serve/stop, terminal), the `TerminalSocket` port, and its errors |
-| `http_runner.rs` | Adapter that speaks to the sandbox runner's internal API |
+| `http_runner.rs` | Adapter that speaks to the sandbox runner's internal API, including the running and served image ids the runner reports for a sandbox |
 | `fake.rs` | In-memory adapter for tests, including a terminal whose other end the test drives and a host load that carries a disk figure (`disk.total/used/free`) like the runner's |
 
 ## Extending

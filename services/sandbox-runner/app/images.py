@@ -1,4 +1,4 @@
-"""The images this node may start, and nothing else.
+"""The images this node may start, and whether a running one is still current.
 
 One module, because two callers need the same answer: the sandbox adapter and
 the package catalogue, which starts a baseline image to ask its package index a
@@ -37,3 +37,18 @@ def image_allowed(image: str) -> bool:
         or image.startswith(RECIPE_IMAGE_PREFIX)
         or (bool(ALLOWED_PREFIXES) and image.startswith(ALLOWED_PREFIXES))
     )
+
+
+def image_update_available(running_id: str, current_id: str) -> bool:
+    """Whether a running container predates what its image reference points at now.
+
+    Docker pins the image id into the container when it is created. Rebuilding
+    the same tag (a new pack build, a repulled `:local`) changes the id the
+    reference resolves to but leaves the running container on the old one, so
+    only a restart picks it up.
+
+    Both arguments are Docker ids such as `sha256:abc`. A missing id on either
+    side means "unknown", not "outdated": when the image is gone from the node
+    the console must not claim an update exists.
+    """
+    return bool(running_id) and bool(current_id) and running_id != current_id

@@ -31,6 +31,12 @@ struct RunnerSandbox {
     #[serde(default)]
     image: String,
     #[serde(default)]
+    image_id: String,
+    #[serde(default)]
+    current_image_id: String,
+    #[serde(default)]
+    image_update_available: bool,
+    #[serde(default)]
     pack_key: String,
     #[serde(default)]
     tool_profile: String,
@@ -61,6 +67,9 @@ impl From<RunnerSandbox> for RuntimeFacts {
             container_name: value.container_name,
             status: value.status,
             image: value.image,
+            image_id: value.image_id,
+            current_image_id: value.current_image_id,
+            image_update_available: value.image_update_available,
             pack_key: value.pack_key,
             tool_profile: value.tool_profile,
             ip: first.ip.clone(),
