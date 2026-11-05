@@ -1640,11 +1640,18 @@ mod tests {
 /// derived from (sandbox, time, destination, verdict), so reading the same log
 /// window twice stores each decision once.
 pub async fn pull_openshell_events(ctx: &ServiceContext) -> Result<u64, ApiError> {
-    let raw = ctx
-        .runtime
-        .openshell_events(90)
-        .await
-        .map_err(|error| ApiError::conflict(ErrorCode::SANDBOX_INVALID_STATE, error.to_string()))?;
+    // A runner that has not finished starting is not an event-pull failure. This
+    // pass runs in the same loop as the reconcile, which logs the same condition
+    // at debug and simply tries again in 30 s; the warning it used to produce
+    // ("OpenShell event pull failed") appeared at every restart for a runtime
+    // that answered a second later, which is noise an operator cannot act on.
+    let raw = match ctx.runtime.openshell_events(90).await {
+        Ok(raw) => raw,
+        Err(error) => {
+            tracing::debug!(error = %error, "OpenShell events are not readable yet");
+            return Ok(0);
+        }
+    };
     if raw.is_empty() {
         return Ok(0);
     }
