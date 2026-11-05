@@ -5,7 +5,13 @@
 //! ports. The pure function in `domain::deployment_plan` then validates and
 //! orders the result. There is no write on this path — the transaction is
 //! opened for the reads and committed without a change.
+//!
+//! The digest lookup is the one slow read on this path: the runner answers it
+//! with one Docker call per image. It therefore runs beside the per-sandbox
+//! database reads and under [`DIGEST_BUDGET`], and an image the node has not
+//! named by then is planned as `unknown` rather than waited for.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -19,12 +25,23 @@ use crate::domain::deployment_plan::{
     PlannedSandbox,
 };
 use crate::domain::job::{JobKind, TargetState};
+use crate::domain::runtime::NodeImageFact;
 use crate::domain::sandbox::{SandboxHealth, SandboxStatus};
 use crate::error::{ApiError, ErrorCode};
+use crate::runtime::RuntimeAdapter;
 use crate::store::TenantScope;
 use crate::store::postgres::agent_packs as pack_store;
 use crate::store::postgres::jobs as job_store;
 use crate::store::postgres::sandboxes as sandbox_store;
+
+/// How long a plan waits for the node to name the digests of its images.
+///
+/// The answer has to arrive inside two seconds including the database reads that
+/// run beside it, so the node gets this much of that budget. The runner needs one
+/// Docker call per image — five seconds for fifty images on the test box — so a
+/// plan that waited for the whole list would be slower than a person's patience
+/// and would still not be a promise: the create path pins the digest itself.
+const DIGEST_BUDGET: Duration = Duration::from_millis(1500);
 
 /// One sandbox in a plan request.
 ///
@@ -130,11 +147,12 @@ pub async fn plan(
         .await
         .map_err(ApiError::from)?;
 
-    // One read of the node's image list, used to pin a local tag to the image id
-    // the runtime actually holds. A runtime that cannot report images is not an
-    // error here: the plan then has no digest for an unpinned image and refuses.
-    let images = ctx.runtime.images().await.unwrap_or_default();
+    // The node's image list is what pins a local tag to the id the runtime really
+    // holds. It is the slowest read here, so it starts first and is awaited last:
+    // the per-sandbox reads below run while the runner works (ADR 0071).
+    let lookup = named_images(ctx.runtime.clone(), DIGEST_BUDGET);
 
+    let mut pending: Vec<(usize, String)> = Vec::new();
     let mut resolved = Vec::with_capacity(request.sandboxes.len());
     for entry in &request.sandboxes {
         let role = PlanRole::parse(entry.role.trim())
@@ -162,16 +180,17 @@ pub async fn plan(
             requested_image.to_string()
         };
         let (image, reference_digest) = split_digest(&reference);
-        let digest = reference_digest
-            .or_else(|| {
-                entry
-                    .image_digest
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .map(str::to_string)
-            })
-            .or_else(|| digest_on_node(&images, &image));
+        let digest = reference_digest.or_else(|| {
+            entry
+                .image_digest
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        });
+        if digest.is_none() {
+            pending.push((resolved.len(), image.clone()));
+        }
 
         let tools = if !entry.tools.is_empty() {
             entry.tools.clone()
@@ -227,6 +246,11 @@ pub async fn plan(
     // Read-only: the commit ends the transaction and changes nothing.
     scope.commit().await.map_err(ApiError::from)?;
 
+    // Whatever the node named by now; `None` means it did not answer inside the
+    // budget, and every pending digest is planned as `unknown`.
+    let images = lookup.await.ok().flatten();
+    deployment_plan::pin_digests(&mut resolved, &pending, images.as_deref());
+
     let input = PlanInput {
         sandboxes: resolved,
         bindings: request.bindings,
@@ -234,6 +258,35 @@ pub async fn plan(
     Ok(match deployment_plan::plan(&input) {
         Ok(plan) => plan,
         Err(errors) => DeploymentPlan::refused(errors),
+    })
+}
+
+/// Ask the node for its images, and give up after `budget`.
+///
+/// Spawned so the plan's database reads run while the runner works: the answer
+/// costs the slower of the two instead of their sum. `None` is the honest answer
+/// of a node that did not answer — a runtime that cannot report images returns it
+/// immediately, which is why a plan on such a node still says `unknown` instead
+/// of failing.
+fn named_images(
+    runtime: Arc<dyn RuntimeAdapter>,
+    budget: Duration,
+) -> tokio::task::JoinHandle<Option<Vec<NodeImageFact>>> {
+    tokio::spawn(async move {
+        match tokio::time::timeout(budget, runtime.images()).await {
+            Ok(Ok(images)) => Some(images),
+            Ok(Err(error)) => {
+                tracing::debug!(%error, "the node did not report its images; digests stay unknown");
+                None
+            }
+            Err(_) => {
+                tracing::debug!(
+                    budget_ms = budget.as_millis(),
+                    "the node did not report its images in time; digests stay unknown"
+                );
+                None
+            }
+        }
     })
 }
 
@@ -460,6 +513,9 @@ fn checked_for_run(plan: &DeploymentPlan) -> Result<Vec<PlannedSandbox>, ApiErro
                 role: sandbox.role,
                 pack_key: sandbox.pack_key.clone(),
                 image: sandbox.image.clone(),
+                // Passed through unchanged, `unknown` included: the same rule
+                // that accepted the plan decides again here, and `create_request`
+                // sends no pin for the placeholder.
                 digest: Some(sandbox.digest.clone()),
                 tools: sandbox.tools.clone(),
                 ports: sandbox.ports.clone(),
@@ -495,7 +551,7 @@ fn create_request(sandbox: &PlannedSandbox) -> sandbox_service::CreateSandbox {
         name: sandbox.name.clone(),
         pack_key: sandbox.pack_key.clone(),
         image: sandbox.image.clone(),
-        image_digest: Some(sandbox.digest.clone()),
+        image_digest: pin_of(sandbox),
         command: Vec::new(),
         memory_limit: sandbox.spec.memory_limit.clone(),
         cpu_limit: sandbox.spec.cpu_limit,
@@ -928,18 +984,24 @@ fn split_digest(reference: &str) -> (String, Option<String>) {
     }
 }
 
-/// The digest the runtime reports for a tag, when it reports one.
-fn digest_on_node(images: &[crate::domain::runtime::NodeImageFact], image: &str) -> Option<String> {
-    images
-        .iter()
-        .find(|fact| fact.image == image)
-        .map(|fact| fact.id.trim().to_string())
-        .filter(|id| id.starts_with("sha256:"))
+/// The pin to send for a planned sandbox, or `None` while the digest is the
+/// `unknown` placeholder the node did not answer for.
+///
+/// Create refuses a floating tag without a digest at create time, so a sandbox
+/// that reaches here without a pin is a `:local` image — the one reference the
+/// create path accepts unpinned.
+fn pin_of(sandbox: &PlannedSandbox) -> Option<String> {
+    if deployment_plan::is_unknown_digest(&sandbox.digest) {
+        None
+    } else {
+        Some(sandbox.digest.clone())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::http_runner::HttpRunner;
 
     #[test]
     fn a_reference_may_carry_its_digest() {
@@ -956,15 +1018,41 @@ mod tests {
         assert_eq!(pin, None);
     }
 
+    #[tokio::test]
+    async fn a_node_that_does_not_answer_inside_the_budget_is_not_waited_for() {
+        // A port that accepts the connection and never answers is what a runner
+        // under load looks like. The plan must not wait for it beyond the
+        // budget: that bound is why the answer arrives inside two seconds.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+        let address = listener.local_addr().expect("the bound port");
+        let runtime: Arc<dyn RuntimeAdapter> =
+            Arc::new(HttpRunner::new(format!("http://{address}"), "test-network"));
+        let started = std::time::Instant::now();
+        let images = named_images(runtime, Duration::from_millis(200))
+            .await
+            .ok()
+            .flatten();
+        let waited = started.elapsed();
+        assert!(images.is_none(), "a silent node names no image");
+        assert!(
+            waited >= Duration::from_millis(200),
+            "the lookup gave up before its budget: {waited:?}"
+        );
+        assert!(
+            waited < Duration::from_secs(2),
+            "the lookup outlived the plan's two seconds: {waited:?}"
+        );
+        drop(listener);
+    }
+
     #[test]
-    fn a_node_image_id_pins_its_tag() {
-        let fact = crate::domain::runtime::NodeImageFact {
-            image: "nestbox-hermes:local".into(),
-            id: format!("sha256:{}", "c".repeat(64)),
-            size: 0,
-        };
-        assert!(digest_on_node(&[fact], "nestbox-hermes:local").is_some());
-        assert!(digest_on_node(&[], "nestbox-hermes:local").is_none());
+    fn an_unknown_digest_is_no_pin_for_create() {
+        let mut sandboxes = planned();
+        let sandbox = &mut sandboxes[0];
+        sandbox.digest = deployment_plan::UNKNOWN_DIGEST.into();
+        assert_eq!(pin_of(sandbox), None, "a placeholder is not a pin");
+        sandbox.digest = format!("sha256:{}", "c".repeat(64));
+        assert_eq!(pin_of(sandbox).as_deref(), Some(sandbox.digest.as_str()));
     }
 
     /// A two-step plan through the pure function, which needs nothing else.
@@ -1026,6 +1114,29 @@ mod tests {
             .map(|sandbox| sandbox.name.as_str())
             .collect();
         assert_eq!(names, vec!["gateway-01", "hermes-01"]);
+    }
+
+    #[test]
+    fn a_plan_whose_digest_the_node_had_not_named_passes_the_second_check() {
+        // The console sends the answered plan back. A `:local` image whose digest
+        // was `unknown` must survive the second check, or Create would refuse a
+        // plan the console just showed as valid — and create sends no pin for it.
+        let mut planned = planned();
+        planned[1].image = "nestbox-hermes:local".into();
+        planned[1].digest = deployment_plan::UNKNOWN_DIGEST.into();
+        planned[1].image_ref = "nestbox-hermes:local@unknown".into();
+        let input = DeploymentPlan {
+            valid: true,
+            errors: Vec::new(),
+            sandboxes: planned,
+        };
+        let checked = checked_for_run(&input).expect("checked");
+        assert_eq!(checked[1].digest, deployment_plan::UNKNOWN_DIGEST);
+        assert_eq!(
+            create_request(&checked[1]).image_digest,
+            None,
+            "no fake pin"
+        );
     }
 
     #[test]

@@ -11,6 +11,16 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::domain::runtime::NodeImageFact;
+
+/// What a plan says for a digest the node had not named when the plan was built.
+///
+/// The service asks the node for its images under a budget; a runner that needs
+/// longer than that (one Docker call per image) leaves the digest unknown. A plan
+/// then says so instead of guessing or waiting: the console shows it, `run` sends
+/// no pin for it, and create pins what it can itself.
+pub const UNKNOWN_DIGEST: &str = "unknown";
+
 /// What a sandbox in a plan does: the gateway others go through, or an agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -113,7 +123,8 @@ pub struct PlanSandboxInput {
     pub pack_key: String,
     /// The image reference without a digest.
     pub image: String,
-    /// The pin, when the service resolved one.
+    /// The pin, when the service resolved one; [`UNKNOWN_DIGEST`] when the node
+    /// had not named one within its budget.
     pub digest: Option<String>,
     /// Tools the image is expected to carry.
     pub tools: Vec<String>,
@@ -145,9 +156,11 @@ pub struct PlannedSandbox {
     pub pack_key: String,
     /// The image reference without its digest.
     pub image: String,
-    /// The digest the image is pinned to.
+    /// The digest the image is pinned to, or [`UNKNOWN_DIGEST`] when the node
+    /// had not named one within the plan's budget.
     pub digest: String,
-    /// `image@digest`, the reference the runtime pulls.
+    /// `image@digest`, the reference the runtime pulls; `image@unknown` while the
+    /// digest is the placeholder, so the console shows what is missing.
     pub image_ref: String,
     /// The tools the image is expected to carry.
     pub tools: Vec<String>,
@@ -357,6 +370,54 @@ fn problem(code: &str, message: impl Into<String>, sandbox: Option<String>) -> P
     }
 }
 
+/// Fill the digests of the sandboxes whose reference and request named none.
+///
+/// `pending` holds `(index, image)` for each such sandbox, in the order the
+/// service built them, and `images` is the node's answer. A node that answered
+/// and does not hold the image leaves the sandbox without a digest — "this node
+/// does not have it" is a plan error, not a missing pin — while a node that did
+/// not answer at all gets [`UNKNOWN_DIGEST`], which the console shows and `run`
+/// treats as no pin. Pure, so both cases are testable without a runner.
+pub fn pin_digests(
+    sandboxes: &mut [PlanSandboxInput],
+    pending: &[(usize, String)],
+    images: Option<&[NodeImageFact]>,
+) {
+    for (index, image) in pending {
+        let Some(sandbox) = sandboxes.get_mut(*index) else {
+            continue;
+        };
+        sandbox.digest = match images {
+            Some(images) => digest_on_node(images, image),
+            None => Some(UNKNOWN_DIGEST.to_string()),
+        };
+    }
+}
+
+/// The image id the node reports for one reference, when it reports a usable one.
+fn digest_on_node(images: &[NodeImageFact], image: &str) -> Option<String> {
+    images
+        .iter()
+        .find(|fact| fact.image == image)
+        .map(|fact| fact.id.trim().to_string())
+        .filter(|id| is_digest(id))
+}
+
+/// Whether a digest is the placeholder for one the node did not name in time.
+pub fn is_unknown_digest(value: &str) -> bool {
+    value.trim().eq_ignore_ascii_case(UNKNOWN_DIGEST)
+}
+
+/// Whether the image is a local build, the one case create accepts without a pin.
+fn is_local_tag(image: &str) -> bool {
+    image
+        .split('@')
+        .next()
+        .unwrap_or(image)
+        .trim()
+        .ends_with(":local")
+}
+
 /// Whether a digest is `sha256:` plus 64 hexadecimal characters.
 fn is_digest(value: &str) -> bool {
     match value.strip_prefix("sha256:") {
@@ -392,6 +453,20 @@ fn validate_image(name: &str, sandbox: &PlanSandboxInput, errors: &mut Vec<PlanE
     }
     match sandbox.digest.as_deref().map(str::trim) {
         Some(digest) if is_digest(digest) => {}
+        // The node had not named a digest when the plan was built. A locally
+        // built image is the one case `sandbox_service::create` accepts without
+        // a pin (`:local` is the marker), so the plan stays valid and shows the
+        // placeholder; every other reference would be refused at create and is
+        // refused here with the same code.
+        Some(digest) if is_unknown_digest(digest) && is_local_tag(image) => {}
+        Some(digest) if is_unknown_digest(digest) => errors.push(problem(
+            "image_not_pinned",
+            format!(
+                "Sandbox '{name}' has no digest: the node did not name one within the plan's \
+                 budget and '{image}' is not a :local image. Retry the plan or pin image_digest."
+            ),
+            Some(name.to_string()),
+        )),
         Some(_) => errors.push(problem(
             "image_not_pinned",
             format!(
@@ -541,6 +616,100 @@ mod tests {
         })
         .unwrap_err();
         assert!(errors.iter().any(|error| error.code == "image_not_pinned"));
+    }
+
+    #[test]
+    fn an_unknown_digest_is_shown_for_a_local_image() {
+        // The runner did not answer within the budget; a locally built image is
+        // the one reference create accepts without a pin, so the plan stays
+        // usable and says out loud that it does not know the digest.
+        let mut entry = sandbox("box", PlanRole::Agent);
+        entry.image = "nestbox-hermes:local".into();
+        entry.digest = Some(UNKNOWN_DIGEST.into());
+        let plan = plan(&PlanInput {
+            sandboxes: vec![entry],
+            bindings: vec![],
+        })
+        .expect("a local image needs no pin");
+        assert_eq!(plan.sandboxes[0].digest, UNKNOWN_DIGEST);
+        assert_eq!(plan.sandboxes[0].image_ref, "nestbox-hermes:local@unknown");
+    }
+
+    #[test]
+    fn an_unknown_digest_on_a_floating_tag_is_refused_like_a_missing_one() {
+        let mut entry = sandbox("box", PlanRole::Agent);
+        entry.image = "ghcr.io/nestbox/hermes:1.4".into();
+        entry.digest = Some(UNKNOWN_DIGEST.into());
+        let errors = plan(&PlanInput {
+            sandboxes: vec![entry],
+            bindings: vec![],
+        })
+        .unwrap_err();
+        assert!(errors.iter().any(|error| error.code == "image_not_pinned"));
+    }
+
+    #[test]
+    fn a_node_that_does_not_answer_marks_every_pending_digest_unknown() {
+        let mut sandboxes = vec![
+            sandbox("one", PlanRole::Agent),
+            sandbox("two", PlanRole::Agent),
+        ];
+        for entry in &mut sandboxes {
+            entry.digest = None;
+        }
+        let pending = vec![(0, "nestbox-hermes:local".to_string())];
+        pin_digests(&mut sandboxes, &pending, None);
+        assert_eq!(sandboxes[0].digest.as_deref(), Some(UNKNOWN_DIGEST));
+        assert_eq!(
+            sandboxes[1].digest, None,
+            "a sandbox nobody asked about stays"
+        );
+    }
+
+    #[test]
+    fn a_node_that_answers_pins_the_tag_and_leaves_a_missing_image_unpinned() {
+        let mut sandboxes = vec![
+            sandbox("held", PlanRole::Agent),
+            sandbox("missing", PlanRole::Agent),
+        ];
+        for entry in &mut sandboxes {
+            entry.digest = None;
+        }
+        let images = vec![NodeImageFact {
+            image: "nestbox-hermes:local".into(),
+            id: digest(),
+            size: 1,
+        }];
+        let pending = vec![
+            (0, "nestbox-hermes:local".to_string()),
+            (1, "nestbox-nope:local".to_string()),
+        ];
+        pin_digests(&mut sandboxes, &pending, Some(&images));
+        assert_eq!(sandboxes[0].digest.as_deref(), Some(digest().as_str()));
+        assert_eq!(
+            sandboxes[1].digest, None,
+            "the node answered and does not hold it: a plan error, not a placeholder"
+        );
+    }
+
+    #[test]
+    fn only_a_sha256_id_pins_a_tag() {
+        let pinned = NodeImageFact {
+            image: "nestbox-hermes:local".into(),
+            id: digest(),
+            size: 0,
+        };
+        assert!(digest_on_node(std::slice::from_ref(&pinned), "nestbox-hermes:local").is_some());
+        assert!(digest_on_node(&[], "nestbox-hermes:local").is_none());
+        let unfinished = NodeImageFact {
+            image: "nestbox-hermes:local".into(),
+            id: "sha256:".into(),
+            size: 0,
+        };
+        assert!(
+            digest_on_node(&[unfinished], "nestbox-hermes:local").is_none(),
+            "an id that is not a digest is not a pin"
+        );
     }
 
     #[test]
