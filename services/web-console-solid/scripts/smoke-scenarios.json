@@ -707,13 +707,13 @@
     "login": "member",
     "steps": [
       {
-        "expectSelector": ".wb-box"
+        "expectSelector": ".wb-boxes"
       },
       {
-        "eval": "document.querySelectorAll('.wb-box').length === 1"
+        "eval": "document.querySelectorAll('.wb-box').length === 0"
       },
       {
-        "expectText": "desktop-01"
+        "expectNoText": "desktop-01"
       }
     ]
   }
