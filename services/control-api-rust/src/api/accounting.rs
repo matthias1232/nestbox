@@ -191,12 +191,12 @@ pub async fn purge(
 
 /// The token the accounting proxy presents.
 fn ingest_token() -> Option<String> {
-    if let Ok(path) = std::env::var("NESTBOX_ACCOUNTING_TOKEN_FILE") {
-        if let Ok(value) = std::fs::read_to_string(&path) {
-            let value = value.trim().to_string();
-            if !value.is_empty() {
-                return Some(value);
-            }
+    if let Ok(path) = std::env::var("NESTBOX_ACCOUNTING_TOKEN_FILE")
+        && let Ok(value) = std::fs::read_to_string(&path)
+    {
+        let value = value.trim().to_string();
+        if !value.is_empty() {
+            return Some(value);
         }
     }
     std::env::var("NESTBOX_ACCOUNTING_TOKEN")
