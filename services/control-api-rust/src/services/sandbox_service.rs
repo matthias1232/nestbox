@@ -25,6 +25,7 @@ use crate::domain::sandbox::{
 use crate::domain::telemetry::LiveEvent;
 use crate::error::{ApiError, ErrorCode, StoreError};
 use crate::store::TenantScope;
+use crate::store::postgres::egress as egress_store;
 use crate::store::postgres::environments as env_store;
 use crate::store::postgres::sandboxes as store;
 
@@ -541,9 +542,15 @@ pub fn own_proxy_hosts() -> Vec<String> {
 /// runtime is how a container in an inspecting mode ended up with an address it
 /// could not resolve — DNS failed before any policy could speak, and the mode
 /// that reads TLS looked like an outage.
-pub fn egress_proxy_url_for(mode: &str) -> String {
+pub fn egress_proxy_url_for(mode: &str, hop_port: Option<u16>) -> String {
     if crate::runtime::http_runner::runtime_for(mode) == "openshell" {
-        openshell_proxy_url()
+        match hop_port {
+            Some(port) => openshell_proxy_url_for_port(port),
+            // A gateway sandbox without a port keeps the pre-pool address. It
+            // cannot reach the proxy (no policy grants 18087), which is a loud
+            // failure rather than a silent identity of `null` (ADR 0072).
+            None => openshell_proxy_url(),
+        }
     } else {
         docker_egress_proxy_url()
     }
@@ -562,6 +569,35 @@ pub fn openshell_runtime() -> bool {
 /// `deploy/docker-compose.yml`.
 pub const DEFAULT_OPENSHELL_PROXY: &str = "http://host.openshell.internal:18087";
 
+/// The first port of the per-sandbox gateway hop pool (ADR 0072).
+///
+/// The range must match `deploy/docker-compose.yml` (the publish rule),
+/// `services/egress-proxy/envoy.yaml` (the listener's additional addresses),
+/// `services/egress-proxy/extensions/mcp.lua` (the port it reports) and
+/// migration 0091 (the allocator).
+pub const HOP_PORT_FIRST: u16 = 18100;
+
+/// The last port of the per-sandbox gateway hop pool, inclusive.
+pub const HOP_PORT_LAST: u16 = 18163;
+
+/// The host a gateway sandbox reaches its egress proxy on.
+///
+/// The port is per sandbox; only the host comes from the deploy-wide value.
+pub fn openshell_proxy_host() -> String {
+    let url = openshell_proxy_url();
+    let without_scheme = url.split("://").nth(1).unwrap_or(&url);
+    let authority = without_scheme.split('/').next().unwrap_or(without_scheme);
+    match authority.rsplit_once(':') {
+        Some((host, _)) if !host.is_empty() => host.to_string(),
+        _ => authority.to_string(),
+    }
+}
+
+/// The egress proxy URL for one gateway sandbox, on its own pool port.
+fn openshell_proxy_url_for_port(port: u16) -> String {
+    format!("http://{}:{}", openshell_proxy_host(), port)
+}
+
 /// The host and port of the OpenShell proxy, for the policy allow rule.
 ///
 /// A sandbox cannot open a connection to the proxy unless the gateway policy
@@ -573,14 +609,8 @@ pub const DEFAULT_OPENSHELL_PROXY: &str = "http://host.openshell.internal:18087"
 /// whose gateway sandboxes are still running it would grant the policy a hop
 /// (`egress-proxy:3128`) that the gateway sandbox never uses. The gateway policy
 /// is about gateway sandboxes, so it names the gateway's address.
-pub fn openshell_proxy_endpoint() -> (String, u16) {
-    let url = openshell_proxy_url();
-    let without_scheme = url.split("://").nth(1).unwrap_or(&url);
-    let authority = without_scheme.split('/').next().unwrap_or(without_scheme);
-    match authority.rsplit_once(':') {
-        Some((host, port)) => (host.to_string(), port.parse::<u16>().unwrap_or(18087)),
-        None => (authority.to_string(), 18087),
-    }
+pub fn openshell_proxy_endpoint(hop_port: u16) -> (String, u16) {
+    (openshell_proxy_host(), hop_port)
 }
 
 /// Keep the inference endpoint out of the proxy.
@@ -780,10 +810,33 @@ pub fn egress_environment_for(
 pub fn sandbox_proxy_url(
     mode: crate::domain::policy::EgressMode,
     exit: Option<&crate::domain::proxy::Proxy>,
+    hop_port: Option<u16>,
 ) -> Option<String> {
     match mode {
         crate::domain::policy::EgressMode::Direct => exit.map(|proxy| proxy.url()),
-        _ => Some(egress_proxy_url_for(mode.as_str())),
+        _ => Some(egress_proxy_url_for(mode.as_str(), hop_port)),
+    }
+}
+
+/// Allocate a gateway sandbox's own proxy port, or refuse with a clear 409.
+///
+/// The pool is per node and finite; running out is an operator problem (delete a
+/// gateway sandbox), not a database failure, so it is answered as a conflict and
+/// the create transaction rolls back.
+pub async fn allocate_hop_port(
+    scope: &mut TenantScope<'_>,
+    sandbox_id: Uuid,
+    node_id: Uuid,
+) -> Result<u16, ApiError> {
+    match egress_store::allocate_hop_port(scope, sandbox_id, node_id)
+        .await
+        .map_err(ApiError::from)?
+    {
+        Some(port) => Ok(port),
+        None => Err(ApiError::conflict(
+            ErrorCode::PORT_POOL_EXHAUSTED,
+            "Every gateway proxy port on this node is in use. Delete a gateway sandbox and try again.",
+        )),
     }
 }
 
@@ -954,7 +1007,8 @@ pub async fn create(
     // Per sandbox, not per deploy: the mode the caller asked for decides the
     // runtime, and the runtime decides which address can be resolved (see
     // `egress_proxy_url_for`).
-    let egress_proxy = egress_proxy_url_for(requested_mode.as_deref().unwrap_or("forward_proxy"));
+    let mode_name = requested_mode.as_deref().unwrap_or("forward_proxy");
+    let mut egress_proxy = egress_proxy_url_for(mode_name, None);
 
     let login = request.login.clone().filter(|value| !value.is_empty());
     if let Some(mode) = login.as_deref() {
@@ -1022,6 +1076,17 @@ pub async fn create(
     )
     .await
     .map_err(ApiError::from)?;
+
+    // A gateway sandbox is identified by its own proxy port (ADR 0072). The row
+    // exists now, so the allocator can record the assignment; the port is written
+    // into the spec too, because that is what a recreate reads.
+    if gateway_id.is_some() && crate::runtime::http_runner::runtime_for(mode_name) == "openshell" {
+        let port = allocate_hop_port(&mut scope, sandbox.id, node.id).await?;
+        egress_proxy = egress_proxy_url_for(mode_name, Some(port));
+        egress_store::set_spec_egress_proxy(&mut scope, sandbox.id, &egress_proxy)
+            .await
+            .map_err(ApiError::from)?;
+    }
 
     // The creator owns the sandbox: they manage it from start to end, and other users
     // (not admins) do not see it. It is written by the insert above, so the row is never
@@ -1669,17 +1734,20 @@ mod tests {
     }
 
     #[test]
-    fn the_gateway_policy_hop_is_the_gateway_address_when_the_runtime_is_unset() {
+    fn the_gateway_policy_hop_is_the_sandbox_port_on_the_gateway_host() {
         // The deploy-wide default runtime may be Docker while gateway sandboxes
         // keep running. The old code asked `egress_proxy_url()`, so on such a box
         // the policy granted `egress-proxy:3128`, a hop the gateway never uses.
+        // The host still comes from the gateway URL; the port is the sandbox's
+        // own pool port (ADR 0072).
         let saved_runtime = std::env::var("NESTBOX_SANDBOX_RUNTIME").ok();
         let saved_proxy = std::env::var("NESTBOX_OPENSHELL_PROXY_URL").ok();
         unsafe {
             std::env::remove_var("NESTBOX_SANDBOX_RUNTIME");
             std::env::remove_var("NESTBOX_OPENSHELL_PROXY_URL");
         }
-        let endpoint = openshell_proxy_endpoint();
+        let endpoint = openshell_proxy_endpoint(HOP_PORT_FIRST);
+        let url = openshell_proxy_url_for_port(HOP_PORT_FIRST);
         unsafe {
             if let Some(value) = saved_runtime {
                 std::env::set_var("NESTBOX_SANDBOX_RUNTIME", value);
@@ -1688,7 +1756,19 @@ mod tests {
                 std::env::set_var("NESTBOX_OPENSHELL_PROXY_URL", value);
             }
         }
-        assert_eq!(endpoint, ("host.openshell.internal".to_string(), 18087));
+        assert_eq!(
+            endpoint,
+            ("host.openshell.internal".to_string(), HOP_PORT_FIRST)
+        );
+        assert_eq!(url, "http://host.openshell.internal:18100");
+    }
+
+    #[test]
+    fn the_pool_is_the_range_the_listener_publishes() {
+        assert_eq!(HOP_PORT_FIRST, 18100);
+        assert_eq!(HOP_PORT_LAST, 18163);
+        // 64 ports, one per gateway sandbox on a node.
+        assert_eq!(usize::from(HOP_PORT_LAST - HOP_PORT_FIRST + 1), 64);
     }
 
     #[test]
@@ -1970,17 +2050,21 @@ mod tests {
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
         };
-        let url = sandbox_proxy_url(crate::domain::policy::EgressMode::Direct, Some(&exit));
+        let url = sandbox_proxy_url(crate::domain::policy::EgressMode::Direct, Some(&exit), None);
         assert_eq!(url.as_deref(), Some("http://192.168.55.1:22541"));
         // Without an exit, a direct sandbox is given no proxy.
         assert_eq!(
-            sandbox_proxy_url(crate::domain::policy::EgressMode::Direct, None),
+            sandbox_proxy_url(crate::domain::policy::EgressMode::Direct, None, None),
             None
         );
         // A proxied mode always points at the node's egress proxy.
         assert_eq!(
-            sandbox_proxy_url(crate::domain::policy::EgressMode::ForwardProxy, Some(&exit))
-                .as_deref(),
+            sandbox_proxy_url(
+                crate::domain::policy::EgressMode::ForwardProxy,
+                Some(&exit),
+                None
+            )
+            .as_deref(),
             Some(DEFAULT_EGRESS_PROXY)
         );
     }
@@ -2479,6 +2563,11 @@ pub async fn recreate(
         .await
         .map_err(ApiError::from)?
         .filter(|proxy| proxy.enabled);
+    // The hop port is fixed for the sandbox's life; a recreate must keep it, or
+    // the policy and the environment would name different ports (ADR 0072).
+    let hop_port = egress_store::hop_port(&mut scope, sandbox.id)
+        .await
+        .map_err(ApiError::from)?;
     let memory_limit = sandbox
         .spec
         .get("memory_limit")
@@ -2555,7 +2644,7 @@ pub async fn recreate(
         .await
         .map(|values| values.into_iter().collect())
         .unwrap_or_default();
-    if let Some(proxy) = sandbox_proxy_url(egress_mode, egress_exit.as_ref()) {
+    if let Some(proxy) = sandbox_proxy_url(egress_mode, egress_exit.as_ref(), hop_port) {
         environment.extend(egress_environment_for(
             &proxy,
             egress_mode,
@@ -2980,6 +3069,12 @@ pub async fn write_agent_files(
             .map_err(ApiError::from)?
             .map(|setting| setting.mode)
             .unwrap_or(crate::domain::policy::EgressMode::ForwardProxy);
+    // The launcher's proxy must be the port this sandbox's own policy grants;
+    // the API-assigned port is also what the acceptance check compares against
+    // (ADR 0072).
+    let hop_port = egress_store::hop_port(&mut scope, sandbox_id)
+        .await
+        .map_err(ApiError::from)?;
     // A recipe sandbox holds more than one agent: its own pack and one per recipe
     // agent. Every pack is written, else the second agent keeps a stale config.
     let mut packs = vec![sandbox.pack_key.clone()];
@@ -3009,7 +3104,8 @@ pub async fn write_agent_files(
     // OpenShell gateway, and `host.openshell.internal` does not resolve there. The
     // wrong address is silent — Chrome reports a proxy error, no request reaches the
     // proxy, and no policy gets a chance to answer (ADR 0069).
-    let egress_env: BTreeMap<String, String> = match sandbox_proxy_url(egress_mode, None) {
+    let egress_env: BTreeMap<String, String> = match sandbox_proxy_url(egress_mode, None, hop_port)
+    {
         Some(proxy) => egress_environment(&proxy).into_iter().collect(),
         None => BTreeMap::new(),
     };

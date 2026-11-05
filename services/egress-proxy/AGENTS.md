@@ -76,6 +76,15 @@ client sent. The node id and token are written into `/tmp/envoy.yaml` and
 `/tmp/mcp.lua` by `start-egress-proxy.sh`. The broker and the loopback listener are
 kept for a deliberate TLS-reading mode.
 
+A **gateway** sandbox has no source address on this network. Since ADR 0072 it
+dials its own published loopback port from the pool `18100-18163`; the `egress`
+listener answers on all of them (`additional_addresses`), and `mcp.lua` removes a
+client-sent `x-nestbox-hop-port` and sets it from `downstreamLocalAddress()` when
+that port is in the pool. The sandbox's own OpenShell policy allows only its port,
+so the gateway enforces the identity. On the terminated listener the local port is
+`10000`, so the header is absent and the source address still identifies a Docker
+sandbox; the inline upgrade script removes the header for the same reason.
+
 ## How a request flows
 
 ```text
@@ -134,8 +143,8 @@ Three decisions were made here that are easy to get wrong:
 | File | Responsibility |
 |---|---|
 | `Dockerfile` | Two stages: the Go certificate broker, then Envoy pinned by digest |
-| `envoy.yaml` | Listener 3128, terminating listener 10000, ext_authz, JSON access log, WebSocket upgrade on the terminated hop, 64 KiB and 4 MiB buffers |
-| `extensions/mcp.lua` | Recognise JSON-RPC MCP on request and response; never rewrite a body |
+| `envoy.yaml` | Listener 3128 plus the gateway hop pool 18100-18163 (`additional_addresses`), terminating listener 10000, ext_authz, JSON access log, WebSocket upgrade on the terminated hop, 64 KiB and 4 MiB buffers |
+| `extensions/mcp.lua` | Recognise JSON-RPC MCP on request and response; never rewrite a body. Also strips the client `x-nestbox-hop-port` and sets it from a pool local port (ADR 0072) |
 | `mitm/main.go` | Sign a leaf per SNI, terminate TLS, forward to the inner listener |
 | `mitm/restore.go` | Turn pseudonymised placeholders back into their values in the answer, for JSON and for server-sent events |
 | `mitm/meta_test.go` | The upstream address from the connection trace, the `x-nestbox-upstream-ip-would` lookup, and the router headers |

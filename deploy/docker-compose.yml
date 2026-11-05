@@ -444,6 +444,13 @@ services:
     # to it. Loopback-only: a forward proxy on a LAN interface is an open relay.
     ports:
       - "127.0.0.1:18087:3128"
+      # The hop pool (ADR 0072): one loopback port per gateway sandbox. The
+      # sandbox's own OpenShell policy allows only its port, and the control API
+      # resolves that port to the sandbox; 3128 stays for the Docker sandboxes
+      # and 18087 stays refused. Loopback only, like 18087: a forward proxy on a
+      # LAN interface is an open relay. The range must match the listener's
+      # additional addresses, `extensions/mcp.lua` and migration 0091.
+      - "127.0.0.1:18100-18163:18100-18163"
     depends_on:
       - control-api
     # Upstream: `control` (has a default route, reaches the LAN and the internet).

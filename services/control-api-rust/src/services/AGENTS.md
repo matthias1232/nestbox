@@ -143,8 +143,11 @@ Four decisions worth keeping:
    sandbox that ignores the variables is not less governed, it is simply unable
    to reach anything.
 4. **The URL a *running* sandbox gets comes from its own runtime**, through
-   `sandbox_proxy_url(mode, exit)`: a container names the compose service, a
-   gateway sandbox names the host. The deploy-wide value (`egress_proxy_url()`,
+   `sandbox_proxy_url(mode, exit, hop_port)`: a container names the compose
+   service, a gateway sandbox names the host and its own pool port (ADR 0072).
+   The port is read from `sandbox_hop_ports`; `None` means no assignment, which a
+   gateway sandbox must not have (the create path allocates one). The deploy-wide
+   value (`egress_proxy_url()`,
    `NESTBOX_EGRESS_PROXY_URL`, default `http://egress-proxy:3128`) is only for the
    paths that build a *new* container and choose its runtime in the same step. An
    architecture test (`tests/architecture.rs`) fails if `write_agent_files` names
@@ -157,14 +160,19 @@ Four decisions worth keeping:
    only `egress_proxy_url()` changes. The default has to match the runner's
    `NESTBOX_EGRESS_PROXY_HOST`, because the runner is what attaches the proxy to
    the sandbox network under that alias.
-6. **The gateway policy hop names the gateway address and is a relay.**
-   `openshell_proxy_endpoint()` parses `openshell_proxy_url()`, never
-   `egress_proxy_url()`: the latter follows the deploy-wide default runtime, so a
-   mixed box would grant a hop no gateway sandbox uses. `policy_service`'s
-   `relay_proxy_hop` writes every compiled entry for that hop as `tls: skip`
-   without a request protocol; with a protocol OpenShell reads the proxy's
-   absolute-form target and `CONNECT` as a request to itself and answers
-   `request_authority_mismatch`, so nothing reaches Envoy (ADR 0069).
+6. **The gateway policy hop names the gateway address and the sandbox's own
+   pool port, and is a relay.** `openshell_proxy_endpoint(hop_port)` takes the
+   host from `openshell_proxy_url()`, never `egress_proxy_url()`: the latter
+   follows the deploy-wide default runtime, so a mixed box would grant a hop no
+   gateway sandbox uses. The port is the sandbox's row in `sandbox_hop_ports`
+   (ADR 0072), and `gateway_proxy_rules` returns no hop at all without it.
+   `policy_service`'s `relay_proxy_hop` writes every compiled entry for that hop
+   as `tls: skip` without a request protocol; with a protocol OpenShell reads the
+   proxy's absolute-form target and `CONNECT` as a request to itself and answers
+   `request_authority_mismatch`, so nothing reaches Envoy (ADR 0069). On the
+   proxy side, `mcp.lua` strips a client-sent `x-nestbox-hop-port`, sets it from
+   the local port when that port is in the pool, and `internal_check` resolves it
+   to the sandbox; the gateway enforced the port, so the header cannot be forged.
 
 `builder_service::instantiate` calls the same two functions. A recipe sandbox is
 created through a different path, and a path that forgot the proxy would be a

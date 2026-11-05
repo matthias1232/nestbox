@@ -80,6 +80,7 @@ supersedes the old one and note the supersession in both files.
 | [0069](0069-the-egress-address-follows-the-runtime-and-a-release-covers-the-site.md) | The egress address follows the sandbox runtime, and a release covers the site | Accepted |
 | [0070](0070-rust-formatting-is-enforced-on-touched-files.md) | Rust formatting is enforced on touched files | Accepted |
 | [0071](0071-a-deployment-is-planned-then-run.md) | A deployment is planned, then run | Accepted |
+| [0072](0072-a-gateway-sandbox-is-identified-by-its-own-proxy-port.md) | A gateway sandbox is identified by its own proxy port | Accepted |
 | [0073](0073-the-accounting-proxy-forwards-only-what-the-control-plane-configured.md) | The accounting proxy forwards only what the control plane configured, and a sandbox proves its name | Accepted |
 
 ## Writing a new ADR

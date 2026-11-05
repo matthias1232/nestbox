@@ -39,9 +39,9 @@ use crate::error::{ApiError, ErrorCode, StoreError};
 use crate::runtime::RuntimeError;
 use crate::store::TenantScope;
 use crate::store::postgres::{
-    agent_packs as catalog, environments as env_store, gateways, jobs as job_store,
-    mcp as mcp_store, model_installs, models, nodes as node_store, persistent_roots,
-    recipes as store, sandboxes as sandbox_store,
+    agent_packs as catalog, egress as egress_store, environments as env_store, gateways,
+    jobs as job_store, mcp as mcp_store, model_installs, models, nodes as node_store,
+    persistent_roots, recipes as store, sandboxes as sandbox_store,
 };
 
 /// The generator version written into the content hash.
@@ -965,6 +965,17 @@ pub async fn instantiate(
     .await
     .map_err(sandbox_write_error)?;
 
+    // A gateway sandbox is identified by its own proxy port; the row exists, so
+    // allocate it before the supervisor (ADR 0072). A recipe sandbox is built the
+    // same way as a plain one, and its environment below must name the same port.
+    let hop_port = match gateway_id {
+        Some(_) if crate::runtime::http_runner::runtime_for(mode.as_str()) == "openshell" => Some(
+            crate::services::sandbox_service::allocate_hop_port(&mut scope, sandbox.id, node.id)
+                .await?,
+        ),
+        _ => None,
+    };
+
     // Every sandbox gets its supervisor in the same transaction as the row, so
     // there is no window in which a running sandbox has no one watching it.
     let supervisor_token = match gateway_id {
@@ -1070,7 +1081,7 @@ pub async fn instantiate(
     // Same rule as `sandbox_service::create`: a recipe sandbox also has no route
     // out, so the proxy is the only address it can use. The two paths must send
     // the same shape to the runtime or a recipe sandbox is a silent special case.
-    if let Some(proxy) = crate::services::sandbox_service::sandbox_proxy_url(mode, None) {
+    if let Some(proxy) = crate::services::sandbox_service::sandbox_proxy_url(mode, None, hop_port) {
         environment.extend(crate::services::sandbox_service::egress_environment_for(
             &proxy,
             mode,
@@ -2535,6 +2546,11 @@ pub async fn recreate_in_place(
         .await
         .map_err(ApiError::from)?
         .filter(|proxy| proxy.enabled);
+    // The hop port is assigned once and must survive a recreate; the environment
+    // below and the gateway policy have to name the same one (ADR 0072).
+    let hop_port = egress_store::hop_port(&mut scope, sandbox.id)
+        .await
+        .map_err(ApiError::from)?;
     let mounts =
         crate::services::persist_service::mount_specs_for_sandbox(&mut scope, sandbox.id).await?;
     let memory_limit = sandbox
@@ -2609,7 +2625,7 @@ pub async fn recreate_in_place(
     // The same derivation `instantiate` uses, so a container created here reaches the proxy the
     // stored mode says it should and nothing else.
     if let Some(proxy) =
-        crate::services::sandbox_service::sandbox_proxy_url(mode, egress_exit.as_ref())
+        crate::services::sandbox_service::sandbox_proxy_url(mode, egress_exit.as_ref(), hop_port)
     {
         environment.extend(crate::services::sandbox_service::egress_environment_for(
             &proxy,

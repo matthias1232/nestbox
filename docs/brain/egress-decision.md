@@ -7,12 +7,14 @@ before it was written down (ADR 0069).
 ## The chain
 
 1. **The proxy address in the sandbox.** `write_agent_files` writes
-   `$HOME/.nestbox/env.sh` from `sandbox_proxy_url(mode, exit)`, which asks the
-   sandbox's *runtime*: a container gets `http://egress-proxy:3128`, a gateway
-   sandbox gets `http://host.openshell.internal:18087`. The launcher re-reads the
-   file on every agent start, and a start rewrites it. A container told about the
-   gateway address resolves nothing: Chrome says "proxy error", no request reaches
-   Envoy, no decision exists, no alert exists.
+   `$HOME/.nestbox/env.sh` from `sandbox_proxy_url(mode, exit, hop_port)`, which
+   asks the sandbox's *runtime*: a container gets `http://egress-proxy:3128`, a
+   gateway sandbox gets `http://host.openshell.internal:<its own pool port>`
+   (ADR 0072). `18087` is still published but granted to no sandbox, so it
+   refuses. The launcher re-reads the file on every agent start, and a start
+   rewrites it. A container told about the gateway address resolves nothing:
+   Chrome says "proxy error", no request reaches Envoy, no decision exists, no
+   alert exists.
    In a gateway sandbox the name is not in `/etc/hosts` and the sandbox has no
    interface: OpenShell's policy DNS answers it with a synthetic address and the
    supervisor connects from the host's own network namespace to the loopback
@@ -91,15 +93,19 @@ and every proxy step fails for a reason the sandbox does not have. Measured on
 `desktop-os` on 2026-11-05: `docker exec … getent hosts host.openshell.internal`
 fails, the platform route answers `198.18.0.9` and connects to 18087.
 
-Three limits of that route are open (R2-19):
+One limit of that route remains open (R2-19); a second was closed by ADR 0072:
 
-- **The proxy cannot tell which sandbox is calling.** The supervisor dials the
-  loopback publish from the box's own network namespace, so Envoy has no sandbox
-  source IP to send; the decision is logged with `"sandbox": null` and the
-  explanation "The proxy did not identify a sandbox, so no window or rule
-  applies." No alert is created for the refusal and a window or allow-everything
-  does not change it, so steps 5–7 cannot pass on `desktop-os` until the gateway
-  hop carries the sandbox's identity.
+- **The proxy cannot tell which sandbox is calling, without the hop pool.** The
+  supervisor dials the loopback publish from the box's own network namespace, so
+  Envoy has no sandbox source IP to send. ADR 0072 closes this: each gateway
+  sandbox has its own published port, its policy allows only that port, and
+  `mcp.lua` reports the local port as `x-nestbox-hop-port`; `internal_check`
+  resolves that port to the sandbox for the authenticated node. A sandbox without
+  an assignment is still logged with `"sandbox": null` and refused before any
+  rule or window, so a missing assignment is a failure, not an unattributed
+  allow.
+  This entry stays here as the fallback diagnosis; it is no longer an open
+  limit.
 - **A process's environment cannot be read.** `/proc/<pid>/exe` and
   `/proc/<pid>/environ` of every sandbox process are `Permission denied` from the
   exec session (a sibling started by another exec is denied too), while
@@ -111,6 +117,28 @@ Three limits of that route are open (R2-19):
   alert is OpenShell's own `policy_dns_ineligible`, which appears without any
   Nestbox rule. A DNS deny is enforced at the proxy for a Docker sandbox, but a
   gateway sandbox's resolver does not enforce it.
+
+## The hop pool (ADR 0072)
+
+`18100-18163` on the host loopback, one port per gateway sandbox. Compose
+publishes the range, Envoy listens on all of it with the same `egress` filter
+chain, and the assignment is the row in `sandbox_hop_ports`. The sandbox's
+OpenShell policy allows only its own port, so the gateway — not a header — is what
+enforces the identity. `mcp.lua` strips a client-written `x-nestbox-hop-port` and
+sets it from `downstreamLocalAddress()`; `internal_check` maps
+`(node_id, port)` to the sandbox without asking a runner. A pool port with no
+assignment is refused.
+
+What to check when it does not work:
+
+- `SELECT node_id, port, sandbox_id FROM sandbox_hop_ports;` — is the sandbox in
+  the pool, and is the port the one `env.sh` names?
+- The policy's only relay must be `host.openshell.internal:<that port>` with
+  `tls: skip` (step 2 above).
+- `env.sh` is rewritten on the next start. A sandbox that only received a port
+  from the backfill keeps the old `18087` in its running environment until then.
+- An exhausted pool is a `409 port.pool_exhausted` at create; it is not a proxy
+  fault.
 
 ## What a release covers
 

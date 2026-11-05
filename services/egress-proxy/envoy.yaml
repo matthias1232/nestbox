@@ -54,6 +54,139 @@ static_resources:
     - name: egress
       address:
         socket_address: { address: 0.0.0.0, port_value: 3128 }
+      # One address per gateway sandbox (ADR 0072): the supervisor dials the
+      # sandbox's own published loopback port, and that port is the identity
+      # the control API resolves. The range must match `deploy/docker-compose.yml`,
+      # `extensions/mcp.lua` and migration 0091.
+      additional_addresses:
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18100 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18101 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18102 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18103 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18104 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18105 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18106 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18107 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18108 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18109 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18110 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18111 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18112 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18113 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18114 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18115 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18116 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18117 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18118 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18119 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18120 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18121 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18122 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18123 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18124 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18125 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18126 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18127 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18128 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18129 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18130 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18131 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18132 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18133 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18134 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18135 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18136 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18137 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18138 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18139 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18140 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18141 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18142 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18143 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18144 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18145 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18146 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18147 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18148 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18149 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18150 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18151 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18152 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18153 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18154 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18155 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18156 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18157 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18158 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18159 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18160 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18161 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18162 }
+        - address:
+            socket_address: { address: 0.0.0.0, port_value: 18163 }
       # Both inspectors are needed: `http_inspector` recognises a CONNECT or a
       # plain HTTP request, `tls_inspector` recognises a raw TLS handshake from
       # a client that ignores the proxy environment variables.
@@ -258,6 +391,10 @@ static_resources:
                           # from the client: it is how the control API learns
                           # which sandbox is asking.
                           - exact: x-nestbox-source-ip
+                          # The published pool port a gateway sandbox dialled. The
+                          # Lua filter sets it from the local address and strips
+                          # any client copy (ADR 0072).
+                          - exact: x-nestbox-hop-port
                           - exact: user-agent
                           - exact: mcp-session-id
                       http_service:
@@ -433,6 +570,7 @@ static_resources:
                               request_headers:remove("x-nestbox-node-token")
                               request_headers:remove("x-nestbox-source-ip")
                               request_headers:remove("x-nestbox-inspect")
+                              request_headers:remove("x-nestbox-hop-port")
                               local info = handle:streamInfo()
                               local peer = info:downstreamRemoteAddress() or info:downstreamDirectRemoteAddress()
                               if peer then
