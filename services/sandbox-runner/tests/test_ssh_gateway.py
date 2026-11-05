@@ -5,7 +5,12 @@ library alone, in a container that never had a Docker socket.
 """
 from __future__ import annotations
 
+import io
+import os
+import shutil
 import struct
+import subprocess
+import tempfile
 import unittest
 
 from app import ssh_gateway
@@ -195,3 +200,275 @@ class ClientVanishesTests(unittest.IsolatedAsyncioTestCase):
 
         await asyncio.wait_for(ssh_gateway._pump(Process(), Run()), 3)
         self.assertEqual(Sock.written, [], "a tab outlives the connection; nothing is typed into it")
+
+
+class RecordingRun:
+    """A transport that answers from a table and records what it was asked.
+
+    `SandboxFiles` talks to a `run(argv, stdin=None) -> (code, stdout, stderr)`
+    callable, so the SFTP rules can be checked without Docker: the recorded argv
+    is the statement about what would run inside the sandbox.
+    """
+
+    def __init__(self, responses: dict[str, tuple[int, bytes, bytes]] | None = None) -> None:
+        self.calls: list[tuple[list[str], bytes | None]] = []
+        self.responses = responses or {}
+        self.streams: list["RecordingStream"] = []
+
+    def __call__(self, argv: list[str], stdin: bytes | None = None) -> tuple[int, bytes, bytes]:
+        self.calls.append((argv, stdin))
+        script = argv[2]
+        for marker, answer in self.responses.items():
+            if marker in script:
+                return answer
+        return (0, b"", b"")
+
+    def spawn(self, argv: list[str]) -> "RecordingStream":
+        self.calls.append((argv, None))
+        stream = RecordingStream()
+        self.streams.append(stream)
+        return stream
+
+
+class RecordingStream:
+    """Stands in for the `cat` that receives an upload."""
+
+    def __init__(self) -> None:
+        self.written: list[bytes] = []
+        self.closed = False
+
+    def write(self, data: bytes) -> None:
+        self.written.append(data)
+
+    def close_stdin(self) -> None:
+        self.closed = True
+
+    def wait(self) -> tuple[int, bytes, bytes]:
+        return 0, b"", b""
+
+
+STAT = (0, b"81a4|10|1000|1000|1700000000|1700000000|1700000000|1\n", b"")
+
+
+class SftpPathsTest(unittest.TestCase):
+    def test_a_path_is_an_argument_and_never_part_of_the_script(self) -> None:
+        run = RecordingRun({"stat": STAT})
+        files = ssh_gateway.SandboxFiles(run)
+        files.stat("a b; rm -rf /tmp/x")
+
+        argv, _ = run.calls[0]
+        self.assertEqual(argv[:4], ["sh", "-c", argv[2], "sh"])
+        self.assertEqual(argv[4], "a b; rm -rf /tmp/x")
+        self.assertEqual(argv[2].count("$1"), 1)
+        self.assertNotIn("rm -rf", argv[2], "the name must not become part of the script")
+
+    def test_a_stat_line_becomes_mode_size_and_times(self) -> None:
+        run = RecordingRun({"stat": STAT})
+        info = ssh_gateway.SandboxFiles(run).stat("x")
+        self.assertEqual(info.st_size, 10)
+        self.assertEqual(info.st_uid, 1000)
+        self.assertEqual(info.st_mtime, 1700000000)
+        self.assertTrue(info.st_mode & 0o100000, "a regular file keeps its type bits")
+
+    def test_lstat_asks_stat_not_to_follow_the_link(self) -> None:
+        run = RecordingRun({"stat": STAT})
+        ssh_gateway.SandboxFiles(run).stat("x", follow=False)
+        self.assertIn("stat -c", run.calls[0][0][2])
+        self.assertNotIn("-L", run.calls[0][0][2])
+
+    def test_a_missing_file_is_a_missing_file(self) -> None:
+        run = RecordingRun({"stat": (1, b"", b"stat: cannot statx 'x': No such file or directory")})
+        with self.assertRaises(FileNotFoundError):
+            ssh_gateway.SandboxFiles(run).stat("x")
+
+    def test_a_refusal_is_a_permission_error(self) -> None:
+        run = RecordingRun({"ls": (1, b"", b"ls: cannot open directory 'x': Permission denied")})
+        with self.assertRaises(PermissionError):
+            ssh_gateway.SandboxFiles(run).listdir("x")
+
+    def test_listdir_drops_the_empty_tail(self) -> None:
+        run = RecordingRun({"ls": (0, b"a\nb c\n\n", b"")})
+        self.assertEqual(ssh_gateway.SandboxFiles(run).listdir("."), ["a", "b c"])
+
+
+class SftpReadTest(unittest.TestCase):
+    def test_a_read_is_whole_blocks_and_an_asked_for_slice(self) -> None:
+        block = ssh_gateway.SFTP_BLOCK
+        payload = b"x" * block * 2
+        run = RecordingRun({"dd": (0, payload, b"")})
+        data = ssh_gateway.SandboxFiles(run).read("f", block + 10, 100)
+
+        script = run.calls[0][0][2]
+        self.assertIn(f"bs={block}", script)
+        self.assertIn("skip=1", script)
+        self.assertIn("count=1", script)
+        self.assertEqual(data, payload[10:110])
+
+    def test_a_zero_length_read_touches_nothing(self) -> None:
+        run = RecordingRun()
+        self.assertEqual(ssh_gateway.SandboxFiles(run).read("f", 5, 0), b"")
+        self.assertEqual(run.calls, [])
+
+
+class SftpWriteTest(unittest.TestCase):
+    def test_an_upload_streams_through_one_cat(self) -> None:
+        run = RecordingRun()
+        handle = ssh_gateway._OpenFile(ssh_gateway.SandboxFiles(run), "/w", False, True, False)
+        handle.write(b"abc")
+        handle.write(b"def")
+        handle.close()
+
+        self.assertEqual([argv[2] for argv, _ in run.calls], ['cat > "$1"'])
+        stream = run.streams[0]
+        self.assertEqual(stream.written, [b"abc", b"def"])
+        self.assertTrue(stream.closed)
+
+    def test_a_seek_backwards_is_a_positioned_write(self) -> None:
+        run = RecordingRun()
+        handle = ssh_gateway._OpenFile(ssh_gateway.SandboxFiles(run), "/w", False, True, False)
+        handle.write(b"abcdef")
+        handle.seek(1)
+        handle.write(b"XY")
+        handle.close()
+
+        scripts = [argv[2] for argv, _ in run.calls]
+        self.assertTrue(any("dd of=" in script for script in scripts), scripts)
+        written = [stdin for argv, stdin in run.calls if stdin is not None]
+        self.assertEqual(written, [b"XY"])
+
+    def test_a_seek_forward_pads_with_zeros(self) -> None:
+        run = RecordingRun()
+        handle = ssh_gateway._OpenFile(ssh_gateway.SandboxFiles(run), "/w", False, True, False)
+        handle.seek(3)
+        handle.write(b"z")
+        handle.close()
+
+        self.assertEqual(run.streams[0].written, [b"\x00\x00\x00", b"z"])
+
+    def test_a_reader_refuses_to_write_and_a_writer_refuses_to_read(self) -> None:
+        files = ssh_gateway.SandboxFiles(RecordingRun())
+        with self.assertRaises(PermissionError):
+            ssh_gateway._OpenFile(files, "/r", True, False, False).write(b"x")
+        with self.assertRaises(PermissionError):
+            ssh_gateway._OpenFile(files, "/w", False, True, False).read(10)
+
+
+class SftpTreeTest(unittest.TestCase):
+    def test_mkdir_applies_the_mode_the_client_asked_for(self) -> None:
+        run = RecordingRun()
+        ssh_gateway.SandboxFiles(run).mkdir("d", 0o750)
+        self.assertEqual([argv[2] for argv, _ in run.calls], ['mkdir -- "$1"', 'chmod 750 -- "$1"'])
+
+    def test_a_chown_the_user_cannot_do_does_not_fail_the_setstat(self) -> None:
+        class Attrs:
+            size = None
+            permissions = 0o644
+            uid = 0
+            gid = 0
+            mtime = 1700000000
+
+        run = RecordingRun(
+            {
+                "chmod": (0, b"", b""),
+                "chown": (1, b"", b"chown: Operation not permitted"),
+                "touch": (0, b"", b""),
+            }
+        )
+        ssh_gateway.SandboxFiles(run).setstat("f", Attrs())
+        self.assertEqual(len(run.calls), 3)
+
+
+try:  # the SFTP protocol test needs the SSH library; the rest runs without it
+    import asyncssh
+except ImportError:  # pragma: no cover - the runner image always has it
+    asyncssh = None
+
+
+class LocalShell:
+    """The same `run`/`spawn` contract as the real transports, on this machine.
+
+    It exists so the SFTP server can be spoken to by a real `sftp` client in a
+    test: the protocol, the path handling and the file operations are the ones
+    the door uses, only the "inside the sandbox" part is this host.
+    """
+
+    def __call__(self, argv: list[str], stdin: bytes | None = None) -> tuple[int, bytes, bytes]:
+        return self.run(argv, stdin)
+
+    def run(self, argv: list[str], stdin: bytes | None = None) -> tuple[int, bytes, bytes]:
+        done = subprocess.run(argv, input=stdin or b"", capture_output=True, check=False)
+        return done.returncode, done.stdout, done.stderr
+
+    def spawn(self, argv: list[str]) -> "LocalStream":
+        process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        return LocalStream(process)
+
+
+class LocalStream:
+    def __init__(self, process: subprocess.Popen) -> None:
+        self._process = process
+
+    def write(self, data: bytes) -> None:
+        self._process.stdin.write(data)
+        self._process.stdin.flush()
+
+    def close_stdin(self) -> None:
+        pass  # `communicate` below closes the pipe after flushing it
+
+    def wait(self) -> tuple[int, bytes, bytes]:
+        out, err = self._process.communicate()
+        return self._process.returncode, out, err
+
+
+@unittest.skipUnless(asyncssh, "asyncssh is not installed here")
+class SftpProtocolTest(unittest.IsolatedAsyncioTestCase):
+    def test_the_door_builds_a_usable_sftp_factory(self) -> None:
+        factory = ssh_gateway.sftp_factory(None, "demo")
+        self.assertTrue(callable(factory), "asyncssh needs a callable that takes the channel")
+
+    async def test_a_real_sftp_client_puts_gets_lists_and_renames(self) -> None:
+        root = tempfile.mkdtemp(prefix="nestbox-sftp-")
+        self.addCleanup(shutil.rmtree, root, True)
+        files = ssh_gateway.SandboxFiles(LocalShell())
+
+        class Door(asyncssh.SSHServer):
+            def begin_auth(self, _username: str) -> bool:
+                return False
+
+        listener = await asyncssh.listen(
+            "127.0.0.1",
+            0,
+            server_factory=Door,
+            server_host_keys=[asyncssh.generate_private_key("ssh-ed25519")],
+            sftp_factory=ssh_gateway.sftp_server_class(files),
+            encoding=None,
+        )
+        self.addAsyncCleanup(listener.close)
+
+        async with asyncssh.connect(
+            "127.0.0.1", listener.get_port(), known_hosts=None, username="nestbox"
+        ) as connection:
+            async with connection.start_sftp_client() as sftp:
+                target = os.path.join(root, "drop", "note.txt")
+                await sftp.makedirs(os.path.dirname(target))
+                payload = b"line one\n" + bytes(range(256)) * 400
+                async with sftp.open(target, "wb") as handle:
+                    await handle.write(payload)
+
+                async with sftp.open(target, "rb") as handle:
+                    got = await handle.read()
+                self.assertEqual(got, payload, "a write followed by a read is the same bytes")
+
+                names = [entry if isinstance(entry, str) else entry.filename
+                         for entry in await sftp.listdir(os.path.dirname(target))]
+                self.assertEqual(names, ["note.txt"])
+
+                info = await sftp.stat(target)
+                self.assertEqual(info.size, len(payload))
+
+                renamed = os.path.join(root, "drop", "renamed.txt")
+                await sftp.rename(target, renamed)
+                self.assertTrue(os.path.exists(renamed))
+
+                await sftp.remove(renamed)
+                self.assertFalse(os.path.exists(renamed))

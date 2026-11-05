@@ -5,14 +5,15 @@
 //! which carries a fingerprint and never the key (ADR 0024).
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::api::principal::Auth;
-use crate::domain::access::{PublishedPort, SandboxSession, SshKey, SshKeyDownload};
+use crate::domain::access::{PublishedPort, SandboxSession, SshKey};
 use crate::error::ApiError;
 use crate::services::access_service;
 use crate::state::AppState;
@@ -28,13 +29,30 @@ pub async fn ssh_key(
 }
 
 /// The one-time private key download. Answers 410 afterwards.
+///
+/// `?format=ppk` answers the same key as a PuTTY v3 key file instead of a PEM.
+/// Either format spends the single download; asking for the other afterwards is
+/// the same 410.
 pub async fn download_ssh_key(
     State(state): State<AppState>,
     auth: Auth,
     Path(id): Path<Uuid>,
-) -> Result<Json<SshKeyDownload>, ApiError> {
+    Query(query): Query<DownloadQuery>,
+) -> Result<Response, ApiError> {
+    if query.format.as_deref() == Some("ppk") {
+        let putty = access_service::download_putty(&state.services, &auth.principal, id).await?;
+        return Ok(Json(putty).into_response());
+    }
     let download = access_service::download(&state.services, &auth.principal, id).await?;
-    Ok(Json(download))
+    Ok(Json(download).into_response())
+}
+
+/// Which shape the one-time key download takes.
+#[derive(Debug, Deserialize)]
+pub struct DownloadQuery {
+    /// `ppk` for a PuTTY key file; anything else answers the PEM.
+    #[serde(default)]
+    pub format: Option<String>,
 }
 
 /// Replace the key pair. The old private key file is deleted.

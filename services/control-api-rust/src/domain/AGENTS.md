@@ -59,7 +59,7 @@ microseconds is that it has none.
 | `access.rs` | SSH key record (locator, never material), published port, inventory, session |
 | `egress.rs` | The pure `decide` function (rules, then a covering window, then the allow-all answer, each with `would_deny`), compiled rule set, traffic event, map edge |
 | `geography.rs` | Reading a country, an AS number, and an owner out of an RDAP record; pure |
-| `pack_access.rs` | A pack's words for its ports and SSH line, joined with what the runner reports is open; pure |
+| `pack_access.rs` | A pack's words for its ports and SSH line, joined with what the runner reports is open; pure. `ForwardState` carries the SSH door's host key fingerprint when the runner reported it, and `SSH_LIMITS` says SFTP works while local forwards do not |
 | `stack_topology.rs` | The stack diagram in nine layers, arranged from facts; the status vocabulary |
 | `mcp.rs` | MCP server definition, sandbox attachment, tool call, JSON-RPC recognition |
 | `media.rs` | Media kind, target, the sandbox-over-environment rule, the allow-list refusal |

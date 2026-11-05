@@ -267,6 +267,14 @@ class Manager:
                     "connections": item.connections,
                     "bytes_in": item.bytes_in,
                     "bytes_out": item.bytes_out,
+                    # The host key a client will be asked to confirm, so the
+                    # console can show what to expect before the first login.
+                    # Only the door holds it, and only while it is open.
+                    "host_key_fingerprint": (
+                        ssh_gateway.host_key_fingerprint(STATE_DIR)
+                        if item.spec.purpose == "ssh" and item.server is not None
+                        else None
+                    ),
                 }
             )
         return rows

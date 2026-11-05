@@ -36,7 +36,7 @@ component never contains a URL.
 |---|---|
 | `client.js` | fetch wrapper, CSRF, environment header, error mapping with `code` and `details`; `environmentUrl(url)` appends `?environment=<id>` for the URLs the browser opens itself. It imports `withEnvironment` **and** re-exports it: `export { x } from` alone left the name undefined inside this module, which took the whole console down (found and fixed in U04) |
 | `auth.js` | login, logout, identity, environments |
-| `sandboxes.js` | list, detail, create, actions, `updateImage` (the `update_image` action), logs, exec, inference, rules, agents |
+| `sandboxes.js` | list, detail, create, actions, `updateImage` (the `update_image` action), logs, exec, inference, rules, agents, connect, `downloadSshKey(id, format)` (`ppk` for PuTTY, otherwise PEM), ssh access |
 | `nodes.js` | nodes with their computed budget: free memory, cores, sandbox count |
 | `packs.js` | the agent-pack catalog, optionally narrowed to a baseline |
 | `policies.js` | policies, rules, drafts, traffic windows; `allowDestination` sends `cover: 'site'` (two rules, `*.host` and `host`, every port), `denyDestination` sends an exact deny (ADR 0069); `draftRequestBody`/`draftRequest` build the rule-draft request once, so a preview and the send cannot disagree (tested in `policies.test.js`) |

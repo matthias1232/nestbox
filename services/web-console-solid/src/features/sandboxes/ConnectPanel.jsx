@@ -68,17 +68,22 @@ export default function ConnectPanel(props) {
   }
 
   // The private key is shown once; saving it as a file is the one chance, so the
-  // file is offered straight away instead of being displayed on screen.
-  function downloadKey() {
+  // file is offered straight away instead of being displayed on screen. `ppk`
+  // asks for the same key in PuTTY's format, which is also a one-time download.
+  function downloadKey(format) {
+    const what = format === 'ppk' ? 'PuTTY key' : 'private key';
     return run(async () => {
-      const key = await sandboxes.downloadSshKey(props.sandboxId);
-      const blob = new Blob([key.private_key_pem], { type: 'application/x-pem-file' });
+      const key = await sandboxes.downloadSshKey(props.sandboxId, format);
+      const text = format === 'ppk' ? key.putty_key : key.private_key_pem;
+      const blob = new Blob([text], {
+        type: format === 'ppk' ? 'application/octet-stream' : 'application/x-pem-file',
+      });
       const link = document.createElement('a');
       link.href = URL.createObjectURL(blob);
       link.download = key.filename || `nestbox-${info()?.sandbox_name}`;
       link.click();
       URL.revokeObjectURL(link.href);
-    }, 'The key was downloaded. It cannot be downloaded again; rotate it if you lose it.');
+    }, `The ${what} was downloaded. It cannot be downloaded again; rotate it if you lose it.`);
   }
 
   function rotateKey() {
@@ -229,8 +234,8 @@ export default function ConnectPanel(props) {
                 <h3>~/.ssh/config</h3>
                 <p class="muted small">
                   With this, <span class="mono">ssh {data().sandbox_name}</span> works in any client that reads your SSH
-                  config. (VS Code Remote-SSH does not: the SSH door has no SFTP.)
-                </p>
+                  config. (VS Code Remote-SSH does not: it runs its server through a tunnel, and this door refuses
+                  local port forwards.)</p>
                 <pre class="mono">{data().ssh_config}</pre>
                 <CopyButton text={data().ssh_config} what="the SSH config block" />
               </section>
@@ -259,10 +264,14 @@ export default function ConnectPanel(props) {
                       }
                     >
                       <p class="small">
-                        Download it once, save it as <span class="mono">{identity()}</span>, then run{' '}
-                        <span class="mono">chmod 600 {identity()}</span>.
+                        Download it once, in either format, save it as <span class="mono">{identity()}</span>, then run{' '}
+                        <span class="mono">chmod 600 {identity()}</span>. The PuTTY file is the same key, written as a
+                        v3 <span class="mono">.ppk</span> so PuTTY and WinSCP can read it without PuTTYgen.
                       </p>
-                      <button class="primary" onClick={downloadKey}>Download private key</button>
+                      <div class="controls">
+                        <button class="primary" onClick={() => downloadKey()}>Download private key (.pem)</button>
+                        <button class="secondary" onClick={() => downloadKey('ppk')}>Download PuTTY key (.ppk)</button>
+                      </div>
                     </Show>
                     <button class="secondary" onClick={rotateKey}>Rotate key</button>
                   </>

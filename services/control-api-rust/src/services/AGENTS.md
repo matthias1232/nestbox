@@ -88,7 +88,7 @@ that push (ADR 0053).
 | `schedule_service.rs` | Schedule evaluation and runs |
 | `metrics_service.rs` | Sample ingest, ranged query, rollup, partition maintenance, the two metrics jobs; `desktop_target` decides the desktop permission (drive needs `SandboxExec`, view only needs `SandboxRead`) and whether the stream really is view-only |
 | `inventory_service.rs` | Snapshot storage and age, the allow-list that keeps a value out, never an environment value |
-| `access_service.rs` | SSH key pair as a file with a locator, port pool, sessions; pushes the port set and key to the runner and records what it opened |
+| `access_service.rs` | SSH key pair as a file with a locator, port pool, sessions; pushes the port set and key to the runner and records what it opened. The PuTTY download derives a v3 `.ppk` from the same PEM on the way out (`putty_key_file`, no storage), and `SshAccessView.host_key_fingerprint` comes from the SSH forward's live state so the panel can show the first-connect prompt |
 | `stack_topology_service.rs` | Reads the facts for the stack diagram (timeouts, degrade to unknown) and the appliance components |
 | `mcp_service.rs` | Registry validation, attachments, discovery from inside the sandbox, and the agent-config rewrite an attach/detach triggers |
 | `media_service.rs` | Media settings, the effective model per sandbox, the provider call, renders and their assets; `sandbox_environment` answers the data center a named sandbox lives in (one → use it, two → 409, none → 404, function missing → the single-data-center fallback), which is the tenant for every appliance-side caller that has no principal |

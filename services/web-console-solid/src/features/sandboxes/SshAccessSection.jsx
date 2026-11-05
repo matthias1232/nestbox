@@ -3,6 +3,11 @@
 // Two ways, both administered here: public keys an operator adds (their own
 // laptop key), and a temporary user name and password for a client that has no
 // key. A password is shown once, at the moment it is made, with the lines to use it.
+//
+// The same block carries what a Windows client needs: the literal PuTTY fields,
+// the door's host key fingerprint (so the first-connect prompt can be checked)
+// and the lines for `ssh` and `sftp`, because copying files is what people do
+// next.
 
 import { For, Show, createResource, createSignal } from 'solid-js';
 import * as api from '../../api/sandboxes.js';
@@ -41,6 +46,24 @@ export default function SshAccessSection(props) {
     const port = props.info?.ports.find((item) => item.purpose === 'ssh');
     if (!issued() || !port || !props.info?.host) return null;
     return `ssh -p ${port.public_port} ${issued().username}@${props.info.host}`;
+  };
+
+  // The same facts PuTTY asks for, taken from the connect answer so the two
+  // panels cannot disagree. Values are shown, never only described, because the
+  // PuTTY dialog wants them typed in.
+  const sshPort = () => props.info?.ports.find((item) => item.purpose === 'ssh');
+  const sshHost = () => props.info?.host || '';
+  const sshUser = () => props.info?.ssh_user || 'nestbox';
+  const keyName = () => `nestbox-${props.info?.sandbox_name}`;
+  const openSsh = () => {
+    const port = sshPort();
+    if (!port || !sshHost()) return null;
+    return `ssh -i ~/.ssh/${keyName()} -p ${port.public_port} ${sshUser()}@${sshHost()}`;
+  };
+  const sftpLine = () => {
+    const port = sshPort();
+    if (!port || !sshHost()) return null;
+    return `sftp -i ~/.ssh/${keyName()} -P ${port.public_port} ${sshUser()}@${sshHost()}`;
   };
 
   return (
@@ -128,6 +151,60 @@ export default function SshAccessSection(props) {
           </tbody>
         </table>
       </Show>
+
+      <h4>PuTTY on Windows</h4>
+      <Show
+        when={sshPort() && sshHost()}
+        fallback={<p class="muted small">No SSH port is published for this sandbox yet.</p>}
+      >
+        <table>
+          <tbody>
+            <tr><th>Host name</th><td class="mono">{sshHost()}</td></tr>
+            <tr><th>Port</th><td class="mono">{sshPort().public_port}</td></tr>
+            <tr><th>Connection type</th><td class="mono">SSH</td></tr>
+            <tr><th>User name</th><td class="mono">{sshUser()}</td></tr>
+            <tr><th>Private key file</th><td class="mono">{keyName()}.ppk</td></tr>
+          </tbody>
+        </table>
+        <p class="muted small">
+          Download the key as <span class="mono">.ppk</span> above, save it under that name, then set these fields in
+          PuTTY: Session for host, port and connection type, Connection → SSH → Auth → Credentials for the private key
+          file. The temporary login works in the same dialog: type its user and password when PuTTY asks.
+        </p>
+      </Show>
+      <Show when={openSsh()}>
+        <p class="small">The same connection with OpenSSH:</p>
+        <pre class="mono">{openSsh()}</pre>
+      </Show>
+
+      <h4>The door's host key</h4>
+      <Show
+        when={access()?.host_key_fingerprint}
+        fallback={
+          <p class="muted small">
+            The runner did not report its host key, so the first connection will show one without anything to compare
+            against. PuTTY asks once and remembers it.
+          </p>
+        }
+      >
+        <p class="small">
+          On the first connection PuTTY shows this fingerprint and asks whether to trust it. It must be exactly:
+        </p>
+        <p class="mono">{access().host_key_fingerprint}</p>
+      </Show>
+
+      <h4>Copying files</h4>
+      <p class="small">
+        The door also serves SFTP, so WinSCP and FileZilla copy files with the same host, port, user and key; choose
+        SFTP as the protocol. On the command line:
+      </p>
+      <Show when={sftpLine()} fallback={<p class="muted small">No SSH port yet, so there is nowhere to copy to.</p>}>
+        <pre class="mono">{sftpLine()}</pre>
+      </Show>
+      <p class="muted small">
+        SFTP reaches what the sandbox user can reach. Local port forwarding (<span class="mono">-L</span>,{' '}
+        <span class="mono">-R</span>, <span class="mono">-D</span>) stays off, so this door is not a tunnel.
+      </p>
     </section>
   );
 }

@@ -56,8 +56,8 @@ control plane.
 5. The runner's API (port 9000) listens only on the internal `control` network and
    is not published on the host. What is published is the forward range
    (`NESTBOX_FORWARD_RANGE`, default `22200-22299`): one listener per sandbox
-   forward, an SSH door (`ssh_gateway.py`, key auth, no SFTP, no tunnels) or a
-   byte relay to the sandbox (ADR 0033).
+   forward, an SSH door (`ssh_gateway.py`, key auth, SFTP scoped to the sandbox
+   user, no port forwarding) or a byte relay to the sandbox (ADR 0033).
 6. A model server starts only from an image in `NESTBOX_MODEL_IMAGES`, compared
    as an exact `repo@sha256:…` reference. Every absolute path in its command
    must be the mounted model file, the model directory is mounted read-only at
@@ -183,8 +183,8 @@ seconds instead of half an hour; the live ten-minute check is
 | `app/processes.py` | `docker top` for one sandbox |
 | `app/commands.py` | What starts in a sandbox and by which way in (terminal, ssh, inside), from the parent chain; a ring buffer filled while somebody polls |
 | `app/gateway_exec.py` | Running things inside a sandbox whichever runtime holds it: `exec_run` (probes), `GatewayPty` (terminal through `openshell sandbox exec --tty`; `open_command` for any argv, as the SSH door needs), `GatewayStream` (desktop bridge). `docker exec` runs outside a gateway sandbox's boundary, so gateway sandboxes never use it |
-| `app/ssh_gateway.py` | The SSH door: key auth, no SFTP, no tunnels. A login lands in the tmux tab `nestbox-ssh` (`attach <tab>` joins a browser tab) and a dropped client only detaches; gateway sandboxes go through `GatewayPty.open_command` |
-| `tests/test_ssh_gateway.py` | Frame demux, the tab-versus-command choice, and the end of a session (Ctrl-D without tmux, detach with it), without Docker |
+| `app/ssh_gateway.py` | The SSH door: key auth, an SFTP subsystem scoped to the sandbox user (one short command per operation, never the runner's own filesystem), no port forwarding. A login lands in the tmux tab `nestbox-ssh` (`attach <tab>` joins a browser tab) and a dropped client only detaches; gateway sandboxes go through `GatewayPty.open_command`. `host_key_fingerprint()` is what the console shows before the first connect |
+| `tests/test_ssh_gateway.py` | Frame demux, the tab-versus-command choice, the end of a session (Ctrl-D without tmux, detach with it), and the SFTP rules — paths as argv, block-aligned reads, streamed writes — plus one real SFTP session against a local directory, all without Docker |
 | `app/connections.py` | The sockets of one sandbox and the process that owns each, by a fixed `sh` probe run as the sandbox user; a sample, not a trace |
 | `app/vnc.py` | The desktop transport: node token, then a fixed `python3` bridge in the container copies bytes between `127.0.0.1:5900` and the WebSocket; nothing is recorded. With `?view=1`, `RfbClientFilter` lets the RFB handshake and framebuffer requests through and drops every key, pointer, clipboard and resize message |
 | `app/inventory.py` | Runs the probe and parses its sections |
