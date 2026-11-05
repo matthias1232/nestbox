@@ -337,6 +337,9 @@ async function runStep(step) {
     const hit = await evaluate(`(() => {
       const el = document.querySelector(${JSON.stringify(step.click)});
       if (!el) return 'missing';
+      // A real mouse press focuses what it hits; element.click() does not, and a
+      // following "type" lands in document.activeElement.
+      if (typeof el.focus === 'function') el.focus();
       // A topology card is an SVG <g>, which has no click() of its own.
       if (typeof el.click === 'function') el.click();
       else el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));

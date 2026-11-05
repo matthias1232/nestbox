@@ -644,12 +644,26 @@
         "expectSelector": ".wizard"
       },
       {
+        "waitEval": {
+          "expr": "document.querySelectorAll('.cw-card').length >= 6",
+          "timeout": 15000,
+          "interval": 250
+        }
+      },
+      {
         "click": ".cw-field input"
       },
       {
         "type": "smoke-plan"
       },
       {
+        "waitEval": {
+          "expr": "document.querySelector('.cw-field input').value === 'smoke-plan'",
+          "timeout": 5000,
+          "interval": 200
+        }
+      },
+      {
         "click": ".wizard-footer button.primary"
       },
       {
@@ -665,7 +679,11 @@
         "click": ".wizard-footer button.primary"
       },
       {
-        "wait": 5000
+        "waitEval": {
+          "expr": "!!document.querySelector('.cw-plan') || !!document.querySelector('.wizard .warn-note')",
+          "timeout": 25000,
+          "interval": 250
+        }
       },
       {
         "expectSelector": ".cw-plan"
@@ -674,7 +692,7 @@
         "eval": "(() => { const rows = [...document.querySelectorAll('.cw-plan tbody tr')]; return rows.length >= 1 && rows[0].querySelector('td.mono')?.textContent.trim() === '1' && rows.some((row) => row.innerText.includes('@sha256:')); })()"
       },
       {
-        "expectText": "The plan"
+        "expectText": "THE PLAN"
       }
     ]
   },
