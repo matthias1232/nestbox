@@ -265,6 +265,18 @@ async fn the_proxy_finds_a_cluster_in_a_second_data_center() {
     assert!(model_cluster_service::proxy_view(&ctx, Uuid::new_v4()).await.is_err());
 
     model_cluster_service::delete(&ctx, &admin, id).await.expect("delete the cluster");
+    // The helper's own provider profile and install point at the data center, so they go
+    // before it; the cluster delete above removed only the profile the cluster created.
+    sqlx::query("DELETE FROM provider_profiles WHERE environment_id = $1")
+        .bind(environment)
+        .execute(&pool)
+        .await
+        .expect("remove the provider profile");
+    sqlx::query("DELETE FROM model_installs WHERE environment_id = $1")
+        .bind(environment)
+        .execute(&pool)
+        .await
+        .expect("remove the install");
     sqlx::query("DELETE FROM environments WHERE id = $1")
         .bind(environment)
         .execute(&pool)
