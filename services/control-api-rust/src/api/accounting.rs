@@ -262,17 +262,29 @@ pub struct RecordBody {
     pub detail: Option<serde_json::Value>,
 }
 
+/// Read a counter the proxy may send as `null`.
+///
+/// A provider without cache counters reports `cached_tokens: null`, and
+/// `#[serde(default)]` only covers a key that is absent, not one that is null.
+/// A null counter is zero, never a rejected request.
+fn null_as_zero<'de, D>(deserializer: D) -> Result<i64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<i64>::deserialize(deserializer)?.unwrap_or(0))
+}
+
 #[derive(Debug, Default, Deserialize, ToSchema)]
 pub struct UsageBody {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_zero")]
     pub prompt_tokens: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_zero")]
     pub completion_tokens: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_zero")]
     pub cached_tokens: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_zero")]
     pub reasoning_tokens: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_zero")]
     pub total_tokens: i64,
 }
 
@@ -487,6 +499,21 @@ async fn sandbox_id_by_name(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_null_cache_counter_is_zero_not_a_rejected_request() {
+        let usage: UsageBody = serde_json::from_value(serde_json::json!({
+            "prompt_tokens": 10,
+            "completion_tokens": 2,
+            "cached_tokens": null,
+            "reasoning_tokens": null,
+            "total_tokens": 12
+        }))
+        .expect("a null counter should deserialise");
+        assert_eq!(usage.cached_tokens, 0);
+        assert_eq!(usage.reasoning_tokens, 0);
+        assert_eq!(usage.prompt_tokens, 10);
+    }
 
     #[test]
     fn a_record_body_keeps_the_detail_object() {
