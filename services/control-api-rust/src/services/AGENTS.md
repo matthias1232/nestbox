@@ -186,6 +186,10 @@ switch could need is present from the start:
    mode, adds the proxy variables, writes each pack's files with the MCP servers,
    and installs the launcher. It returns `Ok(0)` for a sandbox that is not
    running: the files are written the next time it runs.
+   `agent_proxy_environment` builds the map `env.sh` is rendered from: it adds the
+   same bypasses the create path puts in the container's `NO_PROXY` (control
+   plane, model endpoint), because every agent program is started by a wrapper
+   that sources `env.sh` and that file's list replaces the container's.
 4. **The spec, not the request, is what a recreate reproduces.** `command`,
    `gpu_count`, `memory_reservation` and `cpu_shares` are stored at create and
    read back in `recreate`. A GPU request on a node with `container_gpu == false`
