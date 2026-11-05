@@ -233,6 +233,13 @@ button.monitor-tab {
   box-sizing: border-box;
 }
 
+/* The sidebar gives each field about 62 px. A number input spends 17 of them on the
+ * spinner, so 1920 was drawn as "192" — the value is typed in, not stepped, so the
+ * spinner goes and the four digits fit again. */
+.display-field input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
+.display-field input[type="number"]::-webkit-outer-spin-button,
+.display-field input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+
 .display-spacer {
   flex: 1;
 }
