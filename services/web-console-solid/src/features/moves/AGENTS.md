@@ -9,4 +9,5 @@ The source keeps its files as a cold copy. Nothing here deletes anything.
 Restyle (F25): `MovesPage.jsx` uses the shared `PageHeader` (title, subtitle, actions) and a `HelpTip`; data flow is unchanged.
 `MovesPage.jsx` now reads as a task list: a table with a nine-step strip per move, a drawer with
 steps, log and snapshots, "Move a sandbox…" (picker, then the workbox `MoveDialog`) and "Recover…".
-Styles are in `styles/jobs.css`.
+Styles are in `styles/jobs.css`. A running move says that it is also a task in the dock; a failed
+one says that the error names the step and the rollback state.

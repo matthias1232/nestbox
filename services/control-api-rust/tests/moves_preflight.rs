@@ -131,6 +131,31 @@ async fn node(pool: &PgPool, name: &str) -> Uuid {
         .expect("insert node")
 }
 
+/// A node the preflight accepts as a target: it is online.
+async fn online_node(pool: &PgPool, name: &str) -> Uuid {
+    let id = node(pool, name).await;
+    sqlx::query("UPDATE nodes SET status = 'online' WHERE id = $1")
+        .bind(id)
+        .execute(pool)
+        .await
+        .expect("bring node online");
+    id
+}
+
+/// One measured machine, so the budget is a number the preflight may use.
+async fn measured(pool: &PgPool, environment_id: Uuid, node_id: Uuid, ram_bytes: i64) {
+    sqlx::query(
+        "INSERT INTO hardware_profiles (environment_id, node_id, system_ram_bytes)
+         VALUES ($1, $2, $3)",
+    )
+    .bind(environment_id)
+    .bind(node_id)
+    .bind(ram_bytes)
+    .execute(pool)
+    .await
+    .expect("insert hardware profile");
+}
+
 async fn sandbox(
     pool: &PgPool,
     environment_id: Uuid,
@@ -138,16 +163,29 @@ async fn sandbox(
     node_id: Uuid,
     name: &str,
 ) -> Uuid {
+    sandbox_with_spec(pool, environment_id, cluster_id, node_id, name, serde_json::json!({})).await
+}
+
+/// One sandbox with a spec the caller chooses, e.g. a memory limit.
+async fn sandbox_with_spec(
+    pool: &PgPool,
+    environment_id: Uuid,
+    cluster_id: Uuid,
+    node_id: Uuid,
+    name: &str,
+    spec: serde_json::Value,
+) -> Uuid {
     sqlx::query_scalar(
         "INSERT INTO sandboxes
             (environment_id, cluster_id, node_id, name, pack_key, image, spec, status)
-         VALUES ($1, $2, $3, $4, 'ubuntu-dev', 'ghcr.io/nestbox/ubuntu-dev@sha256:abc', '{}', 'running')
+         VALUES ($1, $2, $3, $4, 'ubuntu-dev', 'ghcr.io/nestbox/ubuntu-dev@sha256:abc', $5, 'running')
          RETURNING id",
     )
     .bind(environment_id)
     .bind(cluster_id)
     .bind(node_id)
     .bind(name)
+    .bind(spec)
     .fetch_one(pool)
     .await
     .expect("insert sandbox")
@@ -227,4 +265,41 @@ async fn a_move_to_an_unknown_node_names_it() {
     // Nothing is known about a node that does not exist, and the answer does not invent it.
     assert_eq!(answer["target"]["online"], serde_json::json!(false));
     assert_eq!(answer["target"]["free_memory_bytes"], serde_json::Value::Null);
+}
+
+#[tokio::test]
+async fn a_move_to_a_target_without_room_is_blocked_before_anything_stops() {
+    let Some(pool) = pool().await else {
+        eprintln!("skipping: TEST_DATABASE_URL is not set");
+        return;
+    };
+    const GIB: i64 = 1024 * 1024 * 1024;
+    let runtime = Arc::new(FakeRuntime::new());
+    let ctx = context(&pool, &runtime);
+    let environment = default_environment(&pool).await;
+    let who = principal(environment);
+    let cluster = cluster(&pool, environment, "b21-ram").await;
+    let source = node(&pool, "b21-ram-home").await;
+    let target = online_node(&pool, "b21-ram-target").await;
+    measured(&pool, environment, target, GIB).await;
+    let sandbox_id = sandbox_with_spec(
+        &pool,
+        environment,
+        cluster,
+        source,
+        "b21-ram-box",
+        serde_json::json!({ "memory_limit": "2Gi" }),
+    )
+    .await;
+
+    let answer = move_service::preflight(&ctx, &who, sandbox_id, "b21-ram-target")
+        .await
+        .expect("the preflight answers");
+
+    assert_eq!(answer["ok"], serde_json::json!(false));
+    assert!(
+        codes(&answer).contains(&"insufficient_ram".to_string()),
+        "the measured target's shortfall is named: {answer}"
+    );
+    assert_eq!(answer["target"]["free_memory_bytes"], serde_json::json!(GIB));
 }

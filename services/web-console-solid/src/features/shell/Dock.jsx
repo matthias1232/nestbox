@@ -47,6 +47,17 @@ export default function Dock() {
   // The one line on the left: the newest running task. The one on the right: the newest
   // refused destination that nobody has answered yet (useAlerts reads the shared list).
   const running = () => jobs().find((job) => job.status === 'running');
+  // A move task names the sandbox and its destination; every other task uses its kind and counters.
+  const taskLine = (job) => {
+    if (!job) return '';
+    if (job.kind === 'sandbox_move') {
+      const move = job.payload || {};
+      const from = move.from ? ` from ${move.from}` : '';
+      const to = move.to ? ` to ${move.to}` : '';
+      return `Moving ${move.sandbox || 'sandbox'}${from}${to}`;
+    }
+    return `${labelFor(job.kind)} · ${summaryLine(job)}`;
+  };
   const newestAlert = () => alerts.open()[0];
   const alertLine = (alert) => `● ${alert.sandbox_name || 'sandbox'} → ${alert.host}${alert.port ? `:${alert.port}` : ''} refused`;
 
@@ -116,7 +127,7 @@ export default function Dock() {
           </div>
           <Show when={running()}>
             <span class="cc-dock-running mono" title={labelFor(running().kind)}>
-              {labelFor(running().kind)} · {summaryLine(running())}
+              {taskLine(running())}
             </span>
           </Show>
           <div class="cc-dock-right">

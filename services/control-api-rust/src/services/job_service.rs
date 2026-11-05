@@ -17,18 +17,45 @@ const INTERRUPTED: &str = "interrupted by a restart";
 
 /// The job kinds the Control Center starts and a restart can strand.
 ///
-/// All five run in a bare `tokio::spawn` (`bulk_service`, `model_bulk_service`,
-/// `node_ops_service`, `deployment_service`), so nothing survives the process to
-/// finish them. A deployment is the one where a half-created plan matters most:
-/// the gateway may exist already, so the settle names it as unfinished rather
-/// than pretending nothing happened (ADR 0071).
-const INTERRUPTED_KINDS: [JobKind; 5] = [
+/// All six run in a bare `tokio::spawn` (`bulk_service`, `model_bulk_service`,
+/// `node_ops_service`, `deployment_service`, `move_service`), so nothing
+/// survives the process to finish them. A deployment is the one where a
+/// half-created plan matters most: the gateway may exist already, so the settle
+/// names it as unfinished rather than pretending nothing happened (ADR 0071).
+/// A move is settled by `move_service` first with the node it was left on; this
+/// list is the safety net for a move row that is gone but its job is not.
+const INTERRUPTED_KINDS: [JobKind; 6] = [
     JobKind::SandboxBulkAction,
     JobKind::ModelBulkInstall,
     JobKind::NodeDrain,
     JobKind::NodeQuickDeploy,
     JobKind::Deployment,
+    JobKind::SandboxMove,
 ];
+
+/// What a move's job says after a restart, naming the state it fell back to.
+///
+/// A move either ends on the target or ends where it started (ADR 0049), so the
+/// only thing a settle must find out is which of the two the row names now. The
+/// wording is fixed enough that the dock, the Tasks list and the move drawer
+/// show the same sentence.
+pub fn interrupted_move_message(sandbox: &str, from: &str, to: &str, node: Option<&str>) -> String {
+    let state = match node {
+        Some(node) if node == from => format!(
+            "the switch-over had not committed, so the sandbox is back on '{from}' (rollback state: source)"
+        ),
+        Some(node) if node == to => format!(
+            "the switch-over had committed, so the sandbox is on '{to}' (rollback state: target)"
+        ),
+        Some(node) => format!(
+            "the sandbox is on '{node}', which is neither side of the move (rollback state: unknown)"
+        ),
+        None => "the sandbox has no node row (rollback state: unknown)".to_string(),
+    };
+    format!(
+        "interrupted by a restart while moving '{sandbox}' from '{from}' to '{to}'; {state}"
+    )
+}
 
 /// How often the boot settle retries a transient database failure.
 ///
@@ -332,6 +359,18 @@ mod tests {
     fn a_malformed_cron_falls_back_instead_of_panicking() {
         let next = next_run("not a cron");
         assert!(next > chrono::Utc::now());
+    }
+
+    #[test]
+    fn interrupted_move_names_the_state_it_fell_back_to() {
+        let at_source = interrupted_move_message("box", "local", "nbt-node-wg", Some("local"));
+        assert!(at_source.contains("rollback state: source"), "{at_source}");
+        let at_target = interrupted_move_message("box", "local", "nbt-node-wg", Some("nbt-node-wg"));
+        assert!(at_target.contains("rollback state: target"), "{at_target}");
+        let unknown = interrupted_move_message("box", "local", "nbt-node-wg", Some("elsewhere"));
+        assert!(unknown.contains("rollback state: unknown"), "{unknown}");
+        let gone = interrupted_move_message("box", "local", "nbt-node-wg", None);
+        assert!(gone.contains("rollback state: unknown"), "{gone}");
     }
 
     #[test]

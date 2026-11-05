@@ -20,9 +20,9 @@ What does not travel: running processes and anything held only in memory. The sa
 ## Move a sandbox
 
 1. Open the sandbox and press **Move…**. For several at once, tick them in the tree or table and use the bulk bar.
-2. Choose the target node. The list shows each node's state and whether it has a GPU.
-3. Read the *preflight* result. It refuses what the move itself would refuse: the sandbox is already on that node, the target is unknown or offline, the sandbox asks for a GPU the target has no runtime for, it is in a state other than running or stopped, a folder is also mounted read-write in another sandbox, or a normal move's source node is gone. The image is pulled on the target when the move starts.
-4. Confirm. The move runs through its nine steps; follow it on the *Moves* page or in the dialog.
+2. Choose the target node. The list shows each node's state and marks nodes that do not fit (offline, no image, not enough memory).
+3. Read the *preflight* result. It refuses what the move itself would refuse: the sandbox is already on that node, the target is unknown or offline, the sandbox asks for a GPU the target has no runtime for, it is in a state other than running or stopped, a folder is also mounted read-write in another sandbox, or a normal move's source node is gone. It also blocks a target that lacks the image or has too little free memory; a node that has never been measured is not called short of memory: the answer says nothing rather than inventing a number. The image is pulled on the target when the move starts.
+4. Confirm. The move runs as a task through its nine steps; follow it in the dock's *Tasks* tab or on the *Moves* page, which keeps its history and log.
 
 ## The steps
 
@@ -40,7 +40,7 @@ Snapshots live in one encrypted repository per data center, so they also act as 
 
 ## Roll back
 
-If a step fails before the switch-over, the sandbox is started again where it was. Nothing is lost. After the switch-over, the old node keeps its files as a cold copy, and moving back sends only what changed. Read the job's log to see which step failed.
+If a step fails before the switch-over, the sandbox is started again where it was. Nothing is lost. After the switch-over, the old node keeps its files as a cold copy, and moving back sends only what changed. The job's log and its error name the step that failed and the state it fell back to: back on the source, or already on the target. A restart of the control plane does the same: the move ends as failed and its task says which of the two nodes the sandbox is on.
 
 ## Recover from a lost node
 
