@@ -292,7 +292,13 @@
         "wait": 400
       },
       {
-        "eval": "(() => { const item = [...document.querySelectorAll('.cc-bell-menu button')].find((button) => button.textContent.includes('Mute pop-ups for 1 hour')); if (!item) return false; item.click(); return true; })()"
+        "click": ".cc-bell-more"
+      },
+      {
+        "wait": 300
+      },
+      {
+        "eval": "(() => { const item = [...document.querySelectorAll('.cc-bell-menu button')].find((button) => button.textContent.includes('Pop-ups off, just the count')); if (!item) return false; item.click(); return true; })()"
       },
       {
         "wait": 600
