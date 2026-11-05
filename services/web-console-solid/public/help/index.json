@@ -119,6 +119,33 @@
     ]
   },
   {
+    "slug": "first-incident",
+    "title": "When something is blocked",
+    "tags": [
+      "policies",
+      "incident",
+      "blocked",
+      "refused",
+      "decisions",
+      "diagnosis"
+    ],
+    "summary": "A request that did not arrive is the first incident most operators meet. Read the decision the server made before you change a rule; the console never guesses, and neither should you.",
+    "headings": [
+      {
+        "id": "three-checks",
+        "text": "Three checks"
+      },
+      {
+        "id": "when-the-request-never-left-the-sandbox",
+        "text": "When the request never left the sandbox"
+      },
+      {
+        "id": "what-to-do-next",
+        "text": "What to do next"
+      }
+    ]
+  },
+  {
     "slug": "getting-started",
     "title": "Getting started",
     "tags": [
@@ -458,6 +485,41 @@
       {
         "id": "drafts-from-real-traffic",
         "text": "Drafts from real traffic"
+      },
+      {
+        "id": "related",
+        "text": "Related"
+      }
+    ]
+  },
+  {
+    "slug": "quick-allow",
+    "title": "The fifteen-minute exception",
+    "tags": [
+      "policies",
+      "allow",
+      "window",
+      "traffic",
+      "alerts",
+      "quick allow"
+    ],
+    "summary": "The most common operation is not a policy change. It is: let traffic through for a few minutes, now, and close the door again. The console does that with a window, and a window is wider than it looks.",
+    "headings": [
+      {
+        "id": "from-a-refused-request",
+        "text": "From a refused request"
+      },
+      {
+        "id": "what-a-window-is",
+        "text": "What a window is"
+      },
+      {
+        "id": "end-it-early",
+        "text": "End it early"
+      },
+      {
+        "id": "when-not-to-use-it",
+        "text": "When not to use it"
       },
       {
         "id": "related",
