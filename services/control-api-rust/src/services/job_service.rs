@@ -26,16 +26,65 @@ const INTERRUPTED_KINDS: [JobKind; 4] = [
     JobKind::NodeQuickDeploy,
 ];
 
+/// How often the boot settle retries a transient database failure.
+///
+/// The boot runs every settle at once, right after the pool was opened, so the
+/// first attempt can meet a pool that is still filling up. A job left `running`
+/// for that reason is one the dock names forever, so one retry is not enough
+/// and an unbounded loop is not needed either.
+const SETTLE_ATTEMPTS: u32 = 3;
+
+/// The pause before a retry, long enough for a pool that was busy to answer.
+const SETTLE_BACKOFF: std::time::Duration = std::time::Duration::from_millis(400);
+
 /// Settle the Control Center jobs a restart interrupted.
 ///
 /// Called once at boot, before the first request: every job of those kinds still
 /// `pending` or `running` belongs to a task that no longer exists, so it ends
 /// `failed` with the reason above instead of showing progress that never moves.
 /// Cross-tenant by nature, like the other boot settles — there is no principal.
+///
+/// A failure is logged here with its real cause. The caller only logs the stable
+/// error code, which said `server.internal` and nothing an operator could act on
+/// when this settle first ran on the appliance.
 pub async fn settle_interrupted(ctx: &ServiceContext) -> Result<u64, ApiError> {
-    store::settle_interrupted(&ctx.pool, &INTERRUPTED_KINDS, INTERRUPTED)
-        .await
-        .map_err(ApiError::from)
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        match store::settle_interrupted(&ctx.pool, &INTERRUPTED_KINDS, INTERRUPTED).await {
+            Ok(settled) => return Ok(settled),
+            Err(error) if attempt < SETTLE_ATTEMPTS && retryable(&error) => {
+                tracing::warn!(
+                    error = %error,
+                    attempt,
+                    "retrying the interrupted-job settle after a transient database failure"
+                );
+                tokio::time::sleep(SETTLE_BACKOFF).await;
+            }
+            Err(error) => {
+                tracing::error!(
+                    error = %error,
+                    attempts = attempt,
+                    "could not settle interrupted jobs: a restart left jobs in flight that nothing will finish"
+                );
+                return Err(ApiError::from(error));
+            }
+        }
+    }
+}
+
+/// Whether a store failure is worth one more attempt at boot.
+///
+/// Only the failures a busier pool recovers from: a closed or exhausted pool and
+/// a connection that broke. A constraint, a missing table or bad SQL stays a
+/// failure, because retrying it would only delay the same answer.
+fn retryable(error: &crate::error::StoreError) -> bool {
+    matches!(
+        error,
+        crate::error::StoreError::Database(
+            sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed | sqlx::Error::Io(_)
+        )
+    )
 }
 
 /// List recent jobs.
