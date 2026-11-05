@@ -33,7 +33,7 @@ unit test. Nothing here is imported by a service; each script is started by hand
 | `bootstrap-appliance.sh` | Run once as root on a fresh Ubuntu 24.04 appliance. |
 | `deploy-appliance.sh` | Apply the pushed branch to the dev appliance. Refuses to start below 15 GB free on the box and prunes builder cache older than a day afterwards. |
 | `make-egress-ca.sh` | Create the CA the egress proxy signs sandbox certificates with. |
-| `lint-rust.sh` | `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` inside the image the control API's Dockerfile builds with (the tag is read from that Dockerfile); for hosts with no Rust toolchain. |
+| `lint-rust.sh` | Rust formatting and lints for the files a change touched, not the crate (ADR 0070): inside the image the control API's Dockerfile builds with (the tag is read from that Dockerfile), `rustfmt --edition 2024 --check` on every `.rs` file changed since `FMT_BASE` (default `7e3ad7c`, empty means the whole crate), then `cargo clippy --all-targets --message-format=short` whatever the first gate said — fatal only for findings in those files, the rest counted. For hosts with no Rust toolchain; `DOCKER="sudo -n docker"` on the appliance. |
 | `make-node-seed.sh` | Write a NoCloud seed ISO that makes a fresh cloud image join as a node. |
 | `make-proxmox-template.sh` | Prepare the Proxmox template rented nodes are cloned from. |
 | `publish-node-images.sh` | Put the images a joining node needs into the registry on this host. |

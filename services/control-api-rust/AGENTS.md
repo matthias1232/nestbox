@@ -27,9 +27,11 @@ cargo test --lib --test architecture
 cargo test --test database -- --test-threads=1   # needs TEST_DATABASE_URL
 ```
 
-`cargo fmt` and `cargo clippy` need the rustup components; the deployment image
-runs `cargo build --release --locked`, so a binary-only compile error is a
-deployment failure even when the library tests are green.
+`cargo fmt` and `cargo clippy` need the rustup components, which this host does not
+install; `deploy/scripts/lint-rust.sh` runs both in the pinned image and grades the
+files a change touched, not the crate (ADR 0070). The deployment image runs
+`cargo build --release --locked`, so a binary-only compile error is a deployment
+failure even when the library tests are green.
 
 ## The rules that are enforced, not agreed
 

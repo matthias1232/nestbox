@@ -20,14 +20,21 @@ jobs:
     env:
       TEST_DATABASE_URL: postgres://nestbox:test@localhost:5432/nestbox_test
     steps:
+      # Full history: the Rust gate grades the files this branch changed, which
+      # needs the merge base with the branch it targets (ADR 0070).
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
       - uses: dtolnay/rust-toolchain@stable
         with: { components: "rustfmt, clippy" }
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: services/control-api-rust }
+      - name: Rust formatting and lints of the touched files (ADR 0070)
+        env: { BASE_REF: "${{ github.base_ref || 'main' }}" }
+        run: |
+          git fetch --no-tags origin "$BASE_REF"
+          FMT_BASE=$(git merge-base "origin/$BASE_REF" HEAD) deploy/scripts/lint-rust.sh
       - working-directory: services/control-api-rust
         run: |
-          cargo fmt --check || true
           cargo check --all-targets
           cargo test --lib
           cargo test --test architecture
