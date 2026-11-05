@@ -114,6 +114,7 @@ export default function TerminalTab(props) {
   let term;
   let fit;
   let observer;
+  let pasteArea;
   // The tab a pop-out window shows, and nothing else.
   const fixed = () => props.fixedTab || null;
   // On by default, so the Workbox and the Admin Center show the same list and a
@@ -138,6 +139,15 @@ export default function TerminalTab(props) {
   const [note, setNote] = createSignal(null);
   const [durable, setDurable] = createSignal(null);
   const [loading, setLoading] = createSignal(true);
+  // The text waiting to be pasted, shown in a box the operator can edit.
+  //
+  // The appliance is also served over plain HTTP, where `navigator.clipboard`
+  // does not exist. `window.prompt` used to be the fallback, but some embedded
+  // browsers suppress it and the smoke suite can only accept it with an empty
+  // answer, so a paste on plain HTTP was a dead end. The box holds the text last
+  // copied in this tab when the browser cannot read the clipboard, which is also
+  // what makes copy and paste one continuous action. `null` hides the box.
+  const [pasteDraft, setPasteDraft] = createSignal(null);
   // The tab whose little menu is open, and the tab whose SSH line is shown.
   const [menu, setMenu] = createSignal(null);
   const [sshFor, setSshFor] = createSignal(null);
@@ -260,8 +270,7 @@ export default function TerminalTab(props) {
       // The backoff starts over once the connection has proven to hold.
       clearTimeout(healthyTimer);
       healthyTimer = setTimeout(() => { retryAttempt = 0; }, 3000);
-      fit?.fit();
-      ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+      fitAndResize();
       // The operator opened this tab to type, so the cursor is where they look.
       term.focus();
     };
@@ -500,28 +509,46 @@ export default function TerminalTab(props) {
   }
 
   /**
-   * The text to paste, from the clipboard where the browser allows reading it.
+   * Paste the clipboard directly, or open the box where the browser cannot read it.
    *
    * `navigator.clipboard.readText` needs a secure context and a permission the
    * browser may refuse. The console is reached by IP over plain HTTP, where the API
-   * does not exist at all, so the fallback is a prompt: it works from a click or a
-   * key press, which is exactly when somebody asks to paste.
+   * does not exist at all; the box then offers the text copied last in this tab, so
+   * copy and paste still form one action on the appliance.
    */
-  async function readClipboard() {
+  async function pasteFromClipboard() {
+    setMenuAt(null);
     if (window.isSecureContext && navigator.clipboard?.readText) {
       try {
-        return await navigator.clipboard.readText();
+        const text = await navigator.clipboard.readText();
+        if (text) term?.paste(text);
+        term?.focus();
+        return;
       } catch {
-        /* refused; ask below */
+        /* refused; open the box below */
       }
     }
-    return window.prompt('Paste the text to send to the terminal:');
+    setPasteDraft(lastCopied || '');
   }
 
-  async function pasteFromClipboard() {
-    const text = await readClipboard();
-    if (text) term?.paste(text);
+  /** Send what is in the paste box and take it away. */
+  function sendPaste() {
+    const text = pasteArea?.value ?? pasteDraft() ?? '';
+    setPasteDraft(null);
+    if (!text) return;
+    term?.paste(text);
     term?.focus();
+  }
+
+  /** Copy the line above the cursor: usually the output of the command just run. */
+  function copyLastLine() {
+    const buffer = term?.buffer?.active;
+    if (!term || !buffer) return;
+    const line = buffer.getLine(buffer.baseY + buffer.cursorY - 1);
+    const text = line?.translateToString(true) ?? '';
+    if (!text) return;
+    lastCopied = text;
+    copyText(text, setCopyFallback);
   }
 
   /** Focus the terminal after a click into the frame, unless the click was a control. */
@@ -530,6 +557,25 @@ export default function TerminalTab(props) {
     if (['button', 'a', 'input', 'textarea', 'select', 'label', 'option'].includes(tag)) return;
     if (event.target?.closest?.('.terminal-menu')) return;
     term?.focus();
+  }
+
+  /**
+   * Fit the terminal to its frame, publish the size and tell the PTY.
+   *
+   * The three moments the geometry changes — the socket opens, the frame resizes,
+   * the font changes — go through one function, so the browser's cols/rows and the
+   * PTY's `stty size` cannot drift apart. The size is also written to the host's
+   * data attributes, which is the only honest way a browser test can compare what
+   * `stty size` printed with what xterm really uses.
+   */
+  function fitAndResize() {
+    fit?.fit();
+    if (!term || !host) return;
+    host.dataset.cols = String(term.cols);
+    host.dataset.rows = String(term.rows);
+    if (socket?.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+    }
   }
 
   onMount(() => {
@@ -548,7 +594,7 @@ export default function TerminalTab(props) {
       // also when the terminal wrapped it over several lines.
       term.loadAddon(new WebLinksAddon((_event, uri) => window.open(uri, '_blank', 'noopener,noreferrer')));
       term.open(host);
-      fit.fit();
+      fitAndResize();
       term.onData((data) => socket?.readyState === WebSocket.OPEN && socket.send(data));
       // xterm keeps its selection internally, so the browser's own copy never
       // sees it. Copy on release of the mouse (a user gesture, which the old
@@ -636,10 +682,7 @@ export default function TerminalTab(props) {
         return false;
       });
       observer = new ResizeObserver(() => {
-        fit.fit();
-        if (socket?.readyState === WebSocket.OPEN) {
-          socket.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
-        }
+        fitAndResize();
       });
       observer.observe(host);
       // The console frame drives copy, paste, focus and fit from its toolbar.
@@ -648,7 +691,7 @@ export default function TerminalTab(props) {
         paste: (text) => { if (text) term?.paste(text); },
         pasteFromClipboard,
         focus: () => term?.focus(),
-        fit: () => fit?.fit(),
+        fit: fitAndResize,
         activeTab: () => active(),
       });
     } catch (failure) {
@@ -669,7 +712,7 @@ export default function TerminalTab(props) {
     const size = props.fontSize;
     if (!size || !term) return;
     term.options.fontSize = size;
-    fit?.fit();
+    fitAndResize();
   });
 
   // Who is in which tab changes without this tab doing anything, so the strip
@@ -705,7 +748,7 @@ export default function TerminalTab(props) {
               {(tab) => (
                 <span class={`terminal-tab ${active() === tab.id ? 'active' : ''}`}>
                   <button
-                    class="tiny"
+                    class="tiny terminal-tab-label"
                     onClick={() => select(tab.id)}
                     title={tab.created_by_name ? `Opened by ${tab.created_by_name}` : undefined}
                   >
@@ -750,7 +793,7 @@ export default function TerminalTab(props) {
                 </span>
               )}
             </For>
-            <button class="tiny" onClick={add}>+ Terminal</button>
+            <button class="tiny terminal-add" onClick={add}>+ Terminal</button>
           </Show>
         </div>
       </Show>
@@ -789,7 +832,7 @@ export default function TerminalTab(props) {
         </div>
       </Show>
       <Show when={durable() === false}>
-        <p class="warn-note">
+        <p class="warn-note terminal-durable-note">
           This image has no <code>tmux</code>, so a tab cannot survive a reload: reconnecting starts a
           new shell. Recreate the sandbox from an image that includes it to keep applications
           running.
@@ -799,7 +842,7 @@ export default function TerminalTab(props) {
         <p class="notice">{note()}</p>
       </Show>
       <Show when={copyFallback()}>
-        <div class="notice">
+        <div class="notice terminal-copy-fallback">
           <span class="small">The browser did not allow copying automatically. The text is selected below: press Ctrl+C.</span>
           <textarea
             readonly
@@ -811,8 +854,30 @@ export default function TerminalTab(props) {
           />
         </div>
       </Show>
+      <Show when={pasteDraft() !== null}>
+        <div class="notice terminal-paste-box">
+          <span class="small">
+            Paste into this terminal. The browser could not read the clipboard, so the text
+            copied last in this tab is offered; edit it, or send it as it is.
+          </span>
+          <textarea
+            class="terminal-paste-input"
+            rows="2"
+            style="width:100%;font-family:var(--font-mono, monospace)"
+            value={pasteDraft()}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) sendPaste();
+            }}
+            ref={(el) => { pasteArea = el; setTimeout(() => { el.focus(); el.select(); }, 0); }}
+          />
+          <div class="controls">
+            <button class="primary tiny terminal-paste-send" onClick={sendPaste}>Send</button>
+            <button class="tiny" onClick={() => setPasteDraft(null)}>Cancel</button>
+          </div>
+        </div>
+      </Show>
       <div class="term-wrap">
-        <div ref={host} style="height:100%" />
+        <div class="terminal-host" ref={host} style="height:100%" />
       </div>
       <Show when={menuAt()}>
         <div
@@ -821,17 +886,25 @@ export default function TerminalTab(props) {
           aria-label="Terminal clipboard"
           style={{ left: `${menuAt().x}px`, top: `${menuAt().y}px` }}
         >
-          <button type="button" role="menuitem" class="tiny" onClick={() => { setMenuAt(null); pasteFromClipboard(); }}>
+          <button type="button" role="menuitem" class="tiny terminal-paste-open" onClick={pasteFromClipboard}>
             Paste
           </button>
           <button
             type="button"
             role="menuitem"
-            class="tiny"
+            class="tiny terminal-copy-selection"
             disabled={!term?.hasSelection()}
             onClick={() => { setMenuAt(null); copySelection(); }}
           >
             Copy
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            class="tiny terminal-copy-line"
+            onClick={() => { setMenuAt(null); copyLastLine(); }}
+          >
+            Copy line above
           </button>
         </div>
       </Show>

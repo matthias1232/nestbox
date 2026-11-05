@@ -79,6 +79,14 @@ EVENT_QUEUE = 64
 
 SUBPROTOCOL = "nestbox-terminal"
 
+# Whether an image carries tmux is a property of the container, not of a keystroke.
+# The tab strip reports a missing tmux once per tab (the console shows one note),
+# so the probe must not run again on every attach: the answer is cached per
+# container id. A recreated container gets a new id and is asked again, which is
+# what keeps a rebuilt image from inheriting the old image's answer.
+_TMUX: dict[str, bool] = {}
+_TMUX_LOCK = threading.Lock()
+
 # Who is attached to which tab, per sandbox: {sandbox: {tab: {viewer_id: {...}}}}.
 # In memory on purpose: it describes sockets this process holds right now, and a
 # restart of the runner ends them anyway. Nothing is stored.
@@ -428,6 +436,35 @@ async def pump(
     return reason
 
 
+def has_tmux(container: Any) -> bool:
+    """Whether this container's image has tmux, asked once per container.
+
+    The answer decides whether a tab is a tmux session (durable across a reload)
+    or a plain shell (honest, but not persistent). It is cached by container id so
+    reconnecting a tab does not spawn a probe process and so the console can show
+    the missing-tmux note once rather than once per command. A probe that cannot
+    run at all (the socket is gone) counts as "no tmux", because a plain shell
+    still works; a runtime that refuses the call is left to the caller's error
+    path rather than silently guessed at.
+    """
+    key = getattr(container, "id", None) or getattr(container, "name", "")
+    with _TMUX_LOCK:
+        if key in _TMUX:
+            return _TMUX[key]
+    try:
+        code, _ = container.exec_run(
+            ["sh", "-c", "command -v tmux >/dev/null"],
+            stdout=False,
+            stderr=False,
+        )
+        present = code == 0
+    except (OSError, ValueError):
+        present = False
+    with _TMUX_LOCK:
+        _TMUX[key] = present
+    return present
+
+
 def opened_exec(container: Any, tab: str) -> tuple[str, PtySocket]:
     """Attach to a durable tmux tab or create it the first time.
 
@@ -441,8 +478,7 @@ def opened_exec(container: Any, tab: str) -> tuple[str, PtySocket]:
     # recreate. New images carry tmux and gain durable tabs; an old image gets a
     # normal shell with an honest, non-persistent fallback rather than a broken
     # terminal after this control-plane deploy.
-    has_tmux, _ = container.exec_run(["sh", "-c", "command -v tmux >/dev/null"], stdout=False, stderr=False)
-    command = ["tmux", "new-session", "-A", "-s", f"nestbox-{tab}"] if has_tmux == 0 else list(SHELL)
+    command = ["tmux", "new-session", "-A", "-s", f"nestbox-{tab}"] if has_tmux(container) else list(SHELL)
     created = client.api.exec_create(
         container.id,
         command,

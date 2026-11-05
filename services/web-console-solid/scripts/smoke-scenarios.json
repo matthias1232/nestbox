@@ -106,6 +106,7 @@
     "name": "05-terminal",
     "path": "/sandboxes/{{desktop01}}?tab=console",
     "wait": 5000,
+    "note": "The terminal is what a person operates for hours. A full-screen program must follow a resize (stty size against the size xterm published), copy and paste must work on plain HTTP, two tabs must be two shells, and a reload must reopen the same tabs with their screen. The 10-minute idle check is deploy/scripts/terminal-idle-check.py, because a smoke run stays short.",
     "steps": [
       {
         "click": ".console-toolbar .nb-seg:nth-of-type(1)"
@@ -123,7 +124,19 @@
         "wait": 500
       },
       {
-        "type": "echo nestbox-ok-42"
+        "type": "echo A07-BASE $(stty size)"
+      },
+      {
+        "key": "Enter"
+      },
+      {
+        "wait": 2500
+      },
+      {
+        "eval": "(() => { const text = document.querySelector('.xterm-rows')?.innerText || ''; const m = text.match(/A07-BASE (\\d+) (\\d+)/); window.__a07 = { base: m ? `${m[1]}x${m[2]}` : '' }; return m ? true : text.slice(-200); })()"
+      },
+      {
+        "type": "top"
       },
       {
         "key": "Enter"
@@ -132,7 +145,137 @@
         "wait": 3000
       },
       {
-        "eval": "(document.querySelector('.xterm-rows')?.innerText || '').includes('nestbox-ok-42')"
+        "eval": "(() => { const text = document.querySelector('.xterm-rows')?.innerText || ''; if (!text.includes('load average')) return `no top header: ${text.slice(0, 120)}`; if (text.includes('A07-BASE')) return 'top did not take the full screen'; return true; })()"
+      },
+      {
+        "eval": "(() => { const wrap = document.querySelector('.term-wrap'); if (!wrap) return false; wrap.style.width = '640px'; wrap.style.height = '300px'; return true; })()"
+      },
+      {
+        "wait": 1500
+      },
+      {
+        "type": "q"
+      },
+      {
+        "wait": 1500
+      },
+      {
+        "eval": "(document.querySelector('.xterm-rows')?.innerText || '').includes('A07-BASE')"
+      },
+      {
+        "type": "echo A07-SIZE $(stty size)"
+      },
+      {
+        "key": "Enter"
+      },
+      {
+        "wait": 2500
+      },
+      {
+        "eval": "(() => { const text = document.querySelector('.xterm-rows')?.innerText || ''; const m = text.match(/A07-SIZE (\\d+) (\\d+)/); if (!m) return `no size: ${text.slice(-160)}`; const host = document.querySelector('.terminal-host'); const wantRows = Number(host?.dataset.rows); const wantCols = Number(host?.dataset.cols); if (!wantRows || !wantCols) return 'the terminal published no size'; if (m[2] !== String(wantCols)) return `stty cols ${m[2]} vs terminal ${wantCols}`; if (Math.abs(Number(m[1]) - wantRows) > 1) return `stty rows ${m[1]} vs terminal ${wantRows}`; if (`${m[1]}x${m[2]}` === window.__a07?.base) return 'stty size did not follow the resize'; return true; })()"
+      },
+      {
+        "eval": "(() => { const el = document.querySelector('.xterm-screen'); if (!el) return false; const r = el.getBoundingClientRect(); el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 20 })); return true; })()"
+      },
+      {
+        "wait": 300
+      },
+      {
+        "expectSelector": ".terminal-menu"
+      },
+      {
+        "click": ".terminal-copy-line"
+      },
+      {
+        "wait": 300
+      },
+      {
+        "eval": "(() => { const el = document.querySelector('.xterm-screen'); if (!el) return false; const r = el.getBoundingClientRect(); el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 20 })); return true; })()"
+      },
+      {
+        "wait": 300
+      },
+      {
+        "click": ".terminal-paste-open"
+      },
+      {
+        "wait": 500
+      },
+      {
+        "expectSelector": ".terminal-paste-input"
+      },
+      {
+        "eval": "(() => { const value = document.querySelector('.terminal-paste-input')?.value || ''; return value.includes('A07-SIZE') ? true : `the paste box holds ${JSON.stringify(value.slice(0, 80))}`; })()"
+      },
+      {
+        "click": ".terminal-paste-send"
+      },
+      {
+        "wait": 800
+      },
+      {
+        "eval": "(() => { const text = document.querySelector('.xterm-rows')?.innerText || ''; return (text.match(/A07-SIZE/g)?.length || 0) >= 3 ? true : 'the paste did not reach the shell'; })()"
+      },
+      {
+        "key": "ctrl+c"
+      },
+      {
+        "wait": 500
+      },
+      {
+        "click": ".terminal-add"
+      },
+      {
+        "wait": 6000
+      },
+      {
+        "eval": "document.querySelectorAll('.terminal-tab').length === 2"
+      },
+      {
+        "click": ".xterm-screen"
+      },
+      {
+        "wait": 500
+      },
+      {
+        "type": "echo A07-TAB2"
+      },
+      {
+        "key": "Enter"
+      },
+      {
+        "wait": 2500
+      },
+      {
+        "eval": "(document.querySelector('.xterm-rows')?.innerText || '').includes('A07-TAB2')"
+      },
+      {
+        "click": ".terminal-tab .terminal-tab-label"
+      },
+      {
+        "wait": 5000
+      },
+      {
+        "eval": "(() => { const text = document.querySelector('.xterm-rows')?.innerText || ''; return text.includes('A07-BASE') && text.includes('A07-SIZE') ? true : `the first tab lost its screen: ${text.slice(-160)}`; })()"
+      },
+      {
+        "eval": "(() => { setTimeout(() => location.reload(), 150); return true; })()"
+      },
+      {
+        "wait": 10000
+      },
+      {
+        "waitEval": {
+          "expr": "document.querySelectorAll('.terminal-tab').length === 2 && !!document.querySelector('.xterm-rows')",
+          "timeout": 20000,
+          "interval": 500
+        }
+      },
+      {
+        "wait": 6000
+      },
+      {
+        "eval": "(() => { const text = document.querySelector('.xterm-rows')?.innerText || ''; if (!text.includes('A07-BASE')) return `the screen before the reload is gone: ${text.slice(-160)}`; if (!text.includes('A07-SIZE')) return 'the resized output is gone'; if (document.querySelectorAll('.terminal-tab').length !== 2) return 'the tab strip lost a tab'; if (document.querySelectorAll('.terminal-durable-note').length > 1) return 'the missing-tmux note was repeated'; return true; })()"
       },
       {
         "eval": "(() => { history.pushState({}, '', '/sandboxes/{{desktopOS}}?tab=console'); window.dispatchEvent(new PopStateEvent('popstate')); return true; })()"
@@ -150,22 +293,7 @@
         "expectSelector": ".xterm-rows"
       },
       {
-        "click": ".xterm-screen"
-      },
-      {
-        "wait": 500
-      },
-      {
-        "type": "echo nestbox-ok-42"
-      },
-      {
-        "key": "Enter"
-      },
-      {
-        "wait": 3000
-      },
-      {
-        "eval": "(document.querySelector('.xterm-rows')?.innerText || '').includes('nestbox-ok-42')"
+        "eval": "!(document.querySelector('.xterm-rows')?.innerText || '').includes('A07-BASE')"
       }
     ]
   },
