@@ -158,6 +158,32 @@ export function bodyFor(state) {
   return body;
 }
 
+// The `POST /deployments/plan` body: the same sandbox the create would send, wrapped in a plan.
+// A recipe is planned by the recipe itself, so there is nothing to ask here.
+export function planBody(state) {
+  if (state.source === 'recipe') return null;
+  const body = bodyFor(state);
+  return {
+    sandboxes: [{
+      name: body.name,
+      role: 'agent',
+      pack_key: body.pack_key,
+      image: body.image || '',
+      image_digest: body.image_digest || null,
+      tools: [],
+      ports: [],
+      memory_limit: body.memory_limit,
+      cpu_limit: body.cpu_limit,
+      pids_limit: body.pids_limit,
+      gpu_count: body.gpu_count || 0,
+      node: body.node || null,
+      login: body.login || 'gateway',
+      egress_mode: body.egress_mode || 'forward_proxy',
+    }],
+    bindings: [],
+  };
+}
+
 // The create call itself, for the Review step: what is sent first.
 export function createCall(state) {
   if (state.source === 'recipe') {

@@ -75,6 +75,7 @@ streams; every screen subscribes through `state/live.jsx`), `help.js` (static he
 | `accounting.js` | Accounting: what a request used, what it cost, and what a window shows. |
 | `chats.js` | Chats: model calls as turns, their groups, one turn, and the live stream. |
 | `cudax.js` | CUDA-X components and their installation on one node. |
+| `deployments.js` | The deployment plan: what a create would produce, in which order, before anything exists (ADR 0071). |
 | `deck.js` | What the sandbox deck's tabs read: usage, processes, inventory, traffic, MCP, |
 | `hosting.js` | Provider accounts and rented machines (ADR 0050). |
 | `imageTemplates.js` | Image templates: saved builder selections a team can reuse. |

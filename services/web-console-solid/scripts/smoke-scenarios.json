@@ -629,6 +629,56 @@
     ]
   },
   {
+    "name": "21-deploy-plan",
+    "path": "/sandboxes",
+    "wait": 5000,
+    "note": "D3a: the wizard asks POST /deployments/plan on its review step and shows a row per sandbox with image@digest. Nothing is created. Requires an image on the node whose digest the runtime reports (a pack default image that is present), so the coordinator deploys before this can pass.",
+    "steps": [
+      {
+        "click": ".page-head button.primary"
+      },
+      {
+        "wait": 3000
+      },
+      {
+        "expectSelector": ".wizard"
+      },
+      {
+        "click": ".cw-field input"
+      },
+      {
+        "type": "smoke-plan"
+      },
+      {
+        "click": ".wizard-footer button.primary"
+      },
+      {
+        "wait": 800
+      },
+      {
+        "click": ".wizard-footer button.primary"
+      },
+      {
+        "wait": 800
+      },
+      {
+        "click": ".wizard-footer button.primary"
+      },
+      {
+        "wait": 5000
+      },
+      {
+        "expectSelector": ".cw-plan"
+      },
+      {
+        "eval": "(() => { const rows = [...document.querySelectorAll('.cw-plan tbody tr')]; return rows.length >= 1 && rows[0].querySelector('td.mono')?.textContent.trim() === '1' && rows.some((row) => row.innerText.includes('@sha256:')); })()"
+      },
+      {
+        "expectText": "The plan"
+      }
+    ]
+  },
+  {
     "name": "21-alerts-hide-all",
     "path": "/",
     "wait": 5000,

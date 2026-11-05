@@ -4,7 +4,7 @@
 // the create first, then the follow-ups (model grants, policy, mounts). The rules live in
 // `createWizard.js`; the older `CreateSandboxForm.jsx` and `useCreateSandbox.js` stay as they are.
 
-import { For, Show, createMemo, createSignal, onMount } from 'solid-js';
+import { For, Show, createEffect, createMemo, createSignal, onMount, untrack } from 'solid-js';
 import Wizard from '../../components/Wizard.jsx';
 import SelectTable from '../../components/SelectTable.jsx';
 import Empty from '../../components/Empty.jsx';
@@ -15,12 +15,13 @@ import * as nodesApi from '../../api/nodes.js';
 import * as packsApi from '../../api/packs.js';
 import * as recipesApi from '../../api/recipes.js';
 import * as sandboxesApi from '../../api/sandboxes.js';
+import * as deploymentsApi from '../../api/deployments.js';
 import * as modelGrantsApi from '../../api/modelGrants.js';
 import * as policiesApi from '../../api/policies.js';
 import * as persistentApi from '../../api/persistent.js';
 import * as mountsApi from '../../api/mounts.js';
 import {
-  EGRESS_MODES, blankState, bodyFor, createCall, followUps, hasOwnLogin, leastLoaded, nodeHint, stepsFor, validate,
+  EGRESS_MODES, blankState, bodyFor, createCall, followUps, hasOwnLogin, leastLoaded, nodeHint, planBody, stepsFor, validate,
 } from './createWizard.js';
 import '../../styles/create-wizard.css';
 
@@ -50,11 +51,41 @@ export default function CreateSandboxWizard(props) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal(null);
   const [done, setDone] = createSignal(null);
+  const [plan, setPlan] = createSignal(null);
+  const [planError, setPlanError] = createSignal(null);
+  const [planLoading, setPlanLoading] = createSignal(false);
 
   const patch = (changes) => setState({ ...state(), ...changes });
   const steps = createMemo(() => stepsFor(state().source));
   const problems = createMemo(() => validate(step(), state()));
-  const canNext = () => step() === 'review' || problems().length === 0;
+  // A create waits for the plan: it must have answered and found no error.
+  // A recipe carries its own image and limits, so it has nothing to plan.
+  const planReady = () => state().source === 'recipe'
+    || (plan() !== null && plan().valid === true && !planLoading());
+  const canNext = () => problems().length === 0 && (step() !== 'review' || planReady());
+
+  // Ask for the plan whenever the review is shown. A late answer for an older
+  // state is dropped, so the table always belongs to what is on screen.
+  let planTicket = 0;
+  createEffect(() => {
+    const onReview = step() === 'review';
+    const source = state().source;
+    const body = onReview && source !== 'recipe' ? planBody(untrack(state)) : null;
+    if (body === null) {
+      setPlan(null);
+      setPlanError(null);
+      setPlanLoading(false);
+      return;
+    }
+    const ticket = ++planTicket;
+    setPlanLoading(true);
+    setPlan(null);
+    setPlanError(null);
+    deploymentsApi.plan(body)
+      .then((answer) => { if (ticket === planTicket) setPlan(answer); })
+      .catch((failure) => { if (ticket === planTicket) setPlanError(failure.message); })
+      .finally(() => { if (ticket === planTicket) setPlanLoading(false); });
+  });
 
   onMount(async () => {
     const asks = [
@@ -144,7 +175,7 @@ export default function CreateSandboxWizard(props) {
   // The create call, then each follow-up in order. A failed follow-up stops the list and says which
   // calls are still open, because the sandbox exists by then.
   async function finish() {
-    if (busy()) return;
+    if (busy() || !planReady()) return;
     setBusy(true);
     setError(null);
     let sandbox = null;
@@ -415,6 +446,63 @@ export default function CreateSandboxWizard(props) {
                   : 'none'}
               </dd>
             </dl>
+            <Show when={state().source !== 'recipe'}>
+              <h3 class="eyebrow">The plan</h3>
+              <Show when={planLoading()}>
+                <p class="muted small">Checking the plan…</p>
+              </Show>
+              <Show when={planError()}>
+                <p class="warn-note" role="alert">{planError()}</p>
+              </Show>
+              <Show when={plan() && plan().valid === false}>
+                <ul class="cw-problems" aria-live="polite">
+                  <For each={plan().errors}>{(problem) => <li>{problem.message}</li>}</For>
+                </ul>
+              </Show>
+              <Show when={plan() && plan().valid === true}>
+                <div class="table-scroll">
+                  <table class="dense cw-plan">
+                    <thead>
+                      <tr>
+                        <th class="mono">#</th>
+                        <th>Sandbox</th>
+                        <th>Image</th>
+                        <th>Tools</th>
+                        <th>Ports</th>
+                        <th>Bindings</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <For each={plan().sandboxes}>{(planned) => (
+                        <tr>
+                          <td class="mono">{planned.order}</td>
+                          <td>
+                            {planned.name}
+                            <Show when={planned.after}>
+                              <span class="muted small"> after {planned.after}</span>
+                            </Show>
+                          </td>
+                          <td class="mono">{planned.image_ref}</td>
+                          <td>{planned.tools.length > 0 ? planned.tools.join(', ') : '—'}</td>
+                          <td class="mono">
+                            {planned.ports.length > 0
+                              ? planned.ports
+                                .map((port) => `${port.host ?? 'auto'}:${port.container}${port.protocol === 'tcp' ? '' : `/${port.protocol}`}`)
+                                .join(', ')
+                              : '—'}
+                          </td>
+                          <td>
+                            {planned.bindings.length > 0
+                              ? planned.bindings.map((binding) => `${binding.kind} → ${binding.to}`).join(', ')
+                              : '—'}
+                          </td>
+                        </tr>
+                      )}</For>
+                    </tbody>
+                  </table>
+                </div>
+              </Show>
+            </Show>
             <h3 class="eyebrow">Calls that will be made, in order</h3>
             <ol class="cw-calls">
               <li>{createCall(state()).label}<Show when={state().source !== 'recipe'}> <code class="mono">POST /sandboxes</code></Show></li>

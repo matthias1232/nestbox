@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { blankState, stepsFor, validate, bodyFor, followUps, nodeHint, leastLoaded, createCall, isDigest } from './createWizard.js';
+import { blankState, stepsFor, validate, bodyFor, followUps, nodeHint, leastLoaded, createCall, isDigest, planBody } from './createWizard.js';
 
 const GIB = 1024 ** 3;
 const digest = `sha256:${'a'.repeat(64)}`;
@@ -78,4 +78,26 @@ test('least loaded picks the fitting node with most free memory', () => {
   const picked = leastLoaded([node('a', 8), node('b', 32), node('c', 1)], state);
   assert.equal(picked.name, 'b');
   assert.equal(leastLoaded([node('c', 1)], state), null);
+});
+
+test('the plan body wraps the create body in one agent sandbox', () => {
+  const body = planBody({ ...blankState(), name: ' box ', pack_key: 'hermes', node: 'gpu-1' });
+  assert.equal(body.sandboxes.length, 1);
+  assert.equal(body.sandboxes[0].name, 'box');
+  assert.equal(body.sandboxes[0].role, 'agent');
+  assert.equal(body.sandboxes[0].image, '');
+  assert.equal(body.sandboxes[0].image_digest, null);
+  assert.equal(body.sandboxes[0].node, 'gpu-1');
+  assert.equal(body.sandboxes[0].egress_mode, 'forward_proxy');
+  assert.deepEqual(body.bindings, []);
+});
+
+test('an image source puts its reference and digest in the plan body', () => {
+  const body = planBody({ ...blankState(), source: 'image', name: 'a', pack_key: 'hermes', image: 'reg/x', image_digest: digest });
+  assert.equal(body.sandboxes[0].image, 'reg/x');
+  assert.equal(body.sandboxes[0].image_digest, digest);
+});
+
+test('a recipe is not planned, because it carries its own image', () => {
+  assert.equal(planBody({ ...blankState(), source: 'recipe' }), null);
 });

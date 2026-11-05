@@ -15,6 +15,7 @@ pub mod auth;
 pub mod cluster;
 pub mod control;
 pub mod cudax;
+pub mod deployments;
 pub mod display;
 pub mod events;
 pub mod hosting;
@@ -147,6 +148,7 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/sandboxes",
             get(sandboxes::list).post(sandboxes::create),
         )
+        .route("/api/v1/deployments/plan", post(deployments::plan))
         .route(
             "/api/v1/sandboxes/{id}",
             get(sandboxes::get).delete(sandboxes::delete),
