@@ -39,14 +39,14 @@ const TRACK = {
   height: '8px',
   background: 'var(--bg-inset)',
   border: '1px solid var(--border)',
-  borderRadius: '999px',
+  borderRadius: '0',
   overflow: 'hidden',
 };
 
 const FILL = {
   height: '100%',
   background: 'var(--accent)',
-  borderRadius: '999px',
+  borderRadius: '0',
 };
 
 const META = {

@@ -82,15 +82,17 @@ export default function UsageView(props) {
                   <td class="num">{tokens(row.cache_write_tokens)}</td>
                   <td>
                     <div style="display:flex;align-items:center;gap:.4rem">
-                      <div style="width:70px;height:6px;background:var(--border);border-radius:3px;overflow:hidden">
-                        <div style={`width:${Math.round(row.cache_hit_rate * 100)}%;height:100%;background:var(--chart-2)`} />
+                      <div style="width:70px;height:6px;background:var(--border);overflow:hidden">
+                        <div style={`width:${Math.round(row.cache_hit_rate * 100)}%;height:100%;background:var(--accent)`} />
+>>>>>>> 8e1d13f (Q1-U07-07: every bar is square and lime, not a blue pill)
                       </div>
                       <span class="small">{percent(row.cache_hit_rate)}</span>
                     </div>
                   </td>
                   <td class="num">{money(row.cost_micros)}</td>
                   <td class="num muted">{money(row.estimated_cost_micros)}</td>
-                  <td style="width:90px"><div style={`height:6px;border-radius:3px;background:var(--chart-1);width:${Math.max(2, Math.round(((row.prompt_tokens + row.completion_tokens) / peak()) * 100))}%`} /></td>
+                  <td style="width:90px"><div style={`height:6px;background:var(--accent-line);width:${Math.max(2, Math.round(((row.prompt_tokens + row.completion_tokens) / peak()) * 100))}%`} /></td>
+>>>>>>> 8e1d13f (Q1-U07-07: every bar is square and lime, not a blue pill)
                 </tr>
               )}
             </For>

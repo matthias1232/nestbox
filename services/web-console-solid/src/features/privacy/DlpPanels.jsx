@@ -214,7 +214,8 @@ export function DlpDashboard(props) {
                   <td class="num">{num(row.cloud)}</td>
                   <td style="width:90px">
                     <div
-                      style={`height:6px;border-radius:3px;background:var(--chart-1);width:${Math.max(2, Math.round((row.incidents / peak()) * 100))}%`}
+                      style={`height:6px;background:var(--accent);width:${Math.max(2, Math.round((row.incidents / peak()) * 100))}%`}
+>>>>>>> 8e1d13f (Q1-U07-07: every bar is square and lime, not a blue pill)
                     />
                   </td>
                 </tr>
