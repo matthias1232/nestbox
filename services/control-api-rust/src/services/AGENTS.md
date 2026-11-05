@@ -385,7 +385,10 @@ uses to find it.
 base64-encoded, so no shell quoting of the payload is needed, and every file is written beside its
 target and moved into place, so a shell never sources half a script. A mode change does not
 reinstall anything: the launcher reads `.nestbox/mode/<agent>` at start, and `write_mode` writes
-that one line.
+that one line. `render_env_sh` also moves the model base URLs' origin to
+`accounting-proxy:8099` when the egress proxy shows this sandbox runs on Docker: the deploy-wide
+accounting address names the gateway and does not resolve in a container, so only the origin
+changes and the `/s/<sandbox>/…` path stays (ADR 0069).
 `policy_service::sync_openshell_policies` pushes each sandbox's compiled policy and, while the rules
 are suspended (`off_allow_all`, or an open `all`/`openshell` window), the destinations it has been
 seen reaching, in audit mode: OpenShell logs them instead of blocking.

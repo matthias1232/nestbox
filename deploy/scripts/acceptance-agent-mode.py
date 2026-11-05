@@ -11,7 +11,9 @@ the gateway and the user's own subscription really reaches the launcher, that th
 credential ends up only in the mode that may use it and is routed through the
 accounting proxy, that the OpenShell policy is pushed again, that the console's
 control summary names the new mode, and that a completion in gateway mode leaves
-an accounting row behind.
+an accounting row behind. Where the sandbox runs on Docker, that completion uses
+the accounting proxy's compose address, because the deployment-wide address names
+the gateway and does not resolve there (ADR 0069).
 
 Every assertion prints exactly one line, ``PASS <name>: <what was found>`` or
 ``FAIL <name>: <what was expected>``; ``SKIP <name>: <why>`` marks a check this
@@ -48,6 +50,12 @@ CALL_TIMEOUT = 60
 # How long a pushed policy or a written usage row may take to show up.
 POLICY_WAIT_SECONDS = 25
 USAGE_WAIT_SECONDS = 60
+
+# The accounting proxy's address is a property of the sandbox's runtime, as the
+# egress proxy's is (ADR 0069). A Docker-run sandbox reaches the compose service;
+# `host.openshell.internal` names the gateway and does not resolve there.
+OPENSHELL_ACCOUNTING_ORIGIN = "http://host.openshell.internal:18099"
+DOCKER_ACCOUNTING_ORIGIN = "http://accounting-proxy:8099"
 
 # The gateway keys the launcher strips per agent in subscription mode, taken from
 # `domain/agent_auth.rs::strip_for_modes`, which is the code that decides it.
@@ -411,19 +419,30 @@ def wait_for_push(sandbox_name: str, since: int) -> tuple[bool, str]:
 # ---------------------------------------------------------------------------
 
 
-def completion_script(agent: str, model: str) -> str:
+def completion_script(agent: str, model: str, on_docker: bool = False) -> str:
     """A shell script that sends one tiny completion through the gateway.
 
     The credential and the base URL are read inside the container, so neither
     crosses into the API call, into the command text or into this script's output.
     Only the HTTP status and, when present, the response's usage block are printed.
+
+    On the Docker runtime the deployment-wide accounting address names the
+    gateway and does not resolve; the compose service does (ADR 0069), so the
+    origin is swapped before the request. The path, and with it the sandbox the
+    accounting proxy attributes the request to, stays the launcher's.
     """
     base_key = BASE_URL_KEY.get(agent, "ANTHROPIC_BASE_URL")
     body = '{"model":"%s","max_tokens":1,"messages":[{"role":"user","content":"ping"}]}' % model
-    return "\n".join([
-        "set -u",
-        '. "$HOME/.nestbox/env.sh" 2>/dev/null || true',
-        f'base="${{{base_key}-}}"',
+    lines = ["set -u",
+             '. "$HOME/.nestbox/env.sh" 2>/dev/null || true',
+             f'base="${{{base_key}-}}"']
+    if on_docker:
+        lines += [
+            f'old={shlex.quote(OPENSHELL_ACCOUNTING_ORIGIN)}',
+            f'new={shlex.quote(DOCKER_ACCOUNTING_ORIGIN)}',
+            'case "$base" in "$old"/*) base="$new${base#"$old"}" ;; esac',
+        ]
+    lines += [
         'token="${ANTHROPIC_AUTH_TOKEN-}"',
         '[ -n "$token" ] || token="${ANTHROPIC_API_KEY-}"',
         '[ -n "$token" ] || token="${OPENAI_API_KEY-}"',
@@ -436,12 +455,19 @@ def completion_script(agent: str, model: str) -> str:
         'echo "result=http-$out"',
         'grep -o \'"usage"[^}]*}\' /tmp/nb-agent-mode.out 2>/dev/null | head -1',
         'rm -f /tmp/nb-agent-mode.out',
-    ]) + "\n"
+    ]
+    return "\n".join(lines) + "\n"
 
 
-def send_completion(sandbox_id: str, agent: str, model: str) -> tuple[int | None, str]:
+def on_docker_runtime(sandbox_id: str) -> bool:
+    """Whether the runner reports a Docker container rather than a gateway workload."""
+    _, container_name = container_ids(sandbox_id)
+    return bool(container_name) and not container_name.startswith("openshell-default--")
+
+
+def send_completion(sandbox_id: str, agent: str, model: str, on_docker: bool = False) -> tuple[int | None, str]:
     """Send the tiny completion inside the sandbox; returns (exit code, output)."""
-    return exec_in(sandbox_id, completion_script(agent, model), timeout_seconds=120)
+    return exec_in(sandbox_id, completion_script(agent, model, on_docker), timeout_seconds=120)
 
 
 # ---------------------------------------------------------------------------
@@ -601,7 +627,7 @@ def scene_completion(sandbox_id: str, agent: str, pack: str) -> None:
         skip("usage row", "no model to ask for")
         return
 
-    code, output = send_completion(sandbox_id, agent, model)
+    code, output = send_completion(sandbox_id, agent, model, on_docker_runtime(sandbox_id))
     first = output.splitlines()[0] if output else "nothing"
     check("completion", bool(re.search(r"result=http-2\d\d", output or "")), f"{model} answered {first}",
           f"the completion did not succeed (exit {code}): {output[:240]}")

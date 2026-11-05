@@ -157,7 +157,81 @@ fn render_env_sh(egress_env: &BTreeMap<String, String>) -> String {
             out.push_str(&format!("export {key}={}\n", shell_quote(value)));
         }
     }
+    if let Some(block) = docker_accounting_rewrite(egress_env) {
+        out.push_str(&block);
+    }
     out
+}
+
+/// The accounting proxy on the runtime network, where a Docker sandbox reaches
+/// it by its compose name (ADR 0058 lists the services on that network).
+const DOCKER_ACCOUNTING_ORIGIN: &str = "http://accounting-proxy:8099";
+
+/// The shell block that moves a Docker sandbox's model base URLs to the accounting
+/// proxy's compose address, or `None` when the deploy-wide address is already right.
+///
+/// `NESTBOX_ACCOUNTING_PROXY_URL` names one address for the whole deployment, and on
+/// an OpenShell deployment that is `host.openshell.internal`, a name that exists only
+/// inside a gateway sandbox. A container then sends its completion to a name it
+/// cannot resolve and the accounting proxy sees no request (ADR 0069 states the same
+/// rule for the egress proxy). Only the origin changes: the path stays, because the
+/// path names the sandbox the proxy attributes the request to. No credential is
+/// written here; those stay in the container environment and the launcher decides
+/// per mode whether the agent inherits them (ADR 0055).
+fn docker_accounting_rewrite(egress_env: &BTreeMap<String, String>) -> Option<String> {
+    docker_accounting_rewrite_for(
+        egress_env,
+        super::provider_service::accounting_proxy_url().as_deref(),
+    )
+}
+
+/// [`docker_accounting_rewrite`] with the deploy-wide origin passed in, so the text
+/// can be tested without the process environment.
+fn docker_accounting_rewrite_for(
+    egress_env: &BTreeMap<String, String>,
+    origin: Option<&str>,
+) -> Option<String> {
+    if !docker_egress(egress_env) {
+        return None;
+    }
+    let origin = origin?.trim().trim_end_matches('/');
+    if origin.is_empty() || origin == DOCKER_ACCOUNTING_ORIGIN {
+        return None;
+    }
+    let old = shell_quote(origin);
+    let new = shell_quote(DOCKER_ACCOUNTING_ORIGIN);
+    let mut block = String::from(
+        "# The accounting proxy answers at a compose name on this runtime; the deploy-wide\n\
+         # name does not resolve in a container (ADR 0069). Only each origin changes.\n",
+    );
+    for key in ["ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "OPENAI_API_BASE"] {
+        block.push_str(&format!(
+            "case \"${key}\" in\n  {old}/*) export {key}={new}\"${{{key}#{old}}}\" ;;\nesac\n"
+        ));
+    }
+    Some(block)
+}
+
+/// Whether this sandbox's proxy environment is the Docker runtime's.
+///
+/// The egress proxy is the one value `write_agent_files` derives from the sandbox's
+/// runtime (ADR 0069), so it also tells this function which runtime the container
+/// is on. An environment without a proxy answers no, and keeps the deploy-wide
+/// address: a wrong guess here would break a working gateway sandbox.
+fn docker_egress(egress_env: &BTreeMap<String, String>) -> bool {
+    for key in [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ] {
+        if let Some(value) = egress_env.get(key) {
+            return !value.contains("host.openshell.internal");
+        }
+    }
+    false
 }
 
 /// Install or refresh the launcher, agentctl and environment in a sandbox.
@@ -268,6 +342,38 @@ mod tests {
         assert!(text.contains("export HTTPS_PROXY='http://egress-proxy:3128'"));
         assert!(text.contains("export http_proxy='http://egress-proxy:3128'"));
         assert!(!text.contains("export ALL_PROXY="), "only what the sandbox was given");
+    }
+
+    #[test]
+    fn a_docker_sandbox_moves_the_accounting_origin_and_keeps_the_path() {
+        let origin = "http://host.openshell.internal:18099";
+        let block = docker_accounting_rewrite_for(&proxy_env(), Some(origin))
+            .expect("a Docker sandbox gets the rewrite");
+        assert!(block.contains("export ANTHROPIC_BASE_URL='http://accounting-proxy:8099'"));
+        let script = format!(
+            "ANTHROPIC_BASE_URL={origin}/s/claude-01/u/http/10.90.92.30:20128\n\
+             export ANTHROPIC_BASE_URL\n{block}\
+             printf '%s\\n' \"$ANTHROPIC_BASE_URL\"\n"
+        );
+        let done = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&script)
+            .output()
+            .expect("the shell runs");
+        assert_eq!(
+            String::from_utf8_lossy(&done.stdout).trim(),
+            "http://accounting-proxy:8099/s/claude-01/u/http/10.90.92.30:20128"
+        );
+    }
+
+    #[test]
+    fn a_gateway_sandbox_keeps_the_accounting_address() {
+        let mut environment = BTreeMap::new();
+        environment.insert("HTTPS_PROXY".into(), "http://host.openshell.internal:18087".into());
+        let gateway = Some("http://host.openshell.internal:18099");
+        assert!(docker_accounting_rewrite_for(&environment, gateway).is_none());
+        assert!(docker_accounting_rewrite_for(&BTreeMap::new(), gateway).is_none());
+        assert!(docker_accounting_rewrite_for(&proxy_env(), Some(DOCKER_ACCOUNTING_ORIGIN)).is_none());
     }
 
     #[test]
