@@ -90,6 +90,7 @@ sandbox ── CONNECT example.com:443 ──▶ listener `egress` :3128
                                           ▼
                                     listener `egress_terminated` :10000 (loopback, TLS)
                                           │  buffer → lua → ext_authz → dynamic_forward_proxy → router
+                                          │  (a WebSocket upgrade: lua → ext_authz → router)
                                           ▼
                                     the destination, verified against system roots
 ```
@@ -97,7 +98,7 @@ sandbox ── CONNECT example.com:443 ──▶ listener `egress` :3128
 Plain HTTP skips the broker: `listener egress` routes it straight out through
 `dynamic_forward_proxy`, with the same filter chain.
 
-Two decisions were made here that are easy to get wrong:
+Three decisions were made here that are easy to get wrong:
 
 * **The CONNECT itself is not sent to the control API.** Envoy forwards a CONNECT
   to ext_authz as a CONNECT whose request target is `host:port`, which the
@@ -109,13 +110,22 @@ Two decisions were made here that are easy to get wrong:
   the request body, and a CONNECT's body is the tunnel — so every CONNECT hung
   until the client gave up, with no Lua metadata and no decision. `BufferPerRoute`
   on the CONNECT route is what fixed it.
+* **The WebSocket upgrade names its filters instead of inheriting the chain.**
+  An upgrade is only carried when it is declared in `upgrade_configs`, and Envoy
+  wants the filters themselves there, not their names. The list is `mcp.lua`,
+  `ext_authz` and `router` without the buffer filter, for the same reason as the
+  bullet above: a body held in a buffer cannot also be a stream, and the frames
+  of an upgraded connection travel as body. Everything that decides still runs,
+  so an upgraded connection is denied and logged like any other request. The
+  cost is that those three filters exist twice in the file; a change to one is a
+  change to both.
 
 ## Files
 
 | File | Responsibility |
 |---|---|
 | `Dockerfile` | Two stages: the Go certificate broker, then Envoy pinned by digest |
-| `envoy.yaml` | Listener 3128, terminating listener 10000, ext_authz, JSON access log, 64 KiB buffer |
+| `envoy.yaml` | Listener 3128, terminating listener 10000, ext_authz, JSON access log, WebSocket upgrade on the terminated hop, 64 KiB and 4 MiB buffers |
 | `extensions/mcp.lua` | Recognise JSON-RPC MCP on request and response; never rewrite a body |
 | `mitm/main.go` | Sign a leaf per SNI, terminate TLS, forward to the inner listener |
 | `mitm/restore.go` | Turn pseudonymised placeholders back into their values in the answer, for JSON and for server-sent events |
