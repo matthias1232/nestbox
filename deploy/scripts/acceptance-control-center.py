@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import pathlib
 import re
 import shlex
 import subprocess
@@ -305,15 +306,25 @@ def check_sandbox_routes() -> str:
 
 
 def check_help() -> str:
-    """Check 10: the help index has 14 entries and one document is served."""
+    """Check 10: the help index matches the help files and one document is served.
+
+    The count is not a constant. It was 14 for a while, and a package that adds a
+    guide then fails a check that has nothing to do with the guide. When the
+    script runs from a checkout the files on disk are the expectation; run from
+    anywhere else, a floor of 14 still catches an empty index.
+    """
     status, payload = raw("/help/index.json", auth=False)
     expect(status, {200}, "")
     entries = json.loads(payload)
     assert isinstance(entries, list), "index.json is not a list"
-    assert len(entries) == 14, f"{len(entries)} entries, wanted 14"
+    help_dir = pathlib.Path(__file__).resolve().parents[2] / "services/web-console-solid/public/help"
+    files = len(list(help_dir.glob("*.md"))) if help_dir.is_dir() else None
+    if files is not None:
+        assert len(entries) == files, f"{len(entries)} entries, but {files} help files are in the tree"
+    assert len(entries) >= 14, f"{len(entries)} entries, wanted at least 14"
     status, _ = raw("/help/deploy-on-many-nodes.md", auth=False)
     expect(status, {200}, "")
-    return "14 entries, deploy-on-many-nodes.md served"
+    return f"{len(entries)} entries, deploy-on-many-nodes.md served"
 
 
 def check_illustration() -> str:
