@@ -60,11 +60,10 @@ test('alerts and shortcuts are actions, not pages', () => {
   assert.equal(ROUTES.find((route) => route.id === 'shortcuts').action, 'shortcuts');
 });
 
-test('a hidden route never appears in the menu, whatever the role', () => {
-  for (const role of ['viewer', 'member', 'operator', 'admin', 'nobody']) {
-    assert.ok(!flat(role).includes('live'), role);
-  }
-  // The page and its path stay, so an old link still opens it.
-  assert.ok(ROUTES.some((route) => route.id === 'live'));
-  assert.equal(menuFor('admin').flatMap((group) => group.routes).length, ROUTES.length - 1);
+test('an admin sees every route, with nothing hidden or dropped', () => {
+  // The last hidden route (Agent situation, `/live`) went away with its dead page:
+  // its API routes never existed. A route that is neither in the menu nor an action
+  // is invisible to everyone, which is how that page survived.
+  const ids = flat('admin');
+  for (const route of ROUTES) assert.ok(ids.includes(route.id), route.id);
 });

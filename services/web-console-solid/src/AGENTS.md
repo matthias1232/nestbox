@@ -28,7 +28,6 @@ API enforces the same rule.
 | Row | Meaning |
 |---|---|
 | `minRole` | The entry is hidden from a role below it; the API refuses such a call. |
-| `hidden: true` | The entry stays out of the menu (sidebar, palette, help search) while the page and its path stay, for a page whose API is not there yet — `live` today. |
 
 ## Rules
 
@@ -43,8 +42,8 @@ API enforces the same rule.
    the console ships one language; `noGerman.test.js` scans `src/**/*.{js,jsx}`
    for German characters and a short German word list and fails on them
    (comments and test files are out of scope).
-6. No `new EventSource` outside `api/events.js` (`api/chats.js` and `api/live.js`
-   still own their streams until their screens move). A screen subscribes with
+6. No `new EventSource` outside `api/events.js` (`api/chats.js` still owns its
+   stream until its screen moves). A screen subscribes with
    `useLive().on(name, handler)`; a window holds one state stream at most, and one
    telemetry stream only while a screen holds `wantTelemetry()`. The browser keeps
    six HTTP/1.1 connections per host for all tabs and pop-outs, so a stream per

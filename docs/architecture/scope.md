@@ -123,5 +123,8 @@ fix plan; when it has run, its output replaces these lines.
 - A light theme.
 - Offline export of the docs.
 - Role bindings beyond the shipped model (member grants on sandboxes, tree roles read-only).
-- Agent situation live routes (`/api/v1/live/agents*`): the page and its path stay so an
-  old link still opens it, the menu entry is hidden until the routes exist.
+- Agent situation live routes (`/api/v1/live/agents*`): not built. The page, its menu
+  entry and its client (`WEB/src/api/live.js`, `WEB/src/features/live/LivePage.jsx` and its
+  modules) were removed in the close-out, because a page whose only possible answer is
+  "the route is missing" is not a screen. The API serves `/api/v1/sandboxes/{id}/live/{kind}`
+  (`connections`, `commands`) and `/api/v1/live/watch`; nothing reports per-agent activity.

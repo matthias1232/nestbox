@@ -20,7 +20,7 @@ Nothing here stores a token or a secret in `localStorage`.
 | File | Purpose |
 |---|---|
 | `liveCore.test.js` | Node tests for `liveCore`. |
-| `streams.test.js` (in `src/`) | Node tests for the stream budget: reference counting and the reconnect delay, the C18 names, and that no file outside `api/events.js`, `api/chats.js` and `api/live.js` names an `EventSource`. |
+| `streams.test.js` (in `src/`) | Node tests for the stream budget: reference counting and the reconnect delay, the C18 names, and that no file outside `api/events.js` and `api/chats.js` names an `EventSource`. |
 | `environments.test.js` | Node tests for `environments`. |
 | `shortcuts.test.js` | Node tests for `shortcuts`. |
 | `uiPrefs.test.js` | Node tests for `uiPrefs`, including the three pop-up shapes and their fallbacks, the per-sandbox desktop options, and the remembered monitor tab. |

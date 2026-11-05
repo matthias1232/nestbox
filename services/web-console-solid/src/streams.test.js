@@ -89,9 +89,9 @@ test('the streams carry the event names of contract C18', () => {
 });
 
 // Only these modules may name an `EventSource`. `api/events.js` is the opener the shared
-// store uses; chats and the agent-situation page still own their streams (a later package
-// moves them). Every other file subscribes through `useLive()`.
-const STREAM_OWNERS = new Set(['api/events.js', 'api/chats.js', 'api/live.js']);
+// store uses; chats still owns its stream (a later package moves it). Every other file
+// subscribes through `useLive()`.
+const STREAM_OWNERS = new Set(['api/events.js', 'api/chats.js']);
 
 test('no feature or page opens its own EventSource', () => {
   const offenders = [];
