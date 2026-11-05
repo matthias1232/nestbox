@@ -175,7 +175,7 @@
   .cc-sidebar { display: none; }
   .cc-overlay-open .cc-sidebar { display: flex; position: fixed; top: var(--topbar-height); bottom: 0; left: 0; width: 272px; z-index: 20; }
   .cc-overlay-open .cc-resizer { display: none; }
-  .cc-overlay-open .cc-backdrop { display: block; position: fixed; inset: var(--topbar-height) 0 0 0; background: #000a; z-index: 19; }
+  .cc-overlay-open .cc-backdrop { display: block; position: fixed; inset: var(--topbar-height) 0 0 0; background: var(--scrim); z-index: 19; }
   .cc-menu-button { display: inline-block; }
   .cc-search { min-width: 0; }
 }
