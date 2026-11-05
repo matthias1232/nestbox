@@ -325,14 +325,32 @@ pub async fn set_password(
     Ok(())
 }
 
-/// Take a user out of this environment. Their account stays; their sandboxes stay too,
-/// owned by nobody, and an admin sees them.
+/// Remove a user.
+///
+/// A user with a membership in this environment loses that membership; the account
+/// stays, because it may belong to other data centers of the organisation. Their
+/// sandboxes stay too, owned by nobody, and an admin sees them.
+///
+/// A user without a membership here but in the caller's organisation is deleted as an
+/// account: the organisation's admin manages people, not only this data center, and a
+/// delete that answers 404 for a person who exists leaves the operator with SQL. The
+/// account's memberships in other data centers, its sessions and its sandbox ownership
+/// go with it (foreign keys, migrations 0001 and 0043).
 pub async fn remove(ctx: &ServiceContext, principal: &Principal, id: Uuid) -> Result<(), ApiError> {
     require(principal, Permission::UserManage)?;
     if id == principal.user_id {
         return Err(ApiError::validation("You cannot remove yourself: ask another admin."));
     }
+    let org = organization_of(ctx, principal.environment_id).await?;
     let mut scope = TenantScope::begin_for(&ctx.pool, principal).await.map_err(ApiError::from)?;
+    let account: Option<Uuid> = sqlx::query_scalar("SELECT organization_id FROM users WHERE id = $1")
+        .bind(id)
+        .fetch_optional(scope.connection())
+        .await
+        .map_err(db)?;
+    if account != Some(org) {
+        return Err(ApiError::from(StoreError::NotFound));
+    }
     let role: Option<String> = sqlx::query_scalar("SELECT role FROM user_scopes WHERE user_id = $1 AND environment_id = $2")
         .bind(id)
         .bind(principal.environment_id)
@@ -340,7 +358,15 @@ pub async fn remove(ctx: &ServiceContext, principal: &Principal, id: Uuid) -> Re
         .await
         .map_err(db)?;
     let Some(role) = role else {
-        return Err(ApiError::from(StoreError::NotFound));
+        sqlx::query("DELETE FROM users WHERE id = $1 AND organization_id = $2")
+            .bind(id)
+            .bind(org)
+            .execute(scope.connection())
+            .await
+            .map_err(db)?;
+        audit(&mut scope, principal, "user.remove", id, serde_json::json!({ "role": null, "account": true })).await?;
+        scope.commit().await.map_err(ApiError::from)?;
+        return Ok(());
     };
     if role == "admin" && admin_count(&mut scope, Some(id)).await? == 0 {
         return Err(ApiError::validation("This is the last admin; the environment would have none."));

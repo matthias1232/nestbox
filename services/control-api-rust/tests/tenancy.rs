@@ -385,3 +385,66 @@ async fn only_an_admin_defines_mcp_servers_because_attaching_one_opens_its_endpo
     assert!(nestbox_control_api::services::mcp_service::create(&ctx, &admin, input()).await.is_ok(), "an admin can");
     assert!(nestbox_control_api::services::mcp_service::delete(&ctx, &ola, "sneaky").await.is_err());
 }
+
+#[tokio::test]
+async fn deleting_a_user_without_a_membership_here_deletes_the_account() {
+    let Some(owner_pool) = connect().await else {
+        eprintln!("skipping: TEST_DATABASE_URL is not set");
+        return;
+    };
+    let pool = app_pool().await;
+    let runtime = Arc::new(FakeRuntime::new());
+    let ctx = context(&pool, &runtime);
+    let admin = as_role(user(&pool).await, Role::Admin);
+
+    // A person whose only membership is in another data center of this organisation.
+    let ghost = user_service::create(&ctx, &admin, "ghost@example.test", "Ghost", "ghost-password-1", "operator").await.expect("ghost");
+    let elsewhere: Uuid = sqlx::query_scalar(
+        "INSERT INTO environments (organization_id, name, slug)
+         VALUES ('00000000-0000-0000-0000-000000000001', 'Ghost data center', $1) RETURNING id",
+    )
+    .bind(format!("ghost-{}", Uuid::new_v4()))
+    .fetch_one(&owner_pool)
+    .await
+    .expect("the other data center");
+    sqlx::query("UPDATE user_scopes SET environment_id = $1 WHERE user_id = $2")
+        .bind(elsewhere)
+        .bind(ghost.id)
+        .execute(&owner_pool)
+        .await
+        .expect("the membership moves");
+
+    // Deleting from a data center the person does not belong to deletes the account, not 404.
+    user_service::remove(&ctx, &admin, ghost.id).await.expect("delete the account");
+    let users_left: i64 = sqlx::query_scalar("SELECT count(*) FROM users WHERE id = $1")
+        .bind(ghost.id)
+        .fetch_one(&owner_pool)
+        .await
+        .expect("count users");
+    assert_eq!(users_left, 0, "the account is gone");
+    let scopes_left: i64 = sqlx::query_scalar("SELECT count(*) FROM user_scopes WHERE user_id = $1")
+        .bind(ghost.id)
+        .fetch_one(&owner_pool)
+        .await
+        .expect("count scopes");
+    assert_eq!(scopes_left, 0, "the membership in the other data center went with it");
+
+    // A person of another organisation is not this admin's to delete.
+    let foreign_org: Uuid = sqlx::query_scalar(
+        "INSERT INTO organizations (name, slug, kind) VALUES ('Ghost organisation', $1, 'customer') RETURNING id",
+    )
+    .bind(format!("ghost-org-{}", Uuid::new_v4()))
+    .fetch_one(&owner_pool)
+    .await
+    .expect("the other organisation");
+    let foreign_user: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (organization_id, email, display_name, password_hash, role)
+         VALUES ($1, $2, 'Ghost', 'x', 'admin') RETURNING id",
+    )
+    .bind(foreign_org)
+    .bind(format!("ghost-{}@example.test", Uuid::new_v4()))
+    .fetch_one(&owner_pool)
+    .await
+    .expect("a user of the other organisation");
+    assert!(user_service::remove(&ctx, &admin, foreign_user).await.is_err(), "another organisation's user is a not-found");
+}
