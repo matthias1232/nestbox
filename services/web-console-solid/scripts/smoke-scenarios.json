@@ -259,13 +259,10 @@
         "eval": "(async () => { const read = () => Number(document.querySelector('.cc-bell-count')?.textContent || -1); let last = read(); if (last < 0) return false; for (let i = 0; i < 12; i += 1) { await new Promise((r) => setTimeout(r, 1500)); const now = read(); if (now >= 0 && now === last) return true; last = now; } return true; })()"
       },
       {
-        "click": ".cc-bell-more"
+        "eval": "(async () => { const find = () => [...document.querySelectorAll('.cc-bell-menu button')].find((b) => b.textContent.trim() === 'Pop-ups on until I turn them off'); for (let i = 0; i < 12; i += 1) { const item = find(); if (item) { item.click(); return true; } const more = document.querySelector('.cc-bell-more'); if (more) more.click(); await new Promise((r) => setTimeout(r, 250)); } return false; })()"
       },
       {
         "wait": 400
-      },
-      {
-        "eval": "(() => { const item = [...document.querySelectorAll('.cc-bell-menu button')].find((button) => button.textContent.trim() === 'Pop-ups on until I turn them off'); if (!item) return false; item.click(); return true; })()"
       },
       {
         "eval": "(() => { const bell = document.querySelector('.cc-bell-count'); if (!bell) return false; window.__smokeBell = Number(bell.textContent); return true; })()"
@@ -292,9 +289,6 @@
         "eval": "(() => { const bell = document.querySelector('.cc-bell-count'); return !!bell && Number(bell.textContent) >= window.__smokeBell + 1; })()"
       },
       {
-        "click": ".cc-bell-more"
-      },
-      {
         "wait": 400
       },
       {
@@ -319,7 +313,7 @@
         "wait": 300
       },
       {
-        "eval": "(() => { const item = [...document.querySelectorAll('.cc-bell-menu button')].find((button) => button.textContent.trim() === 'Pop-ups off, just the count'); if (!item) return false; item.click(); return true; })()"
+        "eval": "(async () => { const find = () => [...document.querySelectorAll('.cc-bell-menu button')].find((b) => b.textContent.trim() === 'Pop-ups off, just the count'); for (let i = 0; i < 12; i += 1) { const item = find(); if (item) { item.click(); return true; } const more = document.querySelector('.cc-bell-more'); if (more) more.click(); await new Promise((r) => setTimeout(r, 250)); } return false; })()"
       }
     ]
   },
