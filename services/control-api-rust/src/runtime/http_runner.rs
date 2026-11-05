@@ -19,6 +19,7 @@ use crate::domain::runtime::{
 };
 use crate::runtime::{BoxTerminal, RunnerTerminal, RuntimeAdapter, RuntimeError};
 use chrono::{DateTime, Utc};
+use uuid::Uuid;
 
 /// Antwort des Runners für eine Sandbox.
 #[derive(Debug, Deserialize)]
@@ -455,7 +456,12 @@ impl RuntimeAdapter for HttpRunner {
             .await
     }
 
-    async fn model_logs(&self, model_key: &str, tail: u32) -> Result<String, RuntimeError> {
+    async fn model_logs(
+        &self,
+        _node_id: Option<Uuid>,
+        model_key: &str,
+        tail: u32,
+    ) -> Result<String, RuntimeError> {
         #[derive(Deserialize)]
         struct LogResponse {
             #[serde(default)]
@@ -471,7 +477,11 @@ impl RuntimeAdapter for HttpRunner {
         Ok(response.logs)
     }
 
-    async fn model_metrics(&self, model_key: &str) -> Result<serde_json::Value, RuntimeError> {
+    async fn model_metrics(
+        &self,
+        _node_id: Option<Uuid>,
+        model_key: &str,
+    ) -> Result<serde_json::Value, RuntimeError> {
         self.send::<serde_json::Value>(
             reqwest::Method::GET,
             &format!("/v1/models/{model_key}/metrics"),
@@ -514,13 +524,37 @@ impl RuntimeAdapter for HttpRunner {
             .await
     }
 
-    async fn stop_model(&self, model_key: &str) -> Result<(), RuntimeError> {
+    async fn stop_model(
+        &self,
+        _node_id: Option<Uuid>,
+        model_key: &str,
+    ) -> Result<(), RuntimeError> {
         // The runner answers 404 when the container is already gone. That is
         // the state the caller wants, so it is not an error here.
         match self
             .send::<serde_json::Value>(
                 reqwest::Method::DELETE,
                 &format!("/v1/models/serve/{model_key}"),
+                None,
+            )
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(RuntimeError::NotFound(_)) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn delete_model_artifact(
+        &self,
+        _node_id: Option<Uuid>,
+        model_key: &str,
+    ) -> Result<(), RuntimeError> {
+        // Removing a file that is already gone is the state the caller wants.
+        match self
+            .send::<serde_json::Value>(
+                reqwest::Method::DELETE,
+                &format!("/v1/models/artifact/{model_key}"),
                 None,
             )
             .await

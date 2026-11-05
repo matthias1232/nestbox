@@ -232,7 +232,7 @@ impl RuntimeAdapter for AnsweringRuntime {
         Err(RuntimeError::Rejected("not used in this suite".into()))
     }
 
-    async fn stop_model(&self, _model_key: &str) -> Result<(), RuntimeError> {
+    async fn stop_model(&self, _node_id: Option<Uuid>, _model_key: &str) -> Result<(), RuntimeError> {
         Ok(())
     }
 

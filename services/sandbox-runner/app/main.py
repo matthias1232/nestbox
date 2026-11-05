@@ -1503,6 +1503,35 @@ def stop_model(key: str) -> dict[str, Any]:
     return {"name": name, "stopped": True}
 
 
+@app.delete("/v1/models/artifact/{key}")
+def delete_model_artifact(key: str) -> dict[str, Any]:
+    """Delete the downloaded file of one model from this node.
+
+    This is the explicit half of an uninstall: the ordinary path keeps the
+    bytes so installing the model again does not download them. The key is
+    validated and the directory re-checked against the model base, so a request
+    cannot remove anything outside it. A running server keeps the file: stop it
+    first, because deleting the mount under a live container is worse than
+    asking the operator to retry.
+    """
+    key = model_key(key)
+    directory = model_directory(key)
+    name = model_container(key)
+    try:
+        client.containers.get(name)
+    except NotFound:
+        pass
+    else:
+        raise HTTPException(409, f"{name} is still running; stop it before deleting its file")
+    if not os.path.isdir(directory):
+        return {"model_key": key, "path": directory, "deleted": False}
+    try:
+        shutil.rmtree(directory)
+    except OSError as exc:
+        raise HTTPException(400, f"the model file could not be deleted: {exc}") from exc
+    return {"model_key": key, "path": directory, "deleted": True}
+
+
 @app.get("/v1/sandboxes")
 def list_sandboxes() -> list[dict[str, Any]]:
     image_ids: dict[str, str] = {}

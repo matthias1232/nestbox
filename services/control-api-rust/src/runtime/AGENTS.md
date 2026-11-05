@@ -97,8 +97,11 @@ fail a sandbox over to another node. `for_node` gives the adapter of one node fo
 node instead of a sandbox (hardware, images, snapshots).
 
 `download_model` and `serve_model` belong to that second group: the request names the install's node,
-so both follow `request.node_id` — a joined node fetches and serves on its own disk. `stop_model`
-stays local because a model is named by its key alone and nothing in the call says which machine.
+so both follow `request.node_id` — a joined node fetches and serves on its own disk. `stop_model`,
+`model_logs`, `model_metrics`, and `delete_model_artifact` take that node id as well: a model key alone
+does not say which machine serves it, and stopping on the control plane while the joined node keeps the
+container running is the bug this routing removes. `None` means the local runner. The unit test
+`a_stop_for_one_node_never_reaches_the_local_runner` holds the fake adapters to that.
 
 `RuntimeRouter::host_load_for(node)` asks the runner of that node (a remote adapter for a joined node, the local one otherwise);
 the node summary calls it with a 3 s timeout and shows the load as unknown when it fails. The answer's

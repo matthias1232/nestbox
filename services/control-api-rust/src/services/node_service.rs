@@ -51,6 +51,9 @@ pub struct NodeView {
     pub hardware_known: bool,
     /// When the measurement behind `budget` was taken.
     pub detected_at: Option<DateTime<Utc>>,
+    /// The cards the last measurement saw. Empty when nobody probed the node or
+    /// it has no GPU; the UI must not invent a card from `budget.vram_total_bytes`.
+    pub gpus: Vec<crate::domain::model::GpuDevice>,
 }
 
 /// What the installed models of one node hold.
@@ -332,6 +335,12 @@ async fn view(
         .map_err(ApiError::from)?;
     let measured = profile.is_some();
     let detected_at = profile.as_ref().map(|profile| profile.detected_at);
+    // The same profile that produced the budget names the cards, so the list
+    // and the totals cannot disagree.
+    let gpus = profile
+        .as_ref()
+        .map(|profile| profile.gpus.clone())
+        .unwrap_or_default();
     let mut budget = free_budget(scope, node.id).await?;
     // The one number `free_budget` leaves out, because it is not capacity.
     budget.sandboxes = count_i32(sandboxes);
@@ -340,6 +349,7 @@ async fn view(
         hardware_known: measured,
         detected_at,
         budget,
+        gpus,
         node,
     })
 }

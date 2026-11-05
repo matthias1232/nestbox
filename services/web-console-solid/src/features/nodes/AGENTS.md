@@ -14,6 +14,10 @@ the only place those two facts are shown together.
   bars; a zero-length bar would look like a measured zero.
 - The numbers are the server's (`budget.ram_*`, `budget.vram_*`, `cpu_cores`,
   `gpu_count`, `installs`, `sandboxes`). The client only formats them.
+- **The GPU list is the measured one.** `gpus` comes from the node's last
+  hardware profile, with the same `detected_at` as the budget. No cards, or no
+  profile, means the section is absent; the page never derives a card from
+  `budget.vram_total_bytes` alone.
 - The budget is a snapshot: the last measurement minus reservations. It is not a
   live reading of free memory, and the page says so in words rather than
   implying a gauge.

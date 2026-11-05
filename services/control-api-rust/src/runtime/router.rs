@@ -79,6 +79,24 @@ impl RuntimeRouter {
         self.remotes.read().map(|r| r.keys().copied().collect()).unwrap_or_default()
     }
 
+    /// Put a test adapter behind a node id, without a runner URL.
+    ///
+    /// Production never calls this: a remote node always goes through
+    /// `HttpRunner`. A test needs a fake it can inspect, so that "the stop went
+    /// to node B" is an assertion and not an inference from a closed port.
+    #[cfg(test)]
+    pub(crate) fn set_remote_adapter(&self, id: Uuid, adapter: Arc<dyn RuntimeAdapter>) {
+        if let Ok(mut remotes) = self.remotes.write() {
+            remotes.insert(
+                id,
+                (
+                    RemoteNode { id, runner_url: "test://fake".into(), token: String::new() },
+                    adapter,
+                ),
+            );
+        }
+    }
+
     /// The runner of one node: the local one for `None` or an unknown id that is not remote.
     pub fn for_node(&self, node: Option<Uuid>) -> Arc<dyn RuntimeAdapter> {
         if let Some(id) = node {
@@ -212,11 +230,33 @@ impl RuntimeAdapter for RuntimeRouter {
         self.adapter_for(name).await.exec(name, command, timeout_seconds).await
     }
 
-    async fn model_logs(&self, model_key: &str, tail: u32) -> Result<String, RuntimeError> {
-        self.local.model_logs(model_key, tail).await
+    async fn model_logs(
+        &self,
+        node_id: Option<Uuid>,
+        model_key: &str,
+        tail: u32,
+    ) -> Result<String, RuntimeError> {
+        // Logs belong to the container on the node that serves the model.
+        self.for_node(node_id).model_logs(node_id, model_key, tail).await
     }
-    async fn model_metrics(&self, model_key: &str) -> Result<serde_json::Value, RuntimeError> {
-        self.local.model_metrics(model_key).await
+    async fn model_metrics(
+        &self,
+        node_id: Option<Uuid>,
+        model_key: &str,
+    ) -> Result<serde_json::Value, RuntimeError> {
+        // Same node as the logs: metrics come from the server the install runs.
+        self.for_node(node_id).model_metrics(node_id, model_key).await
+    }
+    async fn delete_model_artifact(
+        &self,
+        node_id: Option<Uuid>,
+        model_key: &str,
+    ) -> Result<(), RuntimeError> {
+        // The file lives on one node's disk; deleting it anywhere else would
+        // leave the node that actually holds it with the bytes.
+        self.for_node(node_id)
+            .delete_model_artifact(node_id, model_key)
+            .await
     }
     async fn install_libraries(&self, component: &str, images: &[String]) -> Result<Vec<String>, RuntimeError> {
         self.local.install_libraries(component, images).await
@@ -266,12 +306,15 @@ impl RuntimeAdapter for RuntimeRouter {
         // The same node as the download, because that is where the file is.
         self.for_node(request.node_id).serve_model(request).await
     }
-    async fn stop_model(&self, model_key: &str) -> Result<(), RuntimeError> {
-        // A model is named by its key alone, and two nodes may serve the same
-        // key, so there is nothing to choose with. Stopping stays local; a
-        // server on a joined node keeps running until that runner is asked
-        // directly (see the B17 report).
-        self.local.stop_model(model_key).await
+    async fn stop_model(
+        &self,
+        node_id: Option<Uuid>,
+        model_key: &str,
+    ) -> Result<(), RuntimeError> {
+        // Two nodes may serve the same key, so the caller names the node. The
+        // row the uninstall read carries it; stopping locally would leave the
+        // server on the joined node running and still holding its memory.
+        self.for_node(node_id).stop_model(node_id, model_key).await
     }
     async fn open_terminal(&self, name: &str, tab_id: &str, who: &str) -> Result<BoxTerminal, RuntimeError> {
         self.adapter_for(name).await.open_terminal(name, tab_id, who).await
@@ -420,5 +463,43 @@ mod tests {
         router.place("x", Some(node));
         let _ = router.remove("x").await;
         assert!(router.placement.read().expect("lock").get("x").is_none());
+    }
+
+    /// A model server started on a fake adapter, so a later stop has something
+    /// to remove and the assertion is about state, not about a return value.
+    async fn serve(adapter: &FakeRuntime, key: &str) {
+        adapter
+            .serve_model(ModelServe {
+                model_key: key.into(),
+                image: "ghcr.io/ggml-org/llama.cpp@sha256:abc".into(),
+                command: vec!["--model".into(), format!("/models/{key}")],
+                memory_limit_bytes: 1024 * 1024 * 1024,
+                cpu_cores: 1.0,
+                port: 8080,
+                node_id: None,
+            })
+            .await
+            .expect("serve");
+    }
+
+    #[tokio::test]
+    async fn a_stop_for_one_node_never_reaches_the_local_runner() {
+        let local = Arc::new(FakeRuntime::new());
+        let remote = Arc::new(FakeRuntime::new());
+        let router = RuntimeRouter::new(local.clone(), None);
+        let node = Uuid::new_v4();
+        router.set_remote_adapter(node, remote.clone());
+        serve(&local, "same-key").await;
+        serve(&remote, "same-key").await;
+
+        router
+            .stop_model(Some(node), "same-key")
+            .await
+            .expect("stop on node B");
+
+        // The remote server is gone, the local one is untouched: the stop
+        // reached the node that was named, not the machine this process is on.
+        assert!(remote.model_logs(None, "same-key", 5).await.is_err());
+        assert!(local.model_logs(None, "same-key", 5).await.is_ok());
     }
 }

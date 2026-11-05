@@ -22,6 +22,7 @@ use crate::config::Config;
 use crate::domain::auth::{Permission, Principal};
 use crate::domain::job::{JobKind, TargetState};
 use crate::domain::model_install::InstallState;
+use crate::domain::model::GpuDevice;
 use crate::domain::node::NodeStatus;
 use crate::domain::node_tunnel::ConnectNodeRequest;
 use crate::domain::telemetry::LiveEvent;
@@ -115,19 +116,39 @@ fn db(error: sqlx::Error) -> ApiError {
 
 /// Turn the runner's host-load answer into the `load` object of contract C8.
 ///
-/// The runner reports memory and disk as `{total, used}` objects and the load average as a list;
-/// VRAM is not reported by the runner, so it stays `null` rather than an invented zero.
-fn load_view(raw: &serde_json::Value) -> serde_json::Value {
+/// The runner reports memory and disk as `{total, used}` objects and the load average as a list.
+/// VRAM is not in that answer: the card list comes from the hardware profile, which is the only
+/// measurement the platform has. A node nobody probed therefore reports `null`, not an invented
+/// zero; when the profile has cards, their memory is the total and what is not free is in use.
+fn load_view(
+    raw: &serde_json::Value,
+    gpus: &[GpuDevice],
+    vram_total_bytes: i64,
+) -> serde_json::Value {
     let number = |value: Option<&serde_json::Value>| value.and_then(serde_json::Value::as_i64);
+    let measured_vram = !gpus.is_empty() && vram_total_bytes > 0;
+    // `free_bytes` is null when the driver did not report it at detection time;
+    // a null there means "used unknown", not "nothing used".
+    let free_known: Option<i64> = if gpus.iter().all(|gpu| gpu.free_bytes.is_some()) {
+        Some(gpus.iter().filter_map(|gpu| gpu.free_bytes).sum())
+    } else {
+        None
+    };
     serde_json::json!({
         "cpu_percent": raw.get("cpu_percent").and_then(serde_json::Value::as_f64),
         "ram_used_bytes": number(raw.pointer("/memory/used")),
         "ram_total_bytes": number(raw.pointer("/memory/total")),
-        "vram_used_bytes": serde_json::Value::Null,
-        "vram_total_bytes": serde_json::Value::Null,
+        "vram_used_bytes": free_known.map(|free| (vram_total_bytes - free).max(0)),
+        "vram_total_bytes": if measured_vram { serde_json::json!(vram_total_bytes) } else { serde_json::Value::Null },
         "disk_used_bytes": number(raw.pointer("/disk/used")),
         "disk_total_bytes": number(raw.pointer("/disk/total")),
         "load1": raw.pointer("/load_average/0").and_then(serde_json::Value::as_f64),
+        "gpus": gpus.iter().map(|gpu| serde_json::json!({
+            "index": gpu.index,
+            "name": gpu.name,
+            "memory_bytes": gpu.memory_bytes,
+            "free_bytes": gpu.free_bytes,
+        })).collect::<Vec<_>>(),
     })
 }
 
@@ -238,13 +259,20 @@ pub async fn summary(ctx: &ServiceContext, principal: &Principal, id: Uuid) -> R
         None => serde_json::Value::Null,
     };
     let empty = node_join_service::node_is_empty(&ctx.pool, id).await?;
-    let load = node_load(ctx, id).await;
+    let gpus = node.gpus.clone();
+    let vram_total_bytes = node.budget.vram_total_bytes;
+    let load = node_load(ctx, id, &gpus, vram_total_bytes).await;
 
     Ok(serde_json::json!({
         "node": node,
         "site": site,
         "data_center": data_center,
         "load": load,
+        "hardware": {
+            "known": !gpus.is_empty() || vram_total_bytes > 0,
+            "vram_total_bytes": vram_total_bytes,
+            "gpus": gpus,
+        },
         "sandboxes": { "total": total, "running": running, "allow_all": allow_all },
         "installs": installs,
         "images": {
@@ -259,12 +287,20 @@ pub async fn summary(ctx: &ServiceContext, principal: &Principal, id: Uuid) -> R
 }
 
 /// The load of one node from its own runner, or `null` when it does not answer in time.
-async fn node_load(ctx: &ServiceContext, node_id: Uuid) -> serde_json::Value {
+///
+/// VRAM and the card list come from the hardware profile, because the runner's
+/// host-load answer has neither.
+async fn node_load(
+    ctx: &ServiceContext,
+    node_id: Uuid,
+    gpus: &[GpuDevice],
+    vram_total_bytes: i64,
+) -> serde_json::Value {
     let Some(router) = ctx.router.clone() else {
         return serde_json::Value::Null;
     };
     match tokio::time::timeout(LOAD_TIMEOUT, router.host_load_for(node_id)).await {
-        Ok(Ok(raw)) => load_view(&raw),
+        Ok(Ok(raw)) => load_view(&raw, gpus, vram_total_bytes),
         _ => serde_json::Value::Null,
     }
 }
@@ -843,18 +879,35 @@ mod tests {
             "disk": { "total": 100, "used": 40, "free": 60 },
             "load_average": [0.4, 0.3, 0.2]
         });
-        let view = load_view(&raw);
+        let view = load_view(&raw, &[], 0);
         assert_eq!(view["cpu_percent"], 12.5);
         assert_eq!(view["ram_total_bytes"], 8000);
         assert_eq!(view["ram_used_bytes"], 3000);
         assert_eq!(view["disk_used_bytes"], 40);
         assert_eq!(view["load1"], 0.4);
         assert!(view["vram_total_bytes"].is_null());
+        assert_eq!(view["gpus"].as_array().map(Vec::len), Some(0));
+    }
+
+    #[test]
+    fn load_view_takes_vram_and_the_card_list_from_the_hardware_profile() {
+        let raw = serde_json::json!({ "cpu_percent": 1.0 });
+        let gpus = vec![
+            GpuDevice { index: 0, name: "RTX 4090".into(), memory_bytes: 100, free_bytes: Some(40) },
+            GpuDevice { index: 1, name: "RTX 4090".into(), memory_bytes: 100, free_bytes: Some(10) },
+        ];
+        let view = load_view(&raw, &gpus, 200);
+        assert_eq!(view["vram_total_bytes"], 200);
+        assert_eq!(view["vram_used_bytes"], 50);
+        let cards = view["gpus"].as_array().expect("cards");
+        assert_eq!(cards.len(), 2);
+        assert_eq!(cards[0]["name"], "RTX 4090");
+        assert_eq!(cards[1]["memory_bytes"], 100);
     }
 
     #[test]
     fn load_view_keeps_missing_parts_null() {
-        let view = load_view(&serde_json::json!({ "memory": { "total": 1, "used": 1 } }));
+        let view = load_view(&serde_json::json!({ "memory": { "total": 1, "used": 1 } }), &[], 0);
         assert!(view["disk_total_bytes"].is_null());
         assert!(view["load1"].is_null());
     }
