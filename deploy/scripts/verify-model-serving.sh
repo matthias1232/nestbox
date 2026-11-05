@@ -6,10 +6,12 @@
 # up: "running" and "answering" are different states, which is why the install
 # has two of them.
 set -u
+: "${NESTBOX_PASSWORD:?set NESTBOX_PASSWORD to the operator password; no secret is stored here}"
 B=http://127.0.0.1:8080/api/v1
 J=/tmp/jar-p2.txt; rm -f $J
+login_body=$(python3 -c 'import json,os;print(json.dumps({"email":os.environ.get("NESTBOX_EMAIL","admin@nestbox.local"),"password":os.environ["NESTBOX_PASSWORD"]}))')
 curl -s -c $J -X POST $B/auth/login -H 'content-type: application/json' \
-  -d '{"email":"admin@nestbox.local","password":"08e9e4ded664a0234af4b8e4d3879fc37f9d"}' > /tmp/lp2.json
+  -d "$login_body" > /tmp/lp2.json
 C=$(python3 -c "import json;print(json.load(open('/tmp/lp2.json')).get('csrf_token',''))")
 api() { curl -s -b $J -H "x-csrf-token: $C" -H 'content-type: application/json' "$@"; }
 code() { curl -s -o /tmp/p2-last.json -w '%{http_code}' -b $J -H "x-csrf-token: $C" -H 'content-type: application/json' "$@"; }

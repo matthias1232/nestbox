@@ -4,10 +4,12 @@
 # proof is delete the sandbox (container goes away), instantiate the same
 # recipe again (new container, same root), read the file back.
 set -u
+: "${NESTBOX_PASSWORD:?set NESTBOX_PASSWORD to the operator password; no secret is stored here}"
 B=http://127.0.0.1:8080/api/v1
 J=/tmp/jar41.txt; rm -f $J
+login_body=$(python3 -c 'import json,os;print(json.dumps({"email":os.environ.get("NESTBOX_EMAIL","admin@nestbox.local"),"password":os.environ["NESTBOX_PASSWORD"]}))')
 curl -s -c $J -X POST $B/auth/login -H 'content-type: application/json' \
-  -d '{"email":"admin@nestbox.local","password":"08e9e4ded664a0234af4b8e4d3879fc37f9d"}' > /tmp/l41.json
+  -d "$login_body" > /tmp/l41.json
 C=$(python3 -c "import json;print(json.load(open('/tmp/l41.json')).get('csrf_token',''))")
 api() { curl -s -b $J -H "x-csrf-token: $C" -H 'content-type: application/json' "$@"; }
 say() { echo "== $* =="; }
