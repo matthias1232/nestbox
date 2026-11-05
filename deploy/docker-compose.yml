@@ -40,6 +40,16 @@ services:
         # database, so a database copy is not a copy of the keys.
         [ -s /secrets/vault_key ] || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > /secrets/vault_key
         chmod 0400 /secrets/vault_key
+        # The privacy module's salt (ADR 0064): 32 random bytes as 64 hex
+        # characters, the same shape as the vault key. Missing or malformed it
+        # made every fingerprint an unsalted hash and the API logged one warning
+        # nobody could act on; here it is repaired instead. Replacing the salt
+        # loses nothing but the equality between fingerprints made before and
+        # after, which is what makes them unsalted to begin with.
+        if ! grep -Eq '^[0-9a-f]{64}$' /secrets/privacy-hmac 2>/dev/null; then
+          head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > /secrets/privacy-hmac
+        fi
+        chmod 0400 /secrets/privacy-hmac
         chown -R 10001:10001 /data /secrets
         # The MCP hub's shared token: one file the control API reads (it hands the
         # token to the agents' environment) and one copy only the hub's user can read.
