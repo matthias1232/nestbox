@@ -232,6 +232,13 @@
     "wait": 4000,
     "steps": [
       {
+        "waitEval": {
+          "expr": "!!document.querySelector('.ac-actionbar')",
+          "timeout": 20000,
+          "interval": 250
+        }
+      },
+      {
         "expectSelector": ".ac-actionbar"
       },
       {
