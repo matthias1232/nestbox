@@ -11,9 +11,12 @@ the gateway and the user's own subscription really reaches the launcher, that th
 credential ends up only in the mode that may use it and is routed through the
 accounting proxy, that the OpenShell policy is pushed again, that the console's
 control summary names the new mode, and that a completion in gateway mode leaves
-an accounting row behind. Where the sandbox runs on Docker, that completion uses
-the accounting proxy's compose address, because the deployment-wide address names
-the gateway and does not resolve there (ADR 0069).
+an accounting row behind. That completion starts the way the agent does: through
+the launcher, which carries the model endpoint this runtime can reach. Where the
+sandbox runs on Docker that is the accounting proxy's compose address, because the
+deployment-wide address names the gateway and does not resolve there (ADR 0069).
+The endpoint is the launcher's, not ``env.sh``'s: a file every login shell sources
+cannot follow the sign-in mode (ADR 0055).
 
 Every assertion prints exactly one line, ``PASS <name>: <what was found>`` or
 ``FAIL <name>: <what was expected>``; ``SKIP <name>: <why>`` marks a check this
@@ -46,16 +49,15 @@ import urllib.request
 DEFAULT_BASE = "http://192.168.55.50:8080"
 # The control API container whose log carries the OpenShell push.
 API_CONTAINER = "nestbox-control-api-1"
+# The proxy that posts one accounting row per forwarded request.
+ACCOUNTING_CONTAINER = "nestbox-accounting-proxy-1"
 CALL_TIMEOUT = 60
+# How many providers one run may ask before it gives up: enough to skip a plan whose
+# quota is spent, bounded so a dead gateway cannot spin.
+MODEL_ATTEMPTS = 8
 # How long a pushed policy or a written usage row may take to show up.
 POLICY_WAIT_SECONDS = 25
 USAGE_WAIT_SECONDS = 60
-
-# The accounting proxy's address is a property of the sandbox's runtime, as the
-# egress proxy's is (ADR 0069). A Docker-run sandbox reaches the compose service;
-# `host.openshell.internal` names the gateway and does not resolve there.
-OPENSHELL_ACCOUNTING_ORIGIN = "http://host.openshell.internal:18099"
-DOCKER_ACCOUNTING_ORIGIN = "http://accounting-proxy:8099"
 
 # The gateway keys the launcher strips per agent in subscription mode, taken from
 # `domain/agent_auth.rs::strip_for_modes`, which is the code that decides it.
@@ -255,6 +257,28 @@ def effective_models(sandbox_id: str) -> list[str]:
     return [str(row.get("model_name")) for row in payload if isinstance(row, dict) and row.get("model_name")]
 
 
+def candidate_models(sandbox_id: str) -> list[str]:
+    """The models one completion may ask for, in the order a user would try them.
+
+    A granted model comes first: it is the one this sandbox may use, so the row it
+    leaves says something about this sandbox. The offered ones follow in the
+    gateway's own order; a gateway lists more than it can answer, and asking the
+    first one only would measure that upstream's health rather than the route.
+    """
+    models = list(effective_models(sandbox_id))
+    rows, _ = offered_models(sandbox_id)
+    for row in rows:
+        if "omniroute" in str(row.get("profile_name") or "").lower():
+            models += [str(model) for model in row.get("models") or []]
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for model in models:
+        if model and model not in seen:
+            seen.add(model)
+            ordered.append(model)
+    return ordered
+
+
 def usage_requests(sandbox_id: str) -> tuple[int | None, list[dict]]:
     """The recorded request count of one sandbox and the rows behind it."""
     status, payload = api(f"/accounting/usage?timeframe=1h&group_by=model&sandbox_id={sandbox_id}")
@@ -419,30 +443,26 @@ def wait_for_push(sandbox_name: str, since: int) -> tuple[bool, str]:
 # ---------------------------------------------------------------------------
 
 
-def completion_script(agent: str, model: str, on_docker: bool = False) -> str:
-    """A shell script that sends one tiny completion through the gateway.
+def completion_script(agent: str, model: str) -> str:
+    """A shell script that sends one tiny completion the way the agent is started.
 
-    The credential and the base URL are read inside the container, so neither
+    It runs the real launcher with a stub of the agent's name first on ``PATH``, so
+    the request leaves with exactly the environment the agent gets: the mode file
+    decides whether the gateway variables survive, and the launcher carries the
+    model endpoint this runtime can reach (ADR 0055; the Docker address is ADR 0069).
+    Reading the endpoint from the launcher is the point: what an agent can reach is
+    what its launcher hands it, not what some file further down says.
+
+    The credential and the endpoint are read inside the container, so neither
     crosses into the API call, into the command text or into this script's output.
-    Only the HTTP status and, when present, the response's usage block are printed.
-
-    On the Docker runtime the deployment-wide accounting address names the
-    gateway and does not resolve; the compose service does (ADR 0069), so the
-    origin is swapped before the request. The path, and with it the sandbox the
-    accounting proxy attributes the request to, stays the launcher's.
+    Only the HTTP status, the first line of a refusal and, when present, the
+    response's usage block are printed.
     """
     base_key = BASE_URL_KEY.get(agent, "ANTHROPIC_BASE_URL")
     body = '{"model":"%s","max_tokens":1,"messages":[{"role":"user","content":"ping"}]}' % model
-    lines = ["set -u",
-             '. "$HOME/.nestbox/env.sh" 2>/dev/null || true',
-             f'base="${{{base_key}-}}"']
-    if on_docker:
-        lines += [
-            f'old={shlex.quote(OPENSHELL_ACCOUNTING_ORIGIN)}',
-            f'new={shlex.quote(DOCKER_ACCOUNTING_ORIGIN)}',
-            'case "$base" in "$old"/*) base="$new${base#"$old"}" ;; esac',
-        ]
-    lines += [
+    stub = [
+        "#!/bin/sh",
+        f'base="${{{base_key}-}}"',
         'token="${ANTHROPIC_AUTH_TOKEN-}"',
         '[ -n "$token" ] || token="${ANTHROPIC_API_KEY-}"',
         '[ -n "$token" ] || token="${OPENAI_API_KEY-}"',
@@ -453,21 +473,30 @@ def completion_script(agent: str, model: str, on_docker: bool = False) -> str:
         '-H "content-type: application/json" -H "x-api-key: $token" -d "$body" "$base/v1/messages" 2>&1) '
         '|| { echo "result=curl-failed"; exit 5; }',
         'echo "result=http-$out"',
+        'case "$out" in 2*) ;; *) printf \'reason=\'; head -c 160 /tmp/nb-agent-mode.out 2>/dev/null | tr -d \'\\n\'; echo ;; esac',
         'grep -o \'"usage"[^}]*}\' /tmp/nb-agent-mode.out 2>/dev/null | head -1',
         'rm -f /tmp/nb-agent-mode.out',
+    ]
+    lines = [
+        "set -u",
+        f'agent={shlex.quote(agent)}',
+        'if [ ! -x "$HOME/.nestbox/bin/$agent" ]; then echo "result=no-launcher"; exit 2; fi',
+        'd=$(mktemp -d 2>/dev/null) || { echo "result=no-temp-dir"; exit 1; }',
+        "trap 'rm -rf \"$d\"' EXIT",
+        'cat > "$d/$agent" <<\'STUB\'',
+    ]
+    lines += stub
+    lines += [
+        "STUB",
+        'chmod +x "$d/$agent"',
+        'PATH="$d:$PATH" "$HOME/.nestbox/bin/$agent"',
     ]
     return "\n".join(lines) + "\n"
 
 
-def on_docker_runtime(sandbox_id: str) -> bool:
-    """Whether the runner reports a Docker container rather than a gateway workload."""
-    _, container_name = container_ids(sandbox_id)
-    return bool(container_name) and not container_name.startswith("openshell-default--")
-
-
-def send_completion(sandbox_id: str, agent: str, model: str, on_docker: bool = False) -> tuple[int | None, str]:
+def send_completion(sandbox_id: str, agent: str, model: str) -> tuple[int | None, str]:
     """Send the tiny completion inside the sandbox; returns (exit code, output)."""
-    return exec_in(sandbox_id, completion_script(agent, model, on_docker), timeout_seconds=120)
+    return exec_in(sandbox_id, completion_script(agent, model), timeout_seconds=120)
 
 
 # ---------------------------------------------------------------------------
@@ -600,6 +629,30 @@ def assert_policy_push(name: str, container_name: str, mode: str, since: int) ->
 # ---------------------------------------------------------------------------
 
 
+def refusal(output: str) -> str:
+    """The gateway's reason for refusing one completion, with any key masked.
+
+    The reason is what makes a failure readable ("weekly usage limit", "cooling
+    down") instead of one number. Error bodies are vendor text, so a key-shaped
+    run of characters is masked before it can reach a terminal or a report.
+    """
+    for line in (output or "").splitlines():
+        if line.startswith("reason="):
+            return re.sub(r"sk-[A-Za-z0-9_-]{8,}", "sk-<redacted>", line[len("reason="):])[:120]
+    return ""
+
+
+def dropped_row_reason() -> str:
+    """The last row the accounting proxy could not record, in its own words.
+
+    Read only when the row is missing: it separates a slow report from a refused
+    row, which is the difference between waiting another minute and a bug.
+    """
+    text = docker_output(["logs", "--tail", "200", ACCOUNTING_CONTAINER])
+    lines = [line.strip() for line in text.splitlines() if "accounting row dropped" in line]
+    return lines[-1][:160] if lines else ""
+
+
 def scene_completion(sandbox_id: str, agent: str, pack: str) -> None:
     """Check 3: one tiny completion in gateway mode leaves an accounting row behind."""
     scene("3. Eine winzige Completion im Gateway-Modus")
@@ -612,25 +665,43 @@ def scene_completion(sandbox_id: str, agent: str, pack: str) -> None:
         skip("completion", "the usage report did not answer, so a row could not be attributed")
         skip("usage row", "the usage report did not answer")
         return
-    model = ""
-    granted = effective_models(sandbox_id)
-    if granted:
-        model = granted[0]
-    else:
-        rows, _ = offered_models(sandbox_id)
-        for row in rows:
-            if "omniroute" in str(row.get("profile_name") or "").lower() and row.get("models"):
-                model = str(row["models"][0])
-                break
-    if not model:
+    models = candidate_models(sandbox_id)
+    if not models:
         skip("completion", "no granted and no offered model to ask for")
         skip("usage row", "no model to ask for")
         return
 
-    code, output = send_completion(sandbox_id, agent, model, on_docker_runtime(sandbox_id))
-    first = output.splitlines()[0] if output else "nothing"
-    check("completion", bool(re.search(r"result=http-2\d\d", output or "")), f"{model} answered {first}",
-          f"the completion did not succeed (exit {code}): {output[:240]}")
+    # A gateway lists whole plans at the front of its catalogue, and today the first
+    # five models all answer 429 from one exhausted plan. Asking five models of one
+    # plan measures that plan, not the route, so at most one model per provider is
+    # tried, in the order the gateway lists them. Every refusal is printed with its
+    # reason, so an expired plan is visible instead of hidden behind a retry.
+    answered = ""
+    output = ""
+    reason = ""
+    providers: list[str] = []
+    attempts = 0
+    for model in models:
+        if attempts >= MODEL_ATTEMPTS:
+            break
+        provider = model.split("/", 1)[0]
+        if provider in providers:
+            continue
+        providers.append(provider)
+        attempts += 1
+        code, output = send_completion(sandbox_id, agent, model)
+        if re.search(r"result=http-2\d\d", output or ""):
+            answered = model
+            break
+        reason = refusal(output) or (output.splitlines()[0] if output else f"exit {code}")
+        print(f"  {model}: {reason}")
+    status = next((line for line in (output or "").splitlines() if line.startswith("result=")), "no result")
+    check("completion", bool(answered),
+          f"{answered} answered {status} on attempt {attempts} of at most {MODEL_ATTEMPTS}, one model per provider",
+          f"none of {attempts} model(s) from {len(providers)} provider(s) answered 2xx; the last said {reason or status}")
+    if not answered:
+        skip("usage row", "no completion answered 2xx, so no row could be attributed to it")
+        return
 
     started = time.time()
     after, rows = before, []
@@ -640,11 +711,13 @@ def scene_completion(sandbox_id: str, agent: str, pack: str) -> None:
             break
         time.sleep(5)
     hit = [row for row in rows if int(row.get("requests") or 0) > 0]
+    dropped = "" if after is not None and after > before else dropped_row_reason()
     check("usage row", after is not None and after > before and bool(hit),
           f"the sandbox's request count rose {before} -> {after} "
           f"(rows: {[(row.get('key'), row.get('requests')) for row in hit][:3]})",
           f"the sandbox's request count stayed {before} for {USAGE_WAIT_SECONDS} s; no accounting row for this "
-          f"sandbox ({len(rows)} row(s) seen)")
+          f"sandbox ({len(rows)} row(s) seen)"
+          + (f"; the proxy dropped the row: {dropped}" if dropped else ""))
 
 
 # ---------------------------------------------------------------------------

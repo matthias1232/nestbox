@@ -57,8 +57,13 @@ if [ "$mode" = subscription ]; then
     -u ANTHROPIC_SMALL_FAST_MODEL -u OPENAI_API_KEY -u OPENAI_BASE_URL -u OPENAI_API_BASE \
     -u OPENAI_MODEL "$real" "$@"
 fi
+# nestbox: gateway-origin
 exec "$real" "$@"
 "#;
+
+/// The line in [`LAUNCHER`] that [`install`] replaces with the gateway endpoint this
+/// runtime can reach, or with nothing when the deploy-wide address is already right.
+const ORIGIN_MARKER: &str = "# nestbox: gateway-origin\n";
 
 /// `$HOME/.nestbox/bin/nestbox-agentctl`: look at the supervised agents, restart one.
 ///
@@ -157,9 +162,10 @@ fn render_env_sh(egress_env: &BTreeMap<String, String>) -> String {
             out.push_str(&format!("export {key}={}\n", shell_quote(value)));
         }
     }
-    if let Some(block) = docker_accounting_rewrite(egress_env) {
-        out.push_str(&block);
-    }
+    // No model endpoint here. `env.sh` is sourced by every login shell and holds
+    // what is true in both modes — PATH, the proxy, the trust bundle (ADR 0055).
+    // The gateway address belongs to the mode, so the launcher sets it, and only
+    // in `gateway`; a sourced file cannot follow the mode.
     out
 }
 
@@ -178,15 +184,6 @@ const DOCKER_ACCOUNTING_ORIGIN: &str = "http://accounting-proxy:8099";
 /// path names the sandbox the proxy attributes the request to. No credential is
 /// written here; those stay in the container environment and the launcher decides
 /// per mode whether the agent inherits them (ADR 0055).
-fn docker_accounting_rewrite(egress_env: &BTreeMap<String, String>) -> Option<String> {
-    docker_accounting_rewrite_for(
-        egress_env,
-        super::provider_service::accounting_proxy_url().as_deref(),
-    )
-}
-
-/// [`docker_accounting_rewrite`] with the deploy-wide origin passed in, so the text
-/// can be tested without the process environment.
 fn docker_accounting_rewrite_for(
     egress_env: &BTreeMap<String, String>,
     origin: Option<&str>,
@@ -234,6 +231,31 @@ fn docker_egress(egress_env: &BTreeMap<String, String>) -> bool {
     false
 }
 
+/// The launcher text with the model endpoint this runtime can reach.
+///
+/// The block is placed after the `subscription` branch, so it only runs in `gateway`
+/// mode. That is where a gateway address belongs: `env.sh` is sourced by every login
+/// shell and holds what is true in both modes — PATH, the proxy, the trust bundle —
+/// so an address that only `gateway` may use cannot live there (ADR 0055). Nothing
+/// is written when the deploy-wide address already resolves, and no credential is
+/// written at all.
+fn launcher_with_origin(egress_env: &BTreeMap<String, String>) -> String {
+    launcher_with_origin_for(
+        egress_env,
+        super::provider_service::accounting_proxy_url().as_deref(),
+    )
+}
+
+/// [`launcher_with_origin`] with the deploy-wide origin passed in, so the text can be
+/// tested without the process environment.
+fn launcher_with_origin_for(
+    egress_env: &BTreeMap<String, String>,
+    origin: Option<&str>,
+) -> String {
+    let block = docker_accounting_rewrite_for(egress_env, origin).unwrap_or_default();
+    LAUNCHER.replace(ORIGIN_MARKER, &block)
+}
+
 /// Install or refresh the launcher, agentctl and environment in a sandbox.
 ///
 /// Runs inside the container because only the container knows where the vendor
@@ -252,7 +274,7 @@ pub async fn install(
         "-c".to_string(),
         INSTALL.to_string(),
         "sh".to_string(),
-        engine.encode(LAUNCHER),
+        engine.encode(launcher_with_origin(egress_env)),
         engine.encode(AGENTCTL),
         engine.encode(render_env_sh(egress_env)),
     ];
@@ -379,6 +401,28 @@ mod tests {
     }
 
     #[test]
+    fn the_gateway_origin_lives_in_the_launcher_and_not_in_env_sh() {
+        let origin = "http://host.openshell.internal:18099";
+        let launcher = launcher_with_origin_for(&proxy_env(), Some(origin));
+        assert!(launcher.contains("export ANTHROPIC_BASE_URL='http://accounting-proxy:8099'"));
+        // The gateway branch only: a subscription start never reaches the block.
+        let block_at = launcher
+            .find("# The accounting proxy answers")
+            .expect("the block is written");
+        let branch_at = launcher
+            .find("if [ \"$mode\" = subscription ]")
+            .expect("the branch exists");
+        assert!(block_at > branch_at, "the block must sit after the subscription branch");
+        assert!(!launcher.contains("nestbox: gateway-origin"), "the marker is replaced");
+        assert!(parses(&launcher, "launcher-docker"));
+        // `env.sh` is sourced by every login shell, so no gateway address there
+        // (ADR 0055); a sandbox with nothing to correct gets no block at all.
+        assert!(!render_env_sh(&proxy_env()).contains("ANTHROPIC_BASE_URL"));
+        let plain = launcher_with_origin_for(&proxy_env(), None);
+        assert!(!plain.contains("export ANTHROPIC_BASE_URL"));
+    }
+
+    #[test]
     fn a_gateway_sandbox_keeps_the_accounting_address() {
         let mut environment = BTreeMap::new();
         environment.insert(
@@ -410,6 +454,10 @@ mod tests {
     #[test]
     fn every_script_the_service_writes_parses_in_a_posix_shell() {
         assert!(parses(LAUNCHER, "launcher"));
+        assert!(parses(
+            &launcher_with_origin_for(&proxy_env(), Some("http://host.openshell.internal:18099")),
+            "launcher-docker"
+        ));
         assert!(parses(AGENTCTL, "agentctl"));
         assert!(parses(INSTALL, "install"));
         assert!(parses(WRITE_MODE, "write-mode"));
