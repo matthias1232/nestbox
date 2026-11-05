@@ -42,3 +42,30 @@ Revisited when overlay throughput becomes the bottleneck, or when a customer for
   the local runner: models and builds on a joined node are not built yet.
 * Not built: node-to-node direct links (all traffic goes through the hub), automatic re-placement of a
   sandbox when its node dies.
+
+## Amendment 2026-11-05 - what changed after the first amendment
+
+This amendment replaces the last sentence of the 2026-11-01 list: models do install on a joined node
+now, and the join, drain and delete paths are services rather than manual steps.
+
+* **Models dispatch by node.** `ModelDownload` and `ModelServe` carry a `node_id`;
+  `RuntimeRouter::download_model`/`serve_model` send the call to that node's runner
+  (`services/control-api-rust/src/runtime/router.rs`), and `model_service::install` resolves the
+  node and starts the server there. Calls that name only a model key (`stop_model`,
+  `model_logs`, `model_metrics`), builds (`build`), CUDA-X image pulls
+  (`install_libraries`) and the manual backup calls (`backup_create`, `backup_restore`,
+  `backup_delete`) still go to the local runner. `cudax_service` resolves any node for its
+  assessment, but the pull itself does not follow the node yet.
+* **The node lifecycle is a service.** Join tokens and the join exchange live in
+  `services/control-api-rust/src/services/node_join_service.rs`; the SSH connection in
+  `node_connect_service.rs`; quick deploy, drain and summary in `node_ops_service.rs`; removal in
+  `node_join_service::remove`, which refuses while sandboxes, model installs or persistent roots
+  remain (`nb_node_is_empty`, migration 0070). Rented machines are handed back by
+  `provision_service::reap` once empty.
+* **Snapshots and moves run where the files are.** `snapshot_service` snapshots a folder on the
+  node that owns it; `move_service` snapshots, restores and recreates through the source and
+  target runners. Pruning runs on the snapshot server itself
+  (`services/sandbox-runner/app/snapshots.py`), because the server is append-only and a node may
+  not delete.
+* **Still not built:** node-to-node direct links (all traffic goes through the hub), unattended
+  re-placement of a sandbox when its node dies, and builds on a joined node.

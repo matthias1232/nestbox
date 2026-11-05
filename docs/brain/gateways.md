@@ -112,9 +112,8 @@ skips and leaves the early uid in place. Create the account once, with
 
 | Concern | File |
 |---|---|
-| Types | `services/control-api-rust/src/domain/gateway.rs`, `supervisor.rs` |
-| Registry and health | `services/control-api-rust/src/services/gateway_registry.rs` |
-| Settings and drift | `services/control-api-rust/src/services/gateway_settings.rs` |
-| Sync | `services/control-api-rust/src/services/gateway_sync.rs` |
+| Types | `services/control-api-rust/src/domain/gateway.rs` |
+| Registry, settings, drift, sync and supervisor reports | `services/control-api-rust/src/services/gateway_service.rs` |
+| Store | `services/control-api-rust/src/store/postgres/gateways.rs` |
 | Images a workload may start from | `services/tool-images/`, checked by `test_sandbox_identity.py` |
-| Console | `services/web-console-solid/src/features/gateways/`, `supervisors/` |
+| Console | `services/web-console-solid/src/features/system/SystemPage.jsx`, `services/web-console-solid/src/features/sandboxes/SupervisorTab.jsx` |

@@ -20,19 +20,21 @@ What does not travel: running processes and anything held only in memory. The sa
 ## Move a sandbox
 
 1. Open the sandbox and press **Move…**. For several at once, tick them in the tree or table and use the bulk bar.
-2. Choose the target node. The list marks nodes that do not fit (offline, no image, not enough memory).
-3. Read the *preflight* result. It checks that the node is online, has room and has the image. Fix any failure shown, or choose another node.
-4. Confirm. The move runs as a job; follow it in the dock's *Tasks* tab.
+2. Choose the target node. The list shows each node's state and whether it has a GPU.
+3. Read the *preflight* result. It refuses what the move itself would refuse: the sandbox is already on that node, the target is unknown or offline, the sandbox asks for a GPU the target has no runtime for, it is in a state other than running or stopped, a folder is also mounted read-write in another sandbox, or a normal move's source node is gone. The image is pulled on the target when the move starts.
+4. Confirm. The move runs through its nine steps; follow it on the *Moves* page or in the dialog.
 
 ## The steps
 
-1. Snapshot the files while the sandbox keeps running.
-2. Stop the sandbox.
-3. Send the last changes (only what changed since the snapshot).
-4. Restore on the target node.
-5. Switch over.
-6. Recreate the sandbox there.
-7. Verify that it starts.
+1. Check that the target is another node of this data center and that it answers.
+2. Make sure the target has the sandbox's image, pulling it if needed.
+3. Snapshot the files while the sandbox keeps running.
+4. Stop the sandbox.
+5. Snapshot the last changes (only what changed since the first snapshot).
+6. Restore the folders on the target node.
+7. Switch the folders and the sandbox over to the target.
+8. Recreate the sandbox there with the same image, policies and mounts.
+9. Verify that it starts.
 
 Snapshots live in one encrypted repository per data center, so they also act as backups.
 
