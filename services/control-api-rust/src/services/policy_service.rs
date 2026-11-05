@@ -1638,7 +1638,10 @@ pub async fn effective_rules(
         .map_err(ApiError::from)?;
     rules.extend(crate::domain::policy::rules_from_providers(&providers));
     rules.extend(attached_mcp_rules(scope, sandbox_id, environment_id).await?);
-    rules.extend(openshell_proxy_rules(sandbox_id, environment_id));
+    let hop_port = egress_store::hop_port(scope, sandbox_id)
+        .await
+        .map_err(ApiError::from)?;
+    rules.extend(openshell_proxy_rules(sandbox_id, environment_id, hop_port));
     rules.sort_by_key(|rule| rule.priority);
     Ok(rules)
 }
@@ -1794,7 +1797,14 @@ pub async fn check(ctx: &ServiceContext, input: CheckInput) -> Result<CheckOutco
         .map_err(ApiError::from)?;
     rules.extend(crate::domain::policy::rules_from_providers(&providers));
     rules.extend(attached_mcp_rules(&mut scope, sandbox_id, owner.environment_id).await?);
-    rules.extend(openshell_proxy_rules(sandbox_id, owner.environment_id));
+    let hop_port = egress_store::hop_port(&mut scope, sandbox_id)
+        .await
+        .map_err(ApiError::from)?;
+    rules.extend(openshell_proxy_rules(
+        sandbox_id,
+        owner.environment_id,
+        hop_port,
+    ));
     let windows = egress_store::open_windows(&mut scope, Some(sandbox_id))
         .await
         .map_err(ApiError::from)?;
@@ -1993,9 +2003,13 @@ mod draft_tests {
     }
 }
 
-fn openshell_proxy_rules(sandbox_id: Uuid, environment_id: Uuid) -> Vec<NetworkRule> {
+fn openshell_proxy_rules(
+    sandbox_id: Uuid,
+    environment_id: Uuid,
+    hop_port: Option<u16>,
+) -> Vec<NetworkRule> {
     let mut rules = accounting_proxy_rules(sandbox_id, environment_id);
-    rules.extend(gateway_proxy_rules(sandbox_id, environment_id));
+    rules.extend(gateway_proxy_rules(sandbox_id, environment_id, hop_port));
     rules
 }
 
@@ -2009,11 +2023,21 @@ fn accounting_proxy_rules(sandbox_id: Uuid, environment_id: Uuid) -> Vec<Network
     }
 }
 
-fn gateway_proxy_rules(sandbox_id: Uuid, environment_id: Uuid) -> Vec<NetworkRule> {
+fn gateway_proxy_rules(
+    sandbox_id: Uuid,
+    environment_id: Uuid,
+    hop_port: Option<u16>,
+) -> Vec<NetworkRule> {
     if !crate::services::sandbox_service::openshell_runtime() {
         return Vec::new();
     }
-    let (host, port) = crate::services::sandbox_service::openshell_proxy_endpoint();
+    // The sandbox's own port is the identity the proxy enforces; without an
+    // assignment there is no hop to grant, and the sandbox fails loudly instead
+    // of being attributed to nobody (ADR 0072).
+    let Some(hop_port) = hop_port else {
+        return Vec::new();
+    };
+    let (host, port) = crate::services::sandbox_service::openshell_proxy_endpoint(hop_port);
     crate::domain::policy::rules_for_egress_proxy(&host, port, sandbox_id, environment_id)
 }
 
@@ -2178,9 +2202,17 @@ pub async fn sync_openshell_policies(ctx: &ServiceContext) -> Result<u64, ApiErr
         {
             let rules = effective_rules(&mut scope, id, environment_id).await?;
             let mut compiled = crate::domain::openshell_policy::compile(&rules);
-            let (proxy_host, proxy_port) =
-                crate::services::sandbox_service::openshell_proxy_endpoint();
-            relay_proxy_hop(&mut compiled.document, &proxy_host, proxy_port);
+            // Relay only the port this sandbox was assigned. A sandbox without
+            // an assignment gets no hop rule above, and nothing to relay either
+            // (ADR 0072).
+            if let Some(hop_port) = egress_store::hop_port(&mut scope, id)
+                .await
+                .map_err(ApiError::from)?
+            {
+                let (proxy_host, proxy_port) =
+                    crate::services::sandbox_service::openshell_proxy_endpoint(hop_port);
+                relay_proxy_hop(&mut compiled.document, &proxy_host, proxy_port);
+            }
             // A sandbox whose rules are suspended gets the destinations it has
             // been seen reaching, in audit mode, on top of its own entries. The
             // fingerprint covers that addition, so switching in and out of the

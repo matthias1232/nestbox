@@ -14,7 +14,7 @@ English, one subject per file; the code and `docs/adr/` keep the decisions thems
 | `README.md` | What this folder is and how to read it |
 | `builder.md` | The builder: recipe to image to sandbox |
 | `control-plane.md` | The shape of a request through the control API |
-| `egress-decision.md` | From a click to a page that loads: the egress chain in failure order, and where a DNS deny is visible on each runtime |
+| `egress-decision.md` | From a click to a page that loads: the egress chain in failure order, where a DNS deny is visible on each runtime, and the gateway hop pool (ADR 0072) |
 | `gateways.md` | Gateways and supervisors, layer by layer |
 | `media.md` | Image, video and music rendering through MCP |
 | `models.md` | The model registry and what a model install does |

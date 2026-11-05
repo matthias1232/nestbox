@@ -29,6 +29,12 @@
 local NODE_ID = "__NESTBOX_NODE_ID__"
 local NODE_TOKEN = "__NESTBOX_NODE_TOKEN__"
 
+-- The gateway hop pool (ADR 0072). A gateway sandbox dials its own published
+-- port; that local port is the identity the control API resolves. The range must
+-- match `deploy/docker-compose.yml`, `envoy.yaml` and migration 0091.
+local HOP_PORT_FIRST = 18100
+local HOP_PORT_LAST = 18163
+
 local METHODS = {
   "initialize",
   "tools/",
@@ -356,7 +362,7 @@ end
 -- gets: the control API decides from the destination and the source address.
 -- Anything but a clear "200" refuses the tunnel, including no answer at all: a
 -- proxy that cannot ask does not guess.
-local function check_tunnel(handle, authority, source_address)
+local function check_tunnel(handle, authority, source_address, hop_port)
   local ok, response_headers = pcall(function()
     local result = handle:httpCall(
       "control_api",
@@ -367,6 +373,7 @@ local function check_tunnel(handle, authority, source_address)
         ["x-nestbox-node"] = NODE_ID,
         ["authorization"] = "Bearer " .. NODE_TOKEN,
         ["x-nestbox-source-ip"] = source_address or "",
+        ["x-nestbox-hop-port"] = hop_port or "",
         ["user-agent"] = handle:headers():get("user-agent") or "",
       },
       "",
@@ -418,6 +425,7 @@ function envoy_on_request(handle)
   request_headers:remove("x-nestbox-node-token")
   request_headers:remove("x-nestbox-source-ip")
   request_headers:remove("x-nestbox-inspect")
+  request_headers:remove("x-nestbox-hop-port")
   -- The restored address when a PROXY header gave one (the decrypted hop from
   -- the certificate broker), the socket's own address otherwise.
   local info = handle:streamInfo()
@@ -425,6 +433,18 @@ function envoy_on_request(handle)
   if peer then
     local address = string.match(peer, "^(.-):%d+$") or peer
     request_headers:add("x-nestbox-source-ip", address)
+  end
+  -- A gateway sandbox dials its own published pool port. The local port is that
+  -- port, and the sandbox's own policy allowed only it, so it is an identity the
+  -- client cannot forge. Restricted to the pool: the terminated listener's local
+  -- port (10000) must leave the header unset and keep source-based identity for
+  -- the Docker inspecting modes (ADR 0052, ADR 0072).
+  local local_address = info:downstreamLocalAddress()
+  if local_address then
+    local hop = tonumber(string.match(tostring(local_address), ":(%d+)$"))
+    if hop and hop >= HOP_PORT_FIRST and hop <= HOP_PORT_LAST then
+      request_headers:add("x-nestbox-hop-port", tostring(hop))
+    end
   end
   local headers = handle:headers()
 
@@ -437,7 +457,12 @@ function envoy_on_request(handle)
     -- no visible ClientHello. What we do know is the name the client asked
     -- for; the log says `connect: true` so nobody reads this as a sniffed SNI.
     set(handle, "connect", "true")
-    check_tunnel(handle, headers:get(":authority"), request_headers:get("x-nestbox-source-ip"))
+    check_tunnel(
+      handle,
+      headers:get(":authority"),
+      request_headers:get("x-nestbox-source-ip"),
+      request_headers:get("x-nestbox-hop-port")
+    )
     set(handle, "sni", host)
     -- httpCall yields; header objects fetched before it are invalid after it.
     headers = handle:headers()

@@ -14,7 +14,9 @@ use crate::domain::policy::Policy;
 use crate::error::ApiError;
 use crate::security::node_token;
 use crate::services::policy_service::{self, PolicyDiff, PolicySaveResult};
+use crate::services::sandbox_service::{HOP_PORT_FIRST, HOP_PORT_LAST};
 use crate::state::AppState;
+use crate::store::postgres::egress as egress_store;
 
 /// List policies.
 pub async fn list(
@@ -673,17 +675,25 @@ pub async fn internal_check(
         ));
     }
 
-    // Who is asking is decided by the connection, not by a header the sandbox
-    // could have written: the proxy reports the address the request came from
-    // (`x-nestbox-source-ip`, set by the proxy and never by the client), and the
-    // runner says which sandbox holds that address. A header naming a sandbox is
-    // accepted only when no source address was reported, which is how the tests
-    // and a hand-made check speak.
-    let sandbox_id = match header_value(&headers, "x-nestbox-source-ip") {
-        Some(address) => resolve_source(&state, node_id, &address).await,
-        None => header_value(&headers, "x-nestbox-sandbox")
-            .or_else(|| header_value(&headers, "x-nestbox-sandbox-id"))
-            .and_then(|value| Uuid::parse_str(value.trim()).ok()),
+    // Who is asking is decided by the connection, never by a header the sandbox
+    // could have written. A gateway sandbox dials its own published proxy port;
+    // the proxy strips any client-supplied `x-nestbox-hop-port` and sets it from
+    // the local port, and this node's supervisor enforced the port in the
+    // sandbox's own policy, so the port is the identity (ADR 0072). A pool port
+    // with no assignment stays unidentified and is refused.
+    let hop_port = header_value(&headers, "x-nestbox-hop-port")
+        .and_then(|value| value.trim().parse::<u16>().ok())
+        .filter(|port| (HOP_PORT_FIRST..=HOP_PORT_LAST).contains(port));
+    let sandbox_id = match hop_port {
+        Some(port) => egress_store::sandbox_for_hop_port(&state.services.pool, node_id, port)
+            .await
+            .map_err(ApiError::from)?,
+        None => match header_value(&headers, "x-nestbox-source-ip") {
+            Some(address) => resolve_source(&state, node_id, &address).await,
+            None => header_value(&headers, "x-nestbox-sandbox")
+                .or_else(|| header_value(&headers, "x-nestbox-sandbox-id"))
+                .and_then(|value| Uuid::parse_str(value.trim()).ok()),
+        },
     };
 
     let destination = host.clone();

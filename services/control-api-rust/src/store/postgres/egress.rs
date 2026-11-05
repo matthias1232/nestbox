@@ -423,3 +423,85 @@ pub async fn record_reported_hash(
     .await?;
     Ok(())
 }
+
+/// The hop port assigned to a sandbox, if it is a gateway sandbox that has one.
+///
+/// The port is only meaningful on the node the sandbox runs on; the environment
+/// filter is the scope's, so a foreign sandbox reads as `None`, exactly like a
+/// sandbox without an assignment.
+pub async fn hop_port(
+    scope: &mut TenantScope<'_>,
+    sandbox_id: Uuid,
+) -> Result<Option<u16>, StoreError> {
+    let port: Option<i32> = sqlx::query_scalar(
+        "SELECT port FROM sandbox_hop_ports
+          WHERE sandbox_id = $1 AND environment_id = $2",
+    )
+    .bind(sandbox_id)
+    .bind(scope.environment_id())
+    .fetch_optional(scope.connection())
+    .await?;
+    Ok(port.and_then(|value| u16::try_from(value).ok()))
+}
+
+/// Allocate this sandbox's own proxy port, or `None` when the node's pool is full.
+///
+/// Runs in the caller's transaction, so a create that later fails releases the
+/// port with it. The allocator is a `SECURITY DEFINER` function because the pool
+/// is per node and crosses tenants (migration 0091).
+pub async fn allocate_hop_port(
+    scope: &mut TenantScope<'_>,
+    sandbox_id: Uuid,
+    node_id: Uuid,
+) -> Result<Option<u16>, StoreError> {
+    let port: Option<i32> = sqlx::query_scalar("SELECT nb_allocate_sandbox_hop_port($1, $2, $3)")
+        .bind(sandbox_id)
+        .bind(node_id)
+        .bind(scope.environment_id())
+        .fetch_one(scope.connection())
+        .await?;
+    Ok(port.and_then(|value| u16::try_from(value).ok()))
+}
+
+/// Which sandbox holds a pool port on a node, for the proxy's identity claim.
+///
+/// The proxy is authenticated as a node and has no tenant, so this asks the
+/// `SECURITY DEFINER` function and takes a pool rather than a scope. The answer
+/// is one id or `None`; an unassigned port stays unidentified and the decider
+/// refuses, which is the honest fail-closed answer.
+pub async fn sandbox_for_hop_port(
+    pool: &sqlx::PgPool,
+    node_id: Uuid,
+    port: u16,
+) -> Result<Option<Uuid>, StoreError> {
+    let sandbox: Option<Uuid> = sqlx::query_scalar("SELECT nb_sandbox_for_hop_port($1, $2)")
+        .bind(node_id)
+        .bind(i32::from(port))
+        .fetch_one(pool)
+        .await?;
+    Ok(sandbox)
+}
+
+/// Record the proxy URL a gateway sandbox was told, after its port was allocated.
+///
+/// The row is written before the port exists — allocation needs the sandbox id —
+/// so this rewrites the one informational field once the port is known. It stays
+/// in the create transaction: a sandbox must never look like it was told an
+/// address it was not.
+pub async fn set_spec_egress_proxy(
+    scope: &mut TenantScope<'_>,
+    sandbox_id: Uuid,
+    url: &str,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "UPDATE sandboxes
+            SET spec = jsonb_set(spec, '{egress_proxy}', to_jsonb($2::text))
+          WHERE id = $1 AND environment_id = $3",
+    )
+    .bind(sandbox_id)
+    .bind(url)
+    .bind(scope.environment_id())
+    .execute(scope.connection())
+    .await?;
+    Ok(())
+}

@@ -64,7 +64,7 @@ security policy on `mounts` repeats the sandbox check.
 | `postgres/audit.rs` | Append-only audit writes |
 | `postgres/metrics.rs` | Samples, rollup, partition maintenance, the inventory snapshot |
 | `postgres/access.rs` | SSH keys, port pool, inventory, sessions |
-| `postgres/egress.rs` | Compiled policy hash, decisions, windows, the node token locator, and the deployment comparison |
+| `postgres/egress.rs` | Compiled policy hash, decisions, windows, the node token locator, the deployment comparison, and the per-sandbox gateway hop ports (allocation, lookup, spec update — ADR 0072) |
 | `postgres/mcp.rs` | MCP registry, attachments, tool calls |
 | `postgres/traffic.rs` | Traffic rows, map edges, per-destination counts |
 | `postgres/traffic_bodies.rs` | Redacted bodies, capped and short-lived: insert per batch, read one, purge by age |
