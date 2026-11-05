@@ -978,7 +978,8 @@ mod tests {
         ];
         let view = load_view(&raw, &gpus, 200);
         assert_eq!(view["vram_total_bytes"], 200);
-        assert_eq!(view["vram_used_bytes"], 50);
+        // 100 MiB per card, 40 + 10 free: used is the total minus what the driver reports free.
+        assert_eq!(view["vram_used_bytes"], 150);
         let cards = view["gpus"].as_array().expect("cards");
         assert_eq!(cards.len(), 2);
         assert_eq!(cards[0]["name"], "RTX 4090");
