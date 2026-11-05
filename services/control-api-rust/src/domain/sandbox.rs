@@ -357,6 +357,11 @@ pub struct SandboxSummary {
     pub address: Option<String>,
     pub uptime_seconds: Option<u64>,
     pub container_name: Option<String>,
+    /// True when the running container's image id differs from the id this node
+    /// serves for the same reference, so the list can say "restart to update".
+    /// Absent when the runtime did not answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_update_available: Option<bool>,
     /// False when the runtime could not be reached, so the console can label the
     /// row as "stored state only" instead of showing blanks as zeros.
     pub runtime_available: bool,

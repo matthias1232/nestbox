@@ -36,7 +36,7 @@ from app import snapshots as root_snapshots
 from app import ca_bundle
 from app.model_metrics import parse_prometheus
 from app import openshell_backend as osh
-from app.images import image_allowed
+from app.images import image_allowed, image_update_available
 from app.workload import get_container, list_workloads, openshell_name, sandbox_name
 
 app = FastAPI(title="Nestbox Sandbox Runtime", version="1.0.0")
@@ -472,13 +472,36 @@ def supervisor_facts(item: Any) -> dict[str, str]:
     return {"supervisor_status": status, "supervisor_image": f"openshell-supervisor {version}" if version else ""}
 
 
-def details(item: Any) -> dict[str, Any]:
+def current_image_id(reference: str, cache: dict[str, str] | None = None) -> str:
+    """The image id `reference` resolves to on this node now; empty when it is gone.
+
+    A list call asks this once per distinct reference, which is why the caller
+    may pass a `cache`. Docker's image id is the fact the running container is
+    compared against: the container keeps the id it was created from.
+    """
+    if not reference:
+        return ""
+    if cache is not None and reference in cache:
+        return cache[reference]
+    try:
+        value = client.images.get(reference).id or ""
+    except (NotFound, DockerException):
+        value = ""
+    if cache is not None:
+        cache[reference] = value
+    return value
+
+
+def details(item: Any, image_ids: dict[str, str] | None = None) -> dict[str, Any]:
     item.reload()
     attrs = item.attrs
     state = attrs.get("State", {})
     networks = attrs.get("NetworkSettings", {}).get("Networks", {})
     labels = attrs.get("Config", {}).get("Labels") or {}
     ports = attrs.get("NetworkSettings", {}).get("Ports") or {}
+    reference = attrs.get("Config", {}).get("Image", "")
+    running_image_id = attrs.get("Image", "")
+    current_id = current_image_id(reference, image_ids)
     return {
         "id": item.id,
         "name": sandbox_name(item),
@@ -487,7 +510,10 @@ def details(item: Any) -> dict[str, Any]:
         "runtime": "openshell" if openshell_name(item.name) else labels.get("nestbox.runtime", "docker-development"),
         "pack_key": labels.get("nestbox.pack", ""),
         "tool_profile": labels.get("nestbox.tool_profile", ""),
-        "image": attrs.get("Config", {}).get("Image", ""),
+        "image": reference,
+        "image_id": running_image_id,
+        "current_image_id": current_id,
+        "image_update_available": image_update_available(running_image_id, current_id),
         "created_at": utc(attrs.get("Created")),
         "started_at": utc(state.get("StartedAt")),
         "finished_at": utc(state.get("FinishedAt")),
@@ -1465,7 +1491,8 @@ def stop_model(key: str) -> dict[str, Any]:
 
 @app.get("/v1/sandboxes")
 def list_sandboxes() -> list[dict[str, Any]]:
-    return [details(item) for item in list_workloads(client)]
+    image_ids: dict[str, str] = {}
+    return [details(item, image_ids) for item in list_workloads(client)]
 
 
 @app.get("/v1/sandboxes/{name}")

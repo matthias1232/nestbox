@@ -116,6 +116,15 @@ export default function SandboxDetail(props) {
             <dt>Version</dt><dd class="mono">{sandbox().version}</dd>
             <dt>Image</dt><dd class="mono small">{sandbox().image}</dd>
             <dt>Digest</dt><dd class="mono small">{sandbox().image_digest || 'not pinned'}</dd>
+            <Show when={sandbox().runtime?.image_update_available}>
+              <dt>Update</dt>
+              <dd>
+                <span class="badge warn"><i />restart to update</span>{' '}
+                <span class="muted small mono">
+                  {sandbox().runtime?.image_id || 'unknown'} → {sandbox().runtime?.current_image_id || 'unknown'}
+                </span>
+              </dd>
+            </Show>
             {/* The node is a machine, and the inventory of machines is a page of
                 its own. A plain anchor, because the route belongs to that page. */}
             <dt>Node</dt>
@@ -141,6 +150,8 @@ export default function SandboxDetail(props) {
           >
             <dl class="facts">
               <dt>Container</dt><dd class="mono small">{runtime().container_name || '—'}</dd>
+              <dt>Image id</dt><dd class="mono small">{runtime().image_id || '—'}</dd>
+              <dt>Served image id</dt><dd class="mono small">{runtime().current_image_id || '—'}</dd>
               <dt>Address</dt><dd class="mono">{runtime().ip || '—'}</dd>
               <dt>Gateway</dt><dd class="mono">{runtime().gateway || '—'}</dd>
               <dt>Uptime</dt><dd class="mono">{formatUptime(runtime().uptime_seconds)}</dd>

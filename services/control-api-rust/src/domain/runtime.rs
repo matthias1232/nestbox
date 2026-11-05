@@ -37,6 +37,18 @@ pub struct RuntimeFacts {
     pub status: String,
     #[serde(default)]
     pub image: String,
+    /// The id of the image the running container was created from. Docker keeps
+    /// this id fixed for the container's lifetime, so it can lag the reference.
+    #[serde(default)]
+    pub image_id: String,
+    /// The id the sandbox's image reference resolves to on the node now.
+    #[serde(default)]
+    pub current_image_id: String,
+    /// True when the two ids differ: restarting the sandbox would pick up the
+    /// newer image. False when either id is unknown, so an absent image is not
+    /// reported as an update.
+    #[serde(default)]
+    pub image_update_available: bool,
     #[serde(default)]
     pub pack_key: String,
     #[serde(default)]

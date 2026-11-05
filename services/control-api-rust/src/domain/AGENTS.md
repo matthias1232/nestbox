@@ -40,7 +40,7 @@ microseconds is that it has none.
 
 | File | Responsibility |
 |---|---|
-| `sandbox.rs` | Sandbox, status, health, spec, version |
+| `sandbox.rs` | Sandbox, status, health, spec, version, and the detail/summary views; the summary carries the runtime's image-update flag |
 | `gateway.rs` | Gateway, status, settings drift |
 | `supervisor.rs` | Supervisor and its reported state |
 | `policy.rs` | The four-section document and its validation; `hot_and_cold` splits its sections for the preview |
@@ -126,5 +126,5 @@ Control Center (Wave 0; contracts C3-C13 of the plan):
 | `mod.rs` | Module root: declares and re-exports the submodules. |
 | `provider.rs` | Provider profiles: the shape that makes local and cloud models the same |
 | `proxy.rs` | Exit proxies: where traffic leaves the node. |
-| `runtime.rs` | Observed state of a sandbox as the runtime adapter reports it. |
+| `runtime.rs` | Observed state of a sandbox as the runtime adapter reports it, including the running and currently served image ids and whether a restart would update the former. |
 | `ssh_access.rs` | Extra ways into a sandbox's SSH door: operator keys and temporary passwords. |

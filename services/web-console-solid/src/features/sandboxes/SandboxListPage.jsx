@@ -170,7 +170,17 @@ export default function SandboxListPage(props) {
                       <Show when={sandbox.health && sandbox.health !== 'healthy'}>{' '}<StatusBadge status={sandbox.health} /></Show>
                       <span class="muted small" title="Uptime">{' '}{shortUptime(sandbox)}</span>
                     </td>
-                    <td class="mono small" title="The agent this sandbox runs">{sandbox.pack_key}</td>
+                    <td class="mono small" title="The agent this sandbox runs">
+                      {sandbox.pack_key}
+                      <Show when={sandbox.image_update_available}>
+                        <span
+                          class="badge warn"
+                          title="The running container predates the image this node serves for the pack. Restart the sandbox to update it."
+                        >
+                          <i />restart to update
+                        </span>
+                      </Show>
+                    </td>
                     <td class="small" title="Who created it and manages it">{sandbox.owner_name || <span class="muted">shared</span>}</td>
                     <td class="mono small">
                       <Show when={sandbox.cluster_name}><span class="muted">{sandbox.cluster_name} › </span></Show>
