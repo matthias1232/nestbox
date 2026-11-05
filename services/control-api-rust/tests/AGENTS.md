@@ -48,6 +48,7 @@ Two different jobs:
 | `model_grants.rs` | Model grants against a database: an environment grant reaching a sandbox, a member refused the environment scope, the narrower sandbox grant winning, and the accounting router payload |
 | `moves_preflight.rs` | The move preflight against a database: the sandbox's own node, an unknown node, and what the answer says it carries |
 | `deployment_plan.rs` | A deployment plan is answered and validated without creating a sandbox: a valid plan leaves no `sandboxes` row, and a refused plan lists `image_latest`/`image_not_pinned` and also writes nothing (ADR 0071; skips without `TEST_DATABASE_URL`) |
+| `deployment_run.rs` | A queued plan becomes one job: it creates the gateway before the agent and writes the agent's gateway binding with the gateway's address, and an unhealthy gateway stops the run with the agent never created and the gateway named in the failed target (ADR 0071; skips without `TEST_DATABASE_URL`) |
 | `mounts.rs` | B09: mount, change, remove and wrong-node refusal (needs TEST_DATABASE_URL; db `nestbox_cc_b09`) |
 | `model_bulk.rs` | The bulk model install against a database (`nestbox_cc_b04`): two nodes give two targets and a job whose total is the non-skipped count; a request without exactly one selector is refused |
 | `model_clusters.rs` | Cluster create with two installs, provider profile with the cluster endpoint, proxy view, wrong-model refusal, delete removes the profile (DB `nestbox_cc_b05`; compiled only here) |

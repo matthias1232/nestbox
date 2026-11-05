@@ -17,13 +17,17 @@ const INTERRUPTED: &str = "interrupted by a restart";
 
 /// The job kinds the Control Center starts and a restart can strand.
 ///
-/// All four run in a bare `tokio::spawn` (`bulk_service`, `model_bulk_service`,
-/// `node_ops_service`), so nothing survives the process to finish them.
-const INTERRUPTED_KINDS: [JobKind; 4] = [
+/// All five run in a bare `tokio::spawn` (`bulk_service`, `model_bulk_service`,
+/// `node_ops_service`, `deployment_service`), so nothing survives the process to
+/// finish them. A deployment is the one where a half-created plan matters most:
+/// the gateway may exist already, so the settle names it as unfinished rather
+/// than pretending nothing happened (ADR 0071).
+const INTERRUPTED_KINDS: [JobKind; 5] = [
     JobKind::SandboxBulkAction,
     JobKind::ModelBulkInstall,
     JobKind::NodeDrain,
     JobKind::NodeQuickDeploy,
+    JobKind::Deployment,
 ];
 
 /// How often the boot settle retries a transient database failure.

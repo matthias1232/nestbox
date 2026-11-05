@@ -13,7 +13,7 @@ Verified on the appliance VM200 (`192.168.55.50`), branch `feat/m1-rebuild`,
 |---|---|---|---|
 | 1 | Runtime, packs, tool profile and bindings configurable via API/GUI only | **Partial** | Packs resolve image + command as data (`pack_defaults`); the provider binding (Hermes → model endpoint) is a `provider_profiles` row edited in the console. The tool catalogue/profile module and a dedicated bindings table are not built; the tool set is still the image's Dockerfile. |
 | 2 | GUI shows the validated plan before deploy (images, digests, tools, ports, bindings, order) | **Done** | `POST /api/v1/deployments/plan` resolves the pack image to a digest, tools and ports and validates order and bindings without writing (ADR 0071); the New sandbox wizard's Review step renders the answer as a table (order, sandbox, `image@sha256:…`, tools, ports, bindings) and keeps Finish disabled until the plan is valid. `tests/deployment_plan.rs` proves a plan leaves no `sandboxes` row; smoke scenario `21-deploy-plan` asserts a review row carrying `@sha256:` (needs a deployed image on the node). |
-| 3 | One deployment job creates gateway sandbox → waits for health → creates Hermes → configures its gateway binding | **Not done** | Sandboxes are created individually. The jobs table and API exist; no orchestrating job kind implements this sequence. |
+| 3 | One deployment job creates gateway sandbox → waits for health → creates Hermes → configures its gateway binding | **Done** | `POST /api/v1/deployments` validates the plan again, queues one `deployment` job with one target per step and answers `202` with its job id (ADR 0071). The job creates the gateway, waits for its health (120 s timeout, 3 s interval, both in the job), creates the agent, writes its gateway binding into the agent's spec and logs a line per step; a failing step stops the run, marks the rest skipped and names what stays in place. The kind is in `INTERRUPTED_KINDS`, so a restart settles it. `tests/deployment_run.rs` proves the order and the binding, and that an unhealthy gateway leaves the agent uncreated. The wizard's Create queues the job. |
 | 4 | Real adapter, real runtime IDs; a simulated adapter cannot mark success | **Done for Docker, not for OpenShell** | `/api/v1/runtime` reports `docker-development`; container IDs, IPs and uptime are read from Docker. The official NVIDIA OpenShell gateway is not integrated; `gateway-01` is a registered row with a compose container behind it, not an OpenShell control path. |
 | 5 | Smoke test reaches Hermes through the intended path and the GUI shows the result | **Done (direct path)** | `POST /sandboxes/{id}/exec` with `hermes -z "Reply with exactly: NESTBOX-E2E-OK"` returns `NESTBOX-E2E-OK`, exit 0, recorded in `audit_events`. The console's Shell tab shows the same (`UI-SHELL-OK`, screenshot). The path is sandbox → OmniRoute directly; there is no OpenClaw gateway hop. |
 | 6 | `dev-01` creatable via GUI/API, Ubuntu 24.04, resolved default tool profile | **Done (minus profile)** | Created through the API; `cat /etc/os-release` → Ubuntu 24.04.5; `git`, `jq`, `rg` present. The profile is baked into the image, not resolved from a catalogue. |
@@ -97,7 +97,9 @@ Each of these would have shipped if the code had only been compiled:
    proven; Hermes talks to the model endpoint directly.
 3. **Tool catalogue and tool profiles** as data with APT search. Tools are in
    Dockerfiles.
-4. **Deployment plan and the orchestrating deploy job.**
+4. **A deployment run against the real runtime.** The plan and the deployment
+   job exist and are proven against the fake runtime; running one on the
+   appliance and answering the agent's gateway call from it is still manual.
 5. **Interactive terminal (PTY).** Exec is request/response.
 6. **Ingress renderer, certificates, address assignment UI.** Schema and API
    surface exist from the M1 plan; no console screens and no execution path.

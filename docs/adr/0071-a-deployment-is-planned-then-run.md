@@ -169,23 +169,48 @@ the service turns `Err` into the `valid: false` answer and `Ok` into
 
 ### The job R2-11 implements (D3b)
 
-The job reads the plan and does exactly this, in this order:
+`POST /deployments` takes the plan the console holds — the answer of
+`POST /deployments/plan`, sent back unchanged — plus the health wait
+(`health_timeout_seconds`, default 120, and `health_interval_seconds`, default
+3). It validates the plan again on the server, because a body that travelled
+through a browser is not the same as the answer the server wrote: the wire shape
+is turned back into the input the pure function takes, and a swapped digest, a
+moved binding or a reordered gateway is refused with the plan's own messages. A
+valid plan is queued as **one job** of kind `deployment`, one target per step,
+and the endpoint answers `202` with the job id.
 
-1. Create the sandbox with `order = 1`. When it is the gateway, wait until its
-   health is `healthy` (bounded retry; a failure fails the job and leaves the
-   gateway for inspection, never a second one).
+The job then reads the plan and does exactly this, in this order:
+
+1. Create the sandbox with `order = 1`. When it is the gateway, poll its health
+   until it is ready, bounded by the timeout and interval in the job: ready means
+   the runtime reports it running and not `unhealthy` (a container without a
+   probe reports `unknown`, and running is then the only evidence there is);
+   `unhealthy`, `exited`, `dead` or the timeout fail the wait at once.
 2. Create each remaining sandbox in ascending `order`. An agent is created only
    after the sandbox named by its `after` is healthy.
-3. Apply each sandbox's `bindings` in request order. A binding writes `value`
-   into the environment slot `env` of the `from` sandbox through the existing
-   sandbox configuration path; a binding with no `value` takes the target's
-   resolved address from the plan.
-4. Record the job in `jobs` with the plan itself in the job's detail, so a
-   partial run is attributable.
+3. Apply each sandbox's `bindings` in request order. A binding with a `value`
+   writes it; a binding without one takes the target's address from its plan
+   entry (`http://<name>:<first tcp container port>`). The binding is written
+   into the `from` sandbox's stored spec under `bindings`, which is the same
+   desired-state document that carries its resources and sign-in mode: a
+   container's environment is fixed when it is created, so the job records what
+   the agent was told instead of pretending it changed a running container.
+4. Write one log line per step, plus a result line the console's target table
+   reads; finish the job with the created sandboxes in its result.
 
-The job never re-plans and never re-validates: it executes the plan it was
-given. A plan is not a reservation — a name taken between plan and run fails
-that step like any other create.
+**A failure keeps what was created.** The failing step's target is marked
+failed with a sentence naming the sandbox, the steps after it are marked
+skipped, and the error names what stays in place — the gateway, when the health
+wait failed. There is no automatic rollback: a half-built deployment (a gateway
+with no agent) is a state an operator can look at, finish or delete deliberately,
+while a silent rollback removes the evidence of why the run stopped and can fail
+half-way itself.
+
+The job is in `INTERRUPTED_KINDS`: a restart in the middle of it leaves a job
+nothing will finish, so the boot settle marks it failed instead of running
+forever. The job never re-plans beyond the validation at the endpoint and never
+reserves anything: the plan is not a reservation, and a name taken between plan
+and run fails that step like any other create.
 
 ### The console
 
@@ -193,8 +218,11 @@ The wizard's last step calls `POST /deployments/plan` whenever the review is
 shown. It renders the answer as a review table with one row per sandbox: order,
 name, `image_ref`, tools, ports, bindings. "Create" stays disabled while the
 answer is missing, still loading, or `valid: false`; the errors are listed above
-the table. The wizard still sends `POST /sandboxes` for a single sandbox today;
-D3b replaces that with the job call.
+the table. "Create" then sends the reviewed plan to `POST /deployments`, which
+answers `202` and the job id. The dock shows the job while it runs; the wizard
+waits for it to settle and then runs the grant, policy and mount follow-ups,
+which need the sandbox id the job only produces when it is done. A recipe create
+is unchanged: a recipe builds its own image and is not a plan.
 
 ## Consequences
 
@@ -206,8 +234,15 @@ D3b replaces that with the job call.
   the point, and it makes a digest mandatory where the create path still accepts
   a locally built `:local` tag. The service resolves a local tag through the
   runtime's image list, so the plan shows the image id as the digest.
-* The wizard's current create is still one request; D3b is a separate job and
-  is not pretended to exist before it does.
+* A deployment is one job, so a gateway that never comes up stops the run before
+  the agent exists and leaves one named sandbox instead of two half-configured
+  ones. `tests/deployment_run` proves the order and the stop.
+* A binding is a desired-state record in the sandbox spec, not a live container
+  change. Applying it to a running agent's environment is the agent-config path's
+  job; the job records what the agent was told and where the gateway answers.
+* A plan is still not a reservation, and a run is not retryable from the console:
+  a failed job is history, and the operator either finishes the deployment by
+  hand or deletes it.
 
 ## Alternatives considered
 

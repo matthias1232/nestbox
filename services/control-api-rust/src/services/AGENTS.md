@@ -440,7 +440,7 @@ Control Center services (Wave 0 stubs returning `ApiError::internal("not built: 
 | `audit_service.rs` | Reading the audit trail. |
 | `backup_service.rs` | Backup and restore of persistent roots. |
 | `cudax_service.rs` | CUDA-X catalogue and per-node installation. |
-| `deployment_service.rs` | Planning a deployment before anything is created (ADR 0071): resolves the pack image to a digest through the runtime, fills tools and ports, then hands the resolved values to the pure `domain::deployment_plan::plan`; reads only |
+| `deployment_service.rs` | Planning a deployment before anything is created (ADR 0071): resolves the pack image to a digest through the runtime, fills tools and ports, then hands the resolved values to the pure `domain::deployment_plan::plan`; reads only. `run` validates the answered plan again, queues one `deployment` job (one target per step) and answers its id; `execute` then creates the gateway, polls its health, creates the agent, writes its gateway binding into the agent's spec and logs a line per step, stopping at the first failure and leaving what was created in place |
 | `egress_live_service.rs` | Switching a sandbox's egress mode while it runs (ADR 0052). |
 | `environment_service.rs` | Environment membership and summary. |
 | `mod.rs` | Module root: declares and re-exports the submodules. |

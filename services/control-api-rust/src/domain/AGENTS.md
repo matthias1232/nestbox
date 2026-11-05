@@ -46,7 +46,7 @@ microseconds is that it has none.
 | `policy.rs` | The four-section document and its validation; `hot_and_cold` splits its sections for the preview |
 | `network_rule.rs` | A network rule and its enforcement mode |
 | `telemetry.rs` | Network, DNS, and inference events |
-| `job.rs` | Job, status, progress |
+| `job.rs` | Job, status, progress, the `JobKind` list (including `Deployment`) |
 | `model.rs` | Model, hardware profile, fit classification, resource bars |
 | `model_install.rs` | One model on one node; reservation rule and the free budget the fit runs against |
 | `node.rs` | Node, kind, status, budget (total / reserved / free) |

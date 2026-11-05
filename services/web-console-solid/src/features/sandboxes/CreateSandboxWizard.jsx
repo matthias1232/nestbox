@@ -16,6 +16,8 @@ import * as packsApi from '../../api/packs.js';
 import * as recipesApi from '../../api/recipes.js';
 import * as sandboxesApi from '../../api/sandboxes.js';
 import * as deploymentsApi from '../../api/deployments.js';
+import * as jobsApi from '../../api/jobs.js';
+import { request } from '../../api/client.js';
 import * as modelGrantsApi from '../../api/modelGrants.js';
 import * as policiesApi from '../../api/policies.js';
 import * as persistentApi from '../../api/persistent.js';
@@ -28,6 +30,9 @@ import '../../styles/create-wizard.css';
 const API = {
   'sandboxes.create': (body) => sandboxesApi.create(body),
   'recipes.instantiate': (id, name) => recipesApi.instantiate(id, name),
+  // A planned deployment is one job (ADR 0071); the deployment module has no call for it yet, so
+  // the one line lives here rather than in another package's file.
+  'deployments.run': (body) => request('deployments', { method: 'POST', body }),
   'modelGrants.create': (body) => modelGrantsApi.create(body),
   'policies.assignPolicy': (id, policyId) => policiesApi.assignPolicy(id, policyId),
   'mounts.put': (id, body) => mountsApi.put(id, body),
@@ -174,14 +179,22 @@ export default function CreateSandboxWizard(props) {
 
   // The create call, then each follow-up in order. A failed follow-up stops the list and says which
   // calls are still open, because the sandbox exists by then.
+  //
+  // A planned deployment is queued as one job (ADR 0071), so the console follows that job here
+  // instead of creating the sandbox itself: the job creates the gateway, waits for it, then the
+  // agent. The follow-ups below still need the sandbox's id, so they wait for the job to settle.
   async function finish() {
     if (busy() || !planReady()) return;
     setBusy(true);
     setError(null);
     let sandbox = null;
     try {
-      const first = createCall(state());
-      sandbox = await API[first.call.api](...first.call.args);
+      if (state().source === 'recipe') {
+        const first = createCall(state());
+        sandbox = await API[first.call.api](...first.call.args);
+      } else {
+        sandbox = await runDeployment();
+      }
     } catch (failure) {
       setError(failure.message);
       setBusy(false);
@@ -208,6 +221,36 @@ export default function CreateSandboxWizard(props) {
       ms: 6000,
     });
     if (props.onCreated) props.onCreated(sandbox);
+  }
+
+  // Queue the reviewed plan and wait until its job settles, then answer the sandbox it created.
+  //
+  // The dock shows the same job while this waits, so a slow gateway is visible there; the wait is
+  // bounded at two minutes, after which the operator follows the job in the dock.
+  async function runDeployment() {
+    const queued = await API['deployments.run']({
+      ...plan(),
+      health_timeout_seconds: 120,
+      health_interval_seconds: 3,
+    });
+    const jobId = queued.job_id;
+    const wanted = String(state().name).trim();
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      const job = await jobsApi.get(jobId);
+      if (['succeeded', 'failed', 'partial', 'cancelled'].includes(job.status)) {
+        const created = (job.result && job.result.created) || [];
+        const made = created.find((entry) => entry.name === wanted) || created[created.length - 1];
+        if (job.status !== 'succeeded' || !made) {
+          throw new Error(
+            `The deployment ${job.status === 'succeeded' ? 'created no sandbox' : `ended ${job.status}`}. `
+            + 'The dock names the step that stopped and what was left in place.',
+          );
+        }
+        return { id: made.id, name: made.name };
+      }
+      await new Promise((resolve) => { setTimeout(resolve, 2000); });
+    }
+    throw new Error('The deployment is still running. Follow it in the dock; the sandbox appears when it finishes.');
   }
 
   const open = (path) => navigate(path);

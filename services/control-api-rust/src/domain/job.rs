@@ -193,6 +193,9 @@ pub enum JobKind {
     NodeDrain,
     /// Provision or join a node, optionally with a model (contract C8).
     NodeQuickDeploy,
+    /// One validated deployment plan, executed step by step (ADR 0071, D3b):
+    /// the gateway sandbox, its health, then the agent and its gateway binding.
+    Deployment,
 }
 
 impl JobKind {
@@ -222,6 +225,7 @@ impl JobKind {
             Self::ModelBulkInstall => "model_bulk_install",
             Self::NodeDrain => "node_drain",
             Self::NodeQuickDeploy => "node_quick_deploy",
+            Self::Deployment => "deployment",
         }
     }
 }
@@ -255,6 +259,7 @@ mod tests {
         assert_eq!(JobKind::ModelBulkInstall.as_str(), "model_bulk_install");
         assert_eq!(JobKind::NodeDrain.as_str(), "node_drain");
         assert_eq!(JobKind::NodeQuickDeploy.as_str(), "node_quick_deploy");
+        assert_eq!(JobKind::Deployment.as_str(), "deployment");
     }
 
     #[test]
