@@ -17,6 +17,8 @@ const KINDS = {
 
 export function usePersistent() {
   const [items, setItems] = createSignal([]);
+  const [archived, setArchived] = createSignal([]);
+  const [showArchived, setShowArchived] = createSignal(false);
   const [nodes, setNodes] = createSignal([]);
   const [nodesKnown, setNodesKnown] = createSignal(false);
   const [loading, setLoading] = createSignal(false);
@@ -249,11 +251,46 @@ export function usePersistent() {
     }
   }
 
+  /** The archived roots, loaded when the operator asks to see them. */
+  async function loadArchived() {
+    setBusy(true);
+    clearMessages();
+    try {
+      setArchived((await api.archived()).items || []);
+      setShowArchived(true);
+    } catch (failure) {
+      fail(failure);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** Un-hide one archived root; the directory was never moved. */
+  async function restoreArchived(root) {
+    setBusy(true);
+    clearMessages();
+    try {
+      const restored = await api.restoreArchived(root.id);
+      setNotice(`Root "${restored.slug}" is back in the list. Its directory at ${restored.host_path} was not touched.`);
+      await Promise.all([refresh(), loadArchived()]);
+    } catch (failure) {
+      fail(failure);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** Hide the archived list again, without forgetting it. */
+  function hideArchived() {
+    setShowArchived(false);
+  }
+
   return {
     items, nodes, loading, busy, error, errorCode, notice, selected, usage,
     sandboxes, sandboxesError, form, updateForm, create,
     sandboxId, setSandboxId, mountPath, setMountPath, readOnly, setReadOnly,
     load, open, close, mount, dismount, archive, purge, nodeLabel, kindLabel,
+    archived, showArchived, loadArchived, restoreArchived, hideArchived,
   };
 }
 

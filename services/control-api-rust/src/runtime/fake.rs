@@ -17,7 +17,7 @@ use crate::domain::pack_access::ForwardState;
 use crate::domain::runtime::{
     BuildRequest, BuildResult, CatalogueAnswer, CatalogueRequest, ComponentLimits, ComponentState,
     ExecResult, ForwardRequest, HardwareReport, ImageVerification, ModelDownload,
-    ModelDownloadResult, ModelServe, ModelServeResult, PackageHit, RuntimeFacts,
+    ModelDownloadResult, ModelServe, ModelServeResult, PackageHit, RootUsageFact, RuntimeFacts,
     SandboxSpec, SshCredential, VerificationAnswer,
 };
 use crate::runtime::{BoxTerminal, RuntimeAdapter, RuntimeError, TerminalMessage, TerminalSocket};
@@ -545,6 +545,19 @@ impl RuntimeAdapter for FakeRuntime {
     async fn backup_delete(&self, backup_id: &str) -> Result<(), RuntimeError> {
         lock(&self.backups).push(("delete".into(), backup_id.into(), String::new()));
         Ok(())
+    }
+
+    async fn root_usage(&self, root_path: &str) -> Result<RootUsageFact, RuntimeError> {
+        lock(&self.backups).push(("usage".into(), String::new(), root_path.into()));
+        Ok(RootUsageFact { bytes: 0 })
+    }
+
+    async fn root_changed_since(
+        &self,
+        _root_path: &str,
+        _since: chrono::DateTime<Utc>,
+    ) -> Result<bool, RuntimeError> {
+        Ok(false)
     }
 
     async fn host_load(&self) -> Result<serde_json::Value, RuntimeError> {

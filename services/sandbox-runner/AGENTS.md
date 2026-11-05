@@ -40,6 +40,8 @@ control plane.
 | `GET` | `/v1/forwards` | Every forward and the published range |
 | `GET` | `/v1/system/components` | State and health of the appliance's own containers (fixed list, own project only) |
 | `GET` | `/v1/system/components/{service}/logs?tail=` | Last lines of one of them |
+| `POST` | `/v1/roots/usage` | `du -sb` of one persistent root; the control plane's measuring tick |
+| `POST` | `/v1/roots/changed` | Whether any entry under a root is newer than `since`; asked before a node is deleted |
 
 ## Security rules
 

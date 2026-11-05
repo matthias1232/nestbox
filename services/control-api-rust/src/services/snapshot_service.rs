@@ -10,11 +10,14 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::move_service::{repository_password, repository_url};
+use super::persist_service::{self, NewRoot};
 use super::{require, ServiceContext};
 use crate::config::Config;
 use crate::domain::auth::{Permission, Principal};
+use crate::domain::persist::PersistentRoot;
 use crate::error::{ApiError, ErrorCode};
 use crate::store::TenantScope;
+use crate::store::postgres::persistent_roots as roots_store;
 
 fn db(error: sqlx::Error) -> ApiError {
     ApiError::from(crate::store::map_sqlx_error(error))
@@ -38,9 +41,50 @@ pub fn due(last: Option<DateTime<Utc>>, now: DateTime<Utc>, interval_minutes: i6
     }
 }
 
+/// Measure every root whose last `du` is old enough.
+///
+/// The number comes from the node that holds the folder (`du` through its runner), and is
+/// written with the existing `set_usage`. A node that does not answer is skipped and tried
+/// again next pass; a root that has never been measured is due at once. Returns how many
+/// numbers were written (A14).
+pub async fn measure(ctx: &ServiceContext, interval_minutes: i64) -> Result<usize, ApiError> {
+    let rows: Vec<(Uuid, Uuid, Uuid, String, Option<DateTime<Utc>>)> = sqlx::query_as(
+        "SELECT id, environment_id, node_id, host_path, measured_at
+           FROM persistent_roots WHERE archived_at IS NULL",
+    )
+    .fetch_all(&ctx.pool)
+    .await
+    .map_err(db)?;
+    let now = Utc::now();
+    let mut measured = 0;
+    for (id, environment_id, node_id, path, last) in rows {
+        if !due(last, now, interval_minutes) {
+            continue;
+        }
+        let Ok(fact) = ctx.runtime_for(node_id).root_usage(&path).await else {
+            continue;
+        };
+        let mut scope = TenantScope::begin(&ctx.pool, environment_id)
+            .await
+            .map_err(ApiError::from)?;
+        if roots_store::set_usage(&mut scope, id, fact.bytes)
+            .await
+            .is_ok()
+        {
+            measured += 1;
+        }
+        scope.commit().await.map_err(ApiError::from)?;
+    }
+    Ok(measured)
+}
+
 /// One pass: snapshot every folder that is mounted in a running sandbox on a joined node and is
 /// due. A failing node is skipped and tried again next pass.
 pub async fn tick(ctx: &ServiceContext, config: &Config, interval_minutes: i64) -> Result<usize, ApiError> {
+    // The same fifteen-minute cadence measures the folders: `du` runs on the node, never here.
+    if let Err(error) = measure(ctx, interval_minutes).await {
+        tracing::debug!(code = error.code.0, "a usage measurement pass was skipped");
+    }
     let Some(router) = ctx.router.clone() else { return Ok(0) };
     let rows: Vec<(Uuid, Uuid, Uuid, String, Option<DateTime<Utc>>)> =
         sqlx::query_as("SELECT root_id, environment_id, node_id, host_path, last_snapshot FROM nb_snapshot_candidates()")
@@ -105,11 +149,123 @@ pub async fn list(ctx: &ServiceContext, principal: &Principal, root_id: Uuid) ->
     Ok(rows.into_iter().map(|(id, root_id, snapshot, kind, bytes_added, taken_at)| SnapshotView { id, root_id, snapshot, kind, bytes_added, taken_at }).collect())
 }
 
+/// Restore one snapshot of a root into a new folder.
+///
+/// The new folder is a new persistent root of the same kind and on the same node, with a
+/// slug the caller chooses. Nothing is restored over the source: a snapshot is a copy, and
+/// `replace` is the backup path's job, not this one. If the restore fails the new record is
+/// removed again, so no empty root is left claiming a directory that has nothing in it.
+pub async fn restore_into_new_root(
+    ctx: &ServiceContext,
+    config: &Config,
+    principal: &Principal,
+    root_id: Uuid,
+    snapshot: &str,
+    slug: &str,
+) -> Result<PersistentRoot, ApiError> {
+    require(principal, Permission::PersistWrite)?;
+    let snapshot = snapshot.trim();
+    if snapshot.is_empty() {
+        return Err(ApiError::validation("Say which snapshot to restore."));
+    }
+    let (source, node_name) = {
+        let mut scope = TenantScope::begin_for(&ctx.pool, principal)
+            .await
+            .map_err(ApiError::from)?;
+        let source = roots_store::get_root(&mut scope, root_id)
+            .await
+            .map_err(|error| match error {
+                crate::error::StoreError::NotFound => ApiError::not_found(
+                    ErrorCode::ROOT_NOT_FOUND,
+                    "No persistent root with that id.",
+                ),
+                other => ApiError::from(other),
+            })?;
+        let known: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM root_snapshots
+                             WHERE root_id = $1 AND environment_id = $2 AND snapshot = $3)",
+        )
+        .bind(root_id)
+        .bind(scope.environment_id())
+        .bind(snapshot)
+        .fetch_one(scope.connection())
+        .await
+        .map_err(db)?;
+        if !known {
+            return Err(ApiError::not_found(
+                ErrorCode::ROOT_NOT_FOUND,
+                "No such snapshot of this root.",
+            ));
+        }
+        let node_name: String = sqlx::query_scalar("SELECT name FROM nodes WHERE id = $1")
+            .bind(source.node_id)
+            .fetch_one(scope.connection())
+            .await
+            .map_err(db)?;
+        scope.commit().await.map_err(ApiError::from)?;
+        (source, node_name)
+    };
+
+    let created = persist_service::create(
+        ctx,
+        principal,
+        NewRoot {
+            kind: source.kind.as_str().to_string(),
+            node: Some(node_name),
+            slug: slug.trim().to_string(),
+        },
+    )
+    .await?;
+
+    let password = repository_password(ctx, principal).await?;
+    let repo = repository_url(config, principal.environment_id);
+    match ctx
+        .runtime_for(source.node_id)
+        .snapshot_restore(&repo, &password, snapshot, &source.host_path, &created.host_path)
+        .await
+    {
+        Ok(_) => {
+            let mut scope = TenantScope::begin_for(&ctx.pool, principal).await.map_err(ApiError::from)?;
+            crate::store::postgres::audit::record(
+                &mut scope,
+                crate::store::postgres::audit::NewAuditEvent {
+                    actor_id: Some(principal.user_id),
+                    actor_label: &principal.display_name,
+                    kind: "root.snapshot_restore",
+                    subject_type: Some("persistent_root"),
+                    subject_id: Some(created.id),
+                    detail: &serde_json::json!({
+                        "source_root": source.slug,
+                        "snapshot": snapshot,
+                        "into": created.slug,
+                    }),
+                    request_id: None,
+                },
+            )
+            .await
+            .map_err(ApiError::from)?;
+            scope.commit().await.map_err(ApiError::from)?;
+            Ok(created)
+        }
+        Err(error) => {
+            // The record goes before the error: a folder row without the restored data would
+            // look like an empty root that someone has to clean up by hand.
+            if let Ok(mut scope) = TenantScope::begin_for(&ctx.pool, principal).await {
+                let _ = roots_store::remove_root(&mut scope, created.id, false).await;
+                let _ = scope.commit().await;
+            }
+            Err(ApiError::unavailable(ErrorCode::NODE_RUNTIME_UNAVAILABLE, error.to_string()))
+        }
+    }
+}
+
 /// Forget old snapshots of this data center's repository and reclaim the space. Administrators only.
 pub async fn prune(ctx: &ServiceContext, principal: &Principal, keep_last: i32, keep_daily: i32) -> Result<serde_json::Value, ApiError> {
     require(principal, Permission::EnvironmentManage)?;
     let password = repository_password(ctx, principal).await?;
-    // The local runner: it is the one that sees the snapshot server's files.
+    // The local runner is the one that sees the snapshot server's files. A joined node reaches
+    // the same rest-server over the overlay, but prune is repository-wide and belongs where the
+    // data lives, so it stays here (A14 report: why this one does not follow `root.node_id`).
     let local = ctx.runtime_for(Uuid::nil());
     local
         .prune_snapshots(&principal.environment_id.to_string(), &password, keep_last.clamp(1, 1000), keep_daily.clamp(0, 366))

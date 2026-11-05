@@ -15,6 +15,7 @@ import CreateSandboxWizard from './CreateSandboxWizard.jsx';
 import ConnectPanel from './ConnectPanel.jsx';
 import LoginBadge from '../../components/LoginBadge.jsx';
 import Countdown from '../../components/Countdown.jsx';
+import ConfirmDialog from '../../components/ConfirmDialog.jsx';
 import PresenceDots from '../../components/PresenceDots.jsx';
 import * as deck from '../../api/deck.js';
 import * as control from '../../api/control.js';
@@ -34,6 +35,8 @@ export default function SandboxListPage(props) {
   const allSelected = () => state.items().length > 0 && state.items().every((item) => isSelected(item.id));
   const [openId, setOpenId] = createSignal(null);
   const [creating, setCreating] = createSignal(false);
+  // The sandbox whose delete is being decided; `null` closes the dialog.
+  const [destroying, setDestroying] = createSignal(null);
   // The sandbox whose connection details are open; `null` closes the drawer.
   const [connecting, setConnecting] = createSignal(null);
   const [created, setCreated] = createSignal(null);
@@ -92,13 +95,13 @@ export default function SandboxListPage(props) {
   const leadName = (id) => state.items().find((item) => item.id === id)?.name;
 
   function confirmDestroy(sandbox) {
-    const members = state.items().filter((item) => item.parent_id === sandbox.id).length;
-    const note = members > 0
-      ? ` Its ${members} member${members === 1 ? '' : 's'} stay${members === 1 ? 's' : ''} as sandboxes of their own.`
-      : '';
-    if (window.confirm(`Delete sandbox "${sandbox.name}"? Its container and its state are removed.${note}`)) {
-      state.destroy(sandbox.id);
-    }
+    setDestroying(sandbox);
+  }
+
+  function destroy(keepData) {
+    const sandbox = destroying();
+    setDestroying(null);
+    if (sandbox) state.destroy(sandbox.id, keepData);
   }
 
   // The wizard shows its own "open workbox / admin view" screen, so the drawer stays open;
@@ -431,6 +434,34 @@ export default function SandboxListPage(props) {
           />
         </Show>
       </Drawer>
+
+      <ConfirmDialog
+        open={!!destroying()}
+        title={`Delete sandbox ${destroying()?.name || ''}`}
+        onClose={() => setDestroying(null)}
+        actions={[
+          { label: 'Cancel', tone: 'secondary', onClick: () => setDestroying(null) },
+          { label: 'Delete, keep the data', tone: 'secondary', onClick: () => destroy(true) },
+          { label: 'Delete and remove the folder records', tone: 'danger', onClick: () => destroy(false) },
+        ]}
+      >
+        <p>
+          The container and its state are removed.
+          {(() => {
+            const members = destroying()
+              ? state.items().filter((item) => item.parent_id === destroying().id).length
+              : 0;
+            return members > 0
+              ? ` Its ${members} member${members === 1 ? '' : 's'} stay${members === 1 ? 's' : ''} as sandboxes of their own.`
+              : '';
+          })()}
+        </p>
+        <p class="muted small">
+          "Keep the data" leaves the folders this sandbox alone uses and their records in place.
+          "Remove the folder records" deletes those records; the directories stay on the node,
+          because the control plane does not delete files it cannot see.
+        </p>
+      </ConfirmDialog>
     </section>
   );
 }

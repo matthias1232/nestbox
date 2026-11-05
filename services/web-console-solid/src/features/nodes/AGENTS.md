@@ -64,7 +64,7 @@ the only place those two facts are shown together.
 | `nodeWizard.js` | Pure wizard logic: `steps`, `validate`, `bodyFor`, `reviewLines`, `progressStates`; no JSX |
 | `nodeWizard.test.js` | Its rules, run with `node --test` |
 | `JobProgress.jsx` | A job's step ticks, last log line and optional join-command copy box; polls every 3 s plus live `job` events |
-| `DeleteNodeDialog.jsx` | Delete a node: loads the summary, drains first (move or stop only) when it is not empty |
+| `DeleteNodeDialog.jsx` | Delete a node: loads the summary, names the folders no sandbox mounts and offers to archive them, drains first (move or stop only) when it is not empty |
 | `JoinNode.jsx` | Add a machine by handing out a one-time join command |
 | `ConnectNode.jsx` | Add an existing machine by address: SSH login used once, WireGuard port, egress lock |
 | `TunnelBadge.jsx` | One node's tunnel as a badge: state word, handshake age, colour |

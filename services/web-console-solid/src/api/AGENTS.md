@@ -36,7 +36,7 @@ component never contains a URL.
 |---|---|
 | `client.js` | fetch wrapper, CSRF, environment header, error mapping with `code` and `details`; `environmentUrl(url)` appends `?environment=<id>` for the URLs the browser opens itself. It imports `withEnvironment` **and** re-exports it: `export { x } from` alone left the name undefined inside this module, which took the whole console down (found and fixed in U04) |
 | `auth.js` | login, logout, identity, environments |
-| `sandboxes.js` | list, detail, create, actions, `updateImage` (the `update_image` action), logs, exec, inference, rules, agents |
+| `sandboxes.js` | list, detail, create, actions, `updateImage` (the `update_image` action), logs, exec, inference, rules, agents, delete with `keep_data` |
 | `nodes.js` | nodes with their computed budget: free memory, cores, sandbox count |
 | `packs.js` | the agent-pack catalog, optionally narrowed to a baseline |
 | `policies.js` | policies, rules, drafts, traffic windows; `allowDestination` sends `cover: 'site'` (two rules, `*.host` and `host`, every port), `denyDestination` sends an exact deny (ADR 0069); `draftRequestBody`/`draftRequest` build the rule-draft request once, so a preview and the send cannot disagree (tested in `policies.test.js`) |
@@ -48,7 +48,7 @@ component never contains a URL.
 | `nodes.js` | nodes with their budget, one node, its sandboxes, probe, display rename |
 | `packs.js` | baselines, agent packs, and the tool catalog, resolved for a baseline |
 | `recipes.js` | recipe CRUD, build, instantiate |
-| `persistent.js` | persistent roots, mount, dismount, usage |
+| `persistent.js` | persistent roots, mount, dismount, usage, archived list and restore, snapshots and restore-into-new-folder, backups |
 | `jobs.js` | jobs, logs, schedules |
 | `display.js` | the monitor layout of a desktop sandbox: `get` and `set`, with the `applied_at` the caller read so the server can refuse a stale write (U10a) |
 

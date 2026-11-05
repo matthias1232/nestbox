@@ -1,7 +1,9 @@
 import os
+import shutil
 import tarfile
 import tempfile
 import unittest
+from datetime import datetime, timezone
 
 from fastapi import HTTPException
 
@@ -65,6 +67,33 @@ class ArchiveTest(unittest.TestCase):
         with self.assertRaises(HTTPException):
             backups._root("/etc")
 
+
+class UsageTest(unittest.TestCase):
+    def setUp(self):
+        self.previous = backups.PERSISTENT_BASE
+        self.tmp = tempfile.mkdtemp()
+        backups.PERSISTENT_BASE = os.path.realpath(self.tmp)
+        self.root = os.path.join(self.tmp, "root")
+        os.makedirs(self.root)
+        with open(os.path.join(self.root, "a.txt"), "w") as handle:
+            handle.write("alpha")
+
+    def tearDown(self):
+        backups.PERSISTENT_BASE = self.previous
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_usage_counts_the_tree_through_du(self):
+        self.assertGreater(backups.root_usage_bytes(backups._root(self.root)), 0)
+
+    def test_a_missing_root_is_zero_bytes_and_unchanged(self):
+        missing = os.path.join(self.tmp, "gone")
+        self.assertEqual(backups.root_usage_bytes(backups._root(missing)), 0)
+        self.assertFalse(backups.root_changed_since(backups._root(missing), datetime(2000, 1, 1, tzinfo=timezone.utc)))
+
+    def test_changed_compares_the_newest_entry_with_the_cutoff(self):
+        path = backups._root(self.root)
+        self.assertTrue(backups.root_changed_since(path, datetime(2000, 1, 1, tzinfo=timezone.utc)))
+        self.assertFalse(backups.root_changed_since(path, datetime(2999, 1, 1, tzinfo=timezone.utc)))
 
 if __name__ == "__main__":
     unittest.main()

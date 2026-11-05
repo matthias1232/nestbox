@@ -19,7 +19,7 @@ use crate::domain::runtime::{
     ComponentLimits,
     BuildRequest, BuildResult, CatalogueAnswer, CatalogueRequest, ComponentState, ExecResult,
     ForwardRequest, HardwareReport, ImageVerification, ModelDownload, ModelDownloadResult,
-    ModelServe, ModelServeResult, NodeImageFact, SnapshotFact, RuntimeFacts, SandboxSpec, SshCredential, VerificationAnswer,
+    ModelServe, ModelServeResult, NodeImageFact, RootUsageFact, SnapshotFact, RuntimeFacts, SandboxSpec, SshCredential, VerificationAnswer,
 };
 
 /// Fehler aus der Ausführungsschicht.
@@ -325,6 +325,27 @@ pub trait RuntimeAdapter: Send + Sync {
     /// The appliance's own containers: state and health.
     async fn components(&self) -> Result<Vec<ComponentState>, RuntimeError> {
         Err(RuntimeError::Unavailable("this runtime does not report components".into()))
+    }
+    /// Measure one persistent root on this node with `du`.
+    ///
+    /// The control plane cannot see a node's disk, so the number comes from the node that
+    /// holds the folder. The caller names the node by taking this adapter from `runtime_for`.
+    async fn root_usage(&self, _root_path: &str) -> Result<RootUsageFact, RuntimeError> {
+        Err(RuntimeError::Unavailable(
+            "this runtime cannot measure a root".into(),
+        ))
+    }
+    /// Whether anything under a root was written after `since`.
+    ///
+    /// Used before a node is deleted: a folder that changed since its last snapshot would
+    /// lose that work. A missing directory counts as unchanged, because there is nothing to
+    /// lose.
+    async fn root_changed_since(
+        &self,
+        _root_path: &str,
+        _since: chrono::DateTime<chrono::Utc>,
+    ) -> Result<bool, RuntimeError> {
+        Err(RuntimeError::Unavailable("this runtime cannot inspect a root".into()))
     }
     /// Snapshot one directory of this node into a restic repository (ADR 0049).
     async fn snapshot_backup(

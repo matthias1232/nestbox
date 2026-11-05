@@ -561,3 +561,11 @@ pub struct SnapshotFact {
     #[serde(default)]
     pub seconds: f64,
 }
+
+/// The measured size of one persistent root on the node that holds it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RootUsageFact {
+    /// Bytes in the directory tree, as `du` counted them on the node.
+    #[serde(default)]
+    pub bytes: i64,
+}

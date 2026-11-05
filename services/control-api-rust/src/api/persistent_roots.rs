@@ -48,13 +48,35 @@ pub async fn create(
     Ok((StatusCode::CREATED, Json(root)))
 }
 
-/// Every root with where it is mounted.
+/// Query for the list: `?archived=true` shows the hidden roots instead of the working ones.
+#[derive(Debug, Default, Deserialize)]
+pub struct ListQuery {
+    #[serde(default)]
+    pub archived: bool,
+}
+
+/// Every root with where it is mounted; the archived ones with `?archived=true`.
 pub async fn list(
     State(state): State<AppState>,
     auth: Auth,
+    Query(query): Query<ListQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let roots = persist_service::list(&state.services, &auth.principal).await?;
+    let roots = if query.archived {
+        persist_service::list_archived(&state.services, &auth.principal).await?
+    } else {
+        persist_service::list(&state.services, &auth.principal).await?
+    };
     Ok(Json(serde_json::json!({ "items": roots })))
+}
+
+/// Bring one archived root back into the working list. Its directory was never moved.
+pub async fn restore_archived(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<Uuid>,
+) -> Result<Json<PersistentRoot>, ApiError> {
+    let root = persist_service::restore_archived(&state.services, &auth.principal, id).await?;
+    Ok(Json(root))
 }
 
 /// One root with its mounts.
@@ -140,4 +162,35 @@ pub async fn usage(
 ) -> Result<Json<RootUsage>, ApiError> {
     let usage = persist_service::usage(&state.services, &auth.principal, id).await?;
     Ok(Json(usage))
+}
+
+/// The body of a snapshot restore: which snapshot, and the slug of the new folder.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct RestoreSnapshotBody {
+    /// The snapshot id or its prefix, as the list shows it.
+    pub snapshot: String,
+    /// The slug of the new root; lowercase letters, digits and hyphens.
+    pub slug: String,
+}
+
+/// Restore one snapshot of this root into a new folder on the same node.
+///
+/// The source root is not touched. The new folder gets its own row and is returned, so the
+/// console can open it and mount it.
+pub async fn restore_snapshot(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<Uuid>,
+    Json(body): Json<RestoreSnapshotBody>,
+) -> Result<(StatusCode, Json<PersistentRoot>), ApiError> {
+    let root = crate::services::snapshot_service::restore_into_new_root(
+        &state.services,
+        &state.config,
+        &auth.principal,
+        id,
+        &body.snapshot,
+        &body.slug,
+    )
+    .await?;
+    Ok((StatusCode::CREATED, Json(root)))
 }

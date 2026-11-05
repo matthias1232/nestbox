@@ -14,8 +14,8 @@ use crate::domain::pack_access::ForwardState;
 use crate::domain::runtime::{
     BuildRequest, BuildResult, CatalogueAnswer, CatalogueRequest, ComponentLimits, ComponentState,
     ExecResult, ForwardRequest, HardwareReport, ImageVerification, ModelDownload,
-    ModelDownloadResult, ModelServe, ModelServeResult, NetworkInterface, RuntimeFacts,
-    RuntimeResources, SandboxSpec, SshCredential, VerificationAnswer,
+    ModelDownloadResult, ModelServe, ModelServeResult, NetworkInterface, RootUsageFact,
+    RuntimeFacts, RuntimeResources, SandboxSpec, SshCredential, VerificationAnswer,
 };
 use crate::runtime::{BoxTerminal, RunnerTerminal, RuntimeAdapter, RuntimeError};
 use chrono::{DateTime, Utc};
@@ -658,6 +658,31 @@ impl RuntimeAdapter for HttpRunner {
             )
             .await?;
         Ok(())
+    }
+
+    async fn root_usage(&self, root_path: &str) -> Result<RootUsageFact, RuntimeError> {
+        let payload = serde_json::json!({ "root_path": root_path });
+        self.send(reqwest::Method::POST, "/v1/roots/usage", Some(&payload))
+            .await
+    }
+
+    async fn root_changed_since(
+        &self,
+        root_path: &str,
+        since: DateTime<Utc>,
+    ) -> Result<bool, RuntimeError> {
+        #[derive(Deserialize)]
+        struct Answer {
+            changed: bool,
+        }
+        let payload = serde_json::json!({
+            "root_path": root_path,
+            "since": since.to_rfc3339(),
+        });
+        let answer: Answer = self
+            .send(reqwest::Method::POST, "/v1/roots/changed", Some(&payload))
+            .await?;
+        Ok(answer.changed)
     }
 
     async fn openshell_view(&self, name: &str) -> Result<serde_json::Value, RuntimeError> {

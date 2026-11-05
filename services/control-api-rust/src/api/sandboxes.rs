@@ -203,13 +203,27 @@ pub async fn action(
     Ok(Json(sandbox))
 }
 
+/// Query for a sandbox delete: `?keep_data=false` also removes the folders it alone used.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct DeleteSandboxQuery {
+    /// Keep the records and the data of the folders this sandbox mounts (the default).
+    #[serde(default = "default_keep_data")]
+    pub keep_data: bool,
+}
+
+fn default_keep_data() -> bool {
+    true
+}
+
 /// Delete a sandbox.
 pub async fn delete(
     State(state): State<AppState>,
     auth: Auth,
     Path(id): Path<Uuid>,
+    Query(query): Query<DeleteSandboxQuery>,
 ) -> Result<StatusCode, ApiError> {
-    sandbox_service::delete(&state.services, &auth.principal, id).await?;
+    sandbox_service::delete_with_data_choice(&state.services, &auth.principal, id, query.keep_data)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
