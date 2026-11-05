@@ -107,10 +107,15 @@ pub struct ForwardState {
     pub target_up: bool,
     #[serde(default)]
     pub error: Option<String>,
+    /// The SSH door's host key, as the runner knows it. Set on the `ssh` forward
+    /// only, and only while the runner answered: it is what a client shows on
+    /// its first-connect prompt.
+    #[serde(default)]
+    pub host_key_fingerprint: Option<String>,
 }
 
 /// What the SSH door does not do, said once.
-pub const SSH_LIMITS: &str = "This SSH door opens a shell or runs one command. It has no SFTP and no port forwarding, so VS Code Remote-SSH and ssh -L/-R do not work through it. Legacy scp -O works only because it runs scp inside the sandbox.";
+pub const SSH_LIMITS: &str = "This SSH door opens a shell or runs one command, and its SFTP subsystem copies files in and out as the sandbox user. Local port forwarding (-L, -R, -D) is refused, so ssh tunnels and VS Code Remote-SSH's tunnelled server do not work through it.";
 
 /// The URL a browser or client uses for a port, or `None` when there is no host.
 fn url_for(dial: &str, access: &PortAccess) -> String {
@@ -212,7 +217,7 @@ pub fn enrich(
         info.commands.push(ConnectCommand {
             label: "PuTTY (Windows)".to_string(),
             description: format!(
-                "Host name {host}, port {port}, user {SSH_USER}. PuTTY reads .ppk keys: open the downloaded key in PuTTYgen, choose Save private key, and select it under Connection > SSH > Auth. \
+                "Host name {host}, port {port}, user {SSH_USER}. Download the key as .ppk on this page and select it under Connection > SSH > Auth > Private key file; a .pem download works after PuTTYgen has converted it. \
                  With no key at all, issue a temporary login in the SSH access section and use its user name and password instead.",
                 port = ssh_port.public_port
             ),
@@ -333,6 +338,7 @@ mod tests {
             listening: true,
             target_up: false,
             error: None,
+            host_key_fingerprint: None,
         }];
         let info = enrich(base(&ports), "opencode", &opencode(), Some(&live));
         assert_eq!(info.ports[0].listening, Some(true));

@@ -101,8 +101,9 @@ export function connect(id) {
 }
 
 // The private key, once. A second call answers 410 until the key is rotated.
-export function downloadSshKey(id) {
-  return request(`sandboxes/${id}/ssh-key/download`);
+// `format` is `ppk` for a PuTTY key file; without it the answer is the PEM.
+export function downloadSshKey(id, format) {
+  return request(`sandboxes/${id}/ssh-key/download${format ? query({ format }) : ''}`);
 }
 
 export function rotateSshKey(id) {

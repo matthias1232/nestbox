@@ -36,14 +36,28 @@ started leaves a port open with nothing behind it, and "active" would be a lie.
 
 ## What the SSH door does not do
 
-There is no SFTP subsystem and port forwarding (`-L`, `-R`, `-D`) is refused, so
-the door cannot move traffic around the egress policy; this was checked against
-the running appliance. VS Code Remote-SSH needs both and does not work through it;
-the console says so. Legacy `scp -O` does work when the sandbox image has `scp`,
-because it is only a command run inside the sandbox, the same as typing it in a
-shell. A shell, `ssh host <command>` (so `ssh host claude`), a PTY with resize,
-and exit codes all work. SSH sessions are recorded in `sandbox_sessions` (who, when, how long, bytes; never
-content): the runner reports each open and close to the control API with the node token.
+There is no port forwarding (`-L`, `-R`, `-D` are refused), so the door cannot
+move traffic around the egress policy; this was checked against the running
+appliance. VS Code Remote-SSH runs its server through a tunnel and does not work
+through it; the console says so. Legacy `scp -O` does work when the sandbox image
+has `scp`, because it is only a command run inside the sandbox, the same as typing
+it in a shell. A shell, `ssh host <command>` (so `ssh host claude`), a PTY with
+resize, and exit codes all work. SSH sessions are recorded in `sandbox_sessions`
+(who, when, how long, bytes; never content): the runner reports each open and
+close to the control API with the node token.
+
+**Amendment 2026-11-05 — the door serves SFTP.** The sentence above that said
+there is no SFTP subsystem is superseded. Copying files is what a person does
+right after opening a shell, and WinSCP, FileZilla and `sftp` need the subsystem,
+not `scp -O`. The images carry no `sshd` and no `sftp-server`, so the subsystem is
+served by the runner itself: every SFTP call becomes one short command inside the
+container (`stat`, `ls`, `dd`, `mkdir`, …) run through the same `docker exec` or
+`openshell sandbox exec` path the shell uses. That keeps the scope exactly the
+shell's scope — the container's own user and its view of the filesystem — and it
+still reaches nothing on the runner host. Port forwarding stays refused; the
+subsystem is a file transfer, not a tunnel. The runner reports the door's host key
+fingerprint with the SSH forward's live state, so the Access panel can show what
+the first PuTTY prompt will display before anybody connects.
 
 ## Alternatives rejected
 

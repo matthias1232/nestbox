@@ -34,6 +34,7 @@ fn fake_forward_states(forwards: &[ForwardRequest]) -> Vec<ForwardState> {
             listening: true,
             target_up: false,
             error: None,
+            host_key_fingerprint: None,
         })
         .collect()
 }

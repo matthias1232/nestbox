@@ -8,12 +8,15 @@ real PTY when the client asks for one. That covers an interactive shell,
 `ssh host <command>` (so `ssh host claude` works), and agent CLIs that only need a
 terminal.
 
-What it is **not**: an SFTP or port-forwarding server. There is no SFTP
-subsystem, and `-L`, `-R` and `-D` are refused, so this door cannot be used to
-tunnel traffic around the egress policy. VS Code Remote-SSH needs both and does
-not work here; the console says so rather than hiding it. Legacy `scp -O` still
-works when the image has `scp`, because it is only a command run inside the
-sandbox (`scp -t`), the same as typing it in a shell.
+What it is **not**: a port-forwarding server. `-L`, `-R` and `-D` are refused,
+so this door cannot be used to tunnel traffic around the egress policy. It does
+serve the `sftp` subsystem (`WinSCP`, `FileZilla`, `sftp`), scoped to the sandbox
+user: every SFTP operation is one short command run as the container's own user,
+so a copy can reach exactly what a shell in the sandbox can reach and nothing on
+the runner's own filesystem. VS Code Remote-SSH still needs a tunnelled server
+and is therefore not supported. Legacy `scp -O` works when the image has `scp`,
+because it is only a command run inside the sandbox (`scp -t`), the same as
+typing it in a shell.
 
 Authentication is public-key only. The authorised keys are the sandbox's own
 public key (the pair the control plane generated), delivered with the forward
@@ -33,7 +36,9 @@ import hmac
 import logging
 import os
 import re
+import socket as socketlib
 import struct
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -135,6 +140,30 @@ def ensure_host_key(state_dir: str) -> Path:
     key.write_private_key(str(path))
     os.chmod(path, 0o600)
     return path
+
+
+_FINGERPRINTS: dict[str, tuple[float, str]] = {}
+
+
+def host_key_fingerprint(state_dir: str) -> str:
+    """The fingerprint of the key the door presents, as clients print it.
+
+    `SHA256:…`, the same string `ssh` shows on its first-connect prompt, so the
+    Access tab can show what to expect before anyone connects. The key itself
+    never leaves the runner. Cached per file mtime, because the forward report
+    that carries it is read on every console poll.
+    """
+    import asyncssh
+
+    path = ensure_host_key(state_dir)
+    stamp = path.stat().st_mtime
+    cached = _FINGERPRINTS.get(str(path))
+    if cached and cached[0] == stamp:
+        return cached[1]
+    key = asyncssh.read_private_key(str(path))
+    fingerprint = key.get_fingerprint("sha256")
+    _FINGERPRINTS[str(path)] = (stamp, fingerprint)
+    return fingerprint
 
 
 class _Exec:
@@ -397,8 +426,536 @@ async def serve(
         keepalive_interval=20,
         keepalive_count_max=3,
         line_editor=False,
-        # No sftp_factory: SFTP is not offered. `-L`/`-R`/`-D` are
-        # refused because `Door` does not override `connection_requested` or
-        # `server_requested`, whose default is to say no. This door opens a
-        # shell, not a tunnel around the egress policy.
+        # The subsystem, not a tunnel: files of this one sandbox, as its own user.
+        sftp_factory=sftp_factory(client, sandbox),
+        # `-L`/`-R`/`-D` are refused because `Door` does not override
+        # `connection_requested` or `server_requested`, whose default is to say
+        # no. This door opens a shell and a file transfer, not a tunnel around
+        # the egress policy.
     )
+
+
+# ---------------------------------------------------------------------------
+# SFTP: copying files, as the sandbox user
+# ---------------------------------------------------------------------------
+#
+# The sandbox images carry no sshd and no sftp-server, so there is nothing to
+# hand the subsystem to. Instead every SFTP call becomes one short command in
+# the container — `stat`, `ls`, `dd`, `mkdir`, … — run through the same exec path
+# the shell uses. That keeps the scope exactly the shell's scope: the container's
+# own user, its own view of the filesystem, and never the runner's files.
+
+SFTP_BLOCK = 65_536
+
+
+class _ExecStream:
+    """The raw stdio of one `docker exec`, without its 8-byte frame headers."""
+
+    def __init__(self, client: Any, exec_id: str, socketio: Any) -> None:
+        from app.terminal import PtySocket
+
+        self._client = client
+        self._id = exec_id
+        self._stream = PtySocket(socketio)
+        self._raw = getattr(self._stream, "_socket", None)
+        self._rest = b""
+        self.output = bytearray()
+        self.errors = bytearray()
+
+    def write(self, data: bytes) -> None:
+        self._stream.write(data)
+
+    def close_stdin(self) -> None:
+        closer = getattr(self._raw, "shutdown", None)
+        if closer is not None:
+            try:
+                closer(socketlib.SHUT_WR)
+            except OSError:
+                pass
+
+    def _read_to_end(self) -> None:
+        while True:
+            chunk = self._stream.read()
+            if not chunk:
+                return
+            frames, self._rest = demux(self._rest + chunk)
+            for kind, payload in frames:
+                if kind == 1:
+                    self.output += payload
+                elif kind == 2:
+                    self.errors += payload
+
+    def wait(self) -> tuple[int, bytes, bytes]:
+        self.close_stdin()
+        try:
+            self._read_to_end()
+        finally:
+            self._stream.close()
+        code = self._client.api.exec_inspect(self._id).get("ExitCode")
+        return (code if isinstance(code, int) else 1), bytes(self.output), bytes(self.errors)
+
+    def communicate(self, stdin: bytes | None = None) -> tuple[int, bytes, bytes]:
+        if stdin:
+            self.write(stdin)
+        return self.wait()
+
+
+class _ProcessStream:
+    """The raw stdio of one `openshell sandbox exec --no-tty` process."""
+
+    def __init__(self, process: subprocess.Popen) -> None:
+        self._process = process
+
+    def write(self, data: bytes) -> None:
+        self._process.stdin.write(data)
+        self._process.stdin.flush()
+
+    def close_stdin(self) -> None:
+        # The EOF is sent by `communicate` below: closing the buffer here and
+        # then flushing it again inside `communicate` raises on some Pythons.
+        return None
+
+    def wait(self) -> tuple[int, bytes, bytes]:
+        out, err = self._process.communicate()
+        return self._process.returncode, out, err
+
+    def communicate(self, stdin: bytes | None = None) -> tuple[int, bytes, bytes]:
+        out, err = self._process.communicate(input=stdin)
+        return self._process.returncode, out, err
+
+
+class _DockerShell:
+    """Runs commands inside a Docker sandbox, binary-safe in both directions."""
+
+    def __init__(self, client: Any, container: Any) -> None:
+        self._client = client
+        self._container = container
+
+    def spawn(self, argv: list[str]) -> _ExecStream:
+        created = self._client.api.exec_create(
+            self._container.id, argv, stdin=True, stdout=True, stderr=True
+        )
+        socketio = self._client.api.exec_start(created["Id"], socket=True)
+        return _ExecStream(self._client, created["Id"], socketio)
+
+    def run(self, argv: list[str], stdin: bytes | None = None) -> tuple[int, bytes, bytes]:
+        return self.spawn(argv).communicate(stdin)
+
+
+class _GatewayShell:
+    """Runs commands inside a gateway sandbox through the OpenShell CLI."""
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+
+    def _args(self, argv: list[str], timeout: int) -> list[str]:
+        from app import openshell_backend as osh
+
+        return [
+            osh.CLI, "sandbox", "exec", "-n", self._name, "--no-tty",
+            "--timeout", str(timeout), "--", *argv,
+        ]
+
+    def spawn(self, argv: list[str], timeout: int = 60) -> _ProcessStream:
+        process = subprocess.Popen(  # noqa: S603 - fixed argv, nothing is spliced
+            self._args(argv, timeout),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        return _ProcessStream(process)
+
+    def run(self, argv: list[str], stdin: bytes | None = None, timeout: int = 60) -> tuple[int, bytes, bytes]:
+        return self.spawn(argv, timeout).communicate(stdin)
+
+
+def shell_for(client: Any, container: Any) -> Any:
+    """The transport for file operations: the gateway's CLI, or Docker."""
+    from app.workload import openshell_name
+
+    gateway = openshell_name(container.name)
+    return _GatewayShell(gateway) if gateway else _DockerShell(client, container)
+
+
+def _oserror(err: bytes, path: str) -> OSError:
+    """Turn the shell's one-line complaint into the error SFTP has a status for."""
+    text = err.decode("utf-8", "replace").strip().lower()
+    if "no such file" in text or "not found" in text:
+        return FileNotFoundError(2, "No such file or directory", path)
+    if "permission denied" in text:
+        return PermissionError(13, "Permission denied", path)
+    if "not a directory" in text:
+        return NotADirectoryError(20, "Not a directory", path)
+    if "is a directory" in text:
+        return IsADirectoryError(21, "Is a directory", path)
+    if "file exists" in text or "already exists" in text:
+        return FileExistsError(17, "File exists", path)
+    if "directory not empty" in text:
+        return OSError(39, "Directory not empty", path)
+    return OSError(5, text[:200] or "the file operation failed", path)
+
+
+def _stat_result(raw: bytes, path: str) -> os.stat_result:
+    """Parse one `stat -c '%f|%s|%u|%g|%Y|%X|%Z|%h'` line."""
+    fields = raw.decode("utf-8", "replace").strip().split("|")
+    if len(fields) != 8:
+        raise OSError(5, "the sandbox could not stat the path", path)
+    mode, size, uid, gid, mtime, atime, ctime, nlink = fields
+    return os.stat_result(
+        (
+            int(mode, 16),
+            0,
+            0,
+            int(nlink or 1),
+            int(uid),
+            int(gid),
+            int(size),
+            int(atime),
+            int(mtime),
+            int(ctime),
+        )
+    )
+
+
+class SandboxFiles:
+    """File operations of one sandbox, as the sandbox user.
+
+    `run(argv, stdin=None) -> (exit_code, stdout, stderr)` is the transport, so
+    this class has no Docker in it and its tests record the commands instead of
+    running them. Paths travel as argv words and are referenced as `"$1"` in the
+    script, which is what makes a name with a space, a quote or a `$` harmless.
+    """
+
+    def __init__(self, run: Any) -> None:
+        self._run = run
+
+    def _shell(self, script: str, *args: str, stdin: bytes | None = None) -> tuple[int, bytes, bytes]:
+        return self._run(["sh", "-c", script, "sh", *args], stdin=stdin)
+
+    def _must(self, script: str, *args: str, stdin: bytes | None = None) -> bytes:
+        code, out, err = self._shell(script, *args, stdin=stdin)
+        if code != 0:
+            raise _oserror(err, args[0] if args else "")
+        return out
+
+    # -- reading ------------------------------------------------------------------------
+    def realpath(self, path: str) -> str:
+        out = self._must('readlink -f -- "$1"', path)
+        return out.decode("utf-8", "surrogateescape").strip() or path
+
+    def stat(self, path: str, follow: bool = True) -> os.stat_result:
+        flag = "-L " if follow else ""
+        raw = self._must(f'stat {flag}-c "%f|%s|%u|%g|%Y|%X|%Z|%h" -- "$1"', path)
+        return _stat_result(raw, path)
+
+    def listdir(self, path: str) -> list[str]:
+        out = self._must('ls -1A -- "$1"', path)
+        text = out.decode("utf-8", "surrogateescape")
+        return [name for name in text.split("\n") if name]
+
+    def readlink(self, path: str) -> str:
+        out = self._must('readlink -- "$1"', path)
+        return out.decode("utf-8", "surrogateescape").strip()
+
+    def read(self, path: str, offset: int, size: int) -> bytes:
+        """Read `size` bytes at `offset`, with one `dd` over whole blocks."""
+        if size <= 0:
+            return b""
+        first = offset // SFTP_BLOCK
+        inside = offset % SFTP_BLOCK
+        blocks = max(1, -(-(inside + size) // SFTP_BLOCK))
+        raw = self._must(
+            f'dd if="$1" bs={SFTP_BLOCK} skip={first} count={blocks} 2>/dev/null', path
+        )
+        return raw[inside : inside + size]
+
+    # -- writing ------------------------------------------------------------------------
+    def create(self, path: str) -> None:
+        """Create an empty file when it is missing, without truncating one."""
+        self._must(': >> "$1"', path)
+
+    def truncate(self, path: str, size: int = 0) -> None:
+        if size == 0:
+            self._must(': > "$1"', path)
+        else:
+            self._must(f'truncate -s {int(size)} -- "$1"', path)
+
+    def write(self, path: str, offset: int, data: bytes) -> int:
+        """Write at an arbitrary offset; the fallback for a seek backwards."""
+        self._must(f'dd of="$1" bs=1 seek={int(offset)} conv=notrunc 2>/dev/null', path, stdin=data)
+        return len(data)
+
+    def open_stream(self, path: str, append: bool = False) -> Any:
+        """A long-running `cat` that receives an upload chunk by chunk."""
+        script = 'cat >> "$1"' if append else 'cat > "$1"'
+        return self._spawn(["sh", "-c", script, "sh", path])
+
+    def _spawn(self, argv: list[str]) -> Any:
+        spawn = getattr(self._run, "spawn", None)
+        if spawn is None:  # a test transport that only records commands
+            raise OSError(5, "this transport cannot stream")
+        return spawn(argv)
+
+    # -- changing the tree --------------------------------------------------------------
+    def mkdir(self, path: str, mode: int | None = None) -> None:
+        self._must('mkdir -- "$1"', path)
+        if mode:
+            self._must(f'chmod {int(mode) & 0o7777:o} -- "$1"', path)
+
+    def rmdir(self, path: str) -> None:
+        self._must('rmdir -- "$1"', path)
+
+    def remove(self, path: str) -> None:
+        self._must('rm -f -- "$1"', path)
+
+    def rename(self, old: str, new: str) -> None:
+        self._must('mv -f -- "$1" "$2"', old, new)
+
+    def symlink(self, target: str, link: str) -> None:
+        self._must('ln -s -- "$1" "$2"', target, link)
+
+    def link(self, old: str, new: str) -> None:
+        self._must('ln -- "$1" "$2"', old, new)
+
+    def setstat(self, path: str, attrs: Any) -> None:
+        """Apply the attributes a client sent, one short command each."""
+        if attrs.size is not None:
+            self.truncate(path, int(attrs.size))
+        if attrs.permissions is not None:
+            self._must(f'chmod {int(attrs.permissions) & 0o7777:o} -- "$1"', path)
+        if attrs.uid is not None or attrs.gid is not None:
+            uid = -1 if attrs.uid is None else int(attrs.uid)
+            gid = -1 if attrs.gid is None else int(attrs.gid)
+            # Best effort: the sandbox user may not own the file, and a client's
+            # uid/gid is not a reason to fail an upload that otherwise worked.
+            self._shell(f'chown {uid}:{gid} -- "$1"', path)
+        if attrs.mtime is not None:
+            self._must(f'touch -a -m -d @{int(attrs.mtime)} -- "$1"', path)
+
+
+class _OpenFile:
+    """An open file on the far side: a handle, not a local descriptor.
+
+    A write that follows the previous one goes into one long-running `cat`, so a
+    normal upload costs one process instead of one per chunk. A seek backwards
+    (a retried chunk) is written with a positioned `dd` instead: slower, correct.
+    """
+
+    def __init__(self, files: SandboxFiles, path: str, readable: bool, writable: bool, append: bool) -> None:
+        self.files = files
+        self.path = path
+        self._readable = readable
+        self._writable = writable
+        self._append = append
+        self._offset = 0
+        self._stream: Any = None
+        self._position = 0
+        self._size = 0
+        if writable and append:
+            self._size = files.stat(path, True).st_size
+            self._position = self._size
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        self._offset = offset if whence == 0 else self._offset
+        return self._offset
+
+    def tell(self) -> int:
+        return self._offset
+
+    def read(self, size: int = -1) -> bytes:
+        if not self._readable:
+            raise PermissionError(13, "the file was opened for writing", self.path)
+        wanted = 16 * SFTP_BLOCK if size is None or size < 0 else size
+        data = self.files.read(self.path, self._offset, wanted)
+        self._offset += len(data)
+        return data
+
+    def write(self, data: bytes) -> int:
+        if not self._writable:
+            raise PermissionError(13, "the file was opened for reading", self.path)
+        if self._stream is None:
+            self._stream = self.files.open_stream(self.path, self._append)
+        if self._offset < self._position:
+            self.files.write(self.path, self._offset, data)
+        else:
+            if self._offset > self._position:
+                self._stream.write(b"\x00" * (self._offset - self._position))
+            self._stream.write(data)
+            self._position = self._offset + len(data)
+        self._offset += len(data)
+        return len(data)
+
+    def flush(self) -> None:
+        return None
+
+    def close(self) -> None:
+        stream, self._stream = self._stream, None
+        if stream is None:
+            return
+        stream.close_stdin()
+        code, _out, err = stream.wait()
+        if code != 0:
+            logger.warning("sftp write to %s ended with %s: %s", self.path, code, err[:200])
+
+
+def sftp_factory(client: Any, sandbox: str) -> Any:
+    """The `sftp` subsystem of the door for one sandbox.
+
+    A new transport per channel, because the container can be recreated between
+    two connections. `asyncssh` is imported lazily: the pure helpers above stay
+    importable in a test container that never had it.
+    """
+    from app.workload import get_container
+
+    def factory(chan: Any) -> Any:
+        container = get_container(client, sandbox)
+        return sftp_server_class(SandboxFiles(shell_for(client, container)))(chan)
+
+    return factory
+
+
+def sftp_server_class(files: SandboxFiles) -> Any:
+    """The SFTPServer subclass that serves one `SandboxFiles`.
+
+    Every method a client can reach is overridden on purpose: asyncssh's defaults
+    touch the *local* filesystem, which here would be the runner's own. Taking the
+    file operations as an argument also lets a test speak real SFTP to a local
+    directory without Docker.
+    """
+    import asyncssh
+
+    class SandboxSftp(asyncssh.SFTPServer):
+        def __init__(self, chan: Any) -> None:
+            super().__init__(chan)
+            self.files = files
+
+        @staticmethod
+        def _text(path: bytes) -> str:
+            return path.decode("utf-8", "surrogateescape")
+
+        @staticmethod
+        def _bytes(path: str) -> bytes:
+            return path.encode("utf-8", "surrogateescape")
+
+        @staticmethod
+        def _attrs(info: os.stat_result) -> Any:
+            """The one conversion from a stat result to what SFTP sends."""
+            kind = info.st_mode & 0o170000
+            file_type = {
+                0o100000: asyncssh.FILEXFER_TYPE_REGULAR,
+                0o040000: asyncssh.FILEXFER_TYPE_DIRECTORY,
+                0o120000: asyncssh.FILEXFER_TYPE_SYMLINK,
+            }.get(kind, asyncssh.FILEXFER_TYPE_SPECIAL)
+            return asyncssh.SFTPAttrs(
+                type=file_type,
+                size=info.st_size,
+                uid=info.st_uid,
+                gid=info.st_gid,
+                permissions=info.st_mode,
+                atime=int(info.st_atime),
+                mtime=int(info.st_mtime),
+                nlink=info.st_nlink,
+            )
+
+        # Reading attributes -----------------------------------------------------------
+        async def realpath(self, path: bytes) -> bytes:
+            return self._bytes(await asyncio.to_thread(self.files.realpath, self._text(path)))
+
+        async def stat(self, path: bytes) -> Any:
+            info = await asyncio.to_thread(self.files.stat, self._text(path), True)
+            return self._attrs(info)
+
+        async def lstat(self, path: bytes) -> Any:
+            info = await asyncio.to_thread(self.files.stat, self._text(path), False)
+            return self._attrs(info)
+
+        async def fstat(self, file_obj: Any) -> Any:
+            info = await asyncio.to_thread(self.files.stat, file_obj.path, True)
+            return self._attrs(info)
+
+        async def setstat(self, path: bytes, attrs: Any) -> None:
+            await asyncio.to_thread(self.files.setstat, self._text(path), attrs)
+
+        async def fsetstat(self, file_obj: Any, attrs: Any) -> None:
+            await asyncio.to_thread(self.files.setstat, file_obj.path, attrs)
+
+        async def lsetstat(self, path: bytes, attrs: Any) -> None:
+            await asyncio.to_thread(self.files.setstat, self._text(path), attrs)
+
+        async def statvfs(self, path: bytes) -> Any:
+            raise asyncssh.SFTPError(asyncssh.FX_OP_UNSUPPORTED, "disk usage is not read through this door")
+
+        async def fstatvfs(self, file_obj: Any) -> Any:
+            raise asyncssh.SFTPError(asyncssh.FX_OP_UNSUPPORTED, "disk usage is not read through this door")
+
+        async def listdir(self, path: bytes) -> list[bytes]:
+            names = await asyncio.to_thread(self.files.listdir, self._text(path))
+            return [self._bytes(name) for name in names]
+
+        async def readlink(self, path: bytes) -> bytes:
+            return self._bytes(await asyncio.to_thread(self.files.readlink, self._text(path)))
+
+        # Opening and transferring -----------------------------------------------------
+        async def open(self, path: bytes, pflags: int, attrs: Any) -> Any:
+            files = self.files
+            local = self._text(path)
+            try:
+                await asyncio.to_thread(files.stat, local, True)
+                exists = True
+            except FileNotFoundError:
+                exists = False
+            if not exists:
+                if not pflags & asyncssh.FXF_CREAT:
+                    raise asyncssh.SFTPError(asyncssh.FX_NO_SUCH_FILE, "no such file")
+                await asyncio.to_thread(files.create, local)
+            elif pflags & asyncssh.FXF_EXCL:
+                raise asyncssh.SFTPError(asyncssh.FX_FAILURE, "file already exists")
+            if pflags & asyncssh.FXF_TRUNC:
+                await asyncio.to_thread(files.truncate, local, 0)
+            writable = bool(pflags & asyncssh.FXF_WRITE)
+            readable = bool(pflags & asyncssh.FXF_READ) or not writable
+            handle = _OpenFile(files, local, readable, writable, bool(pflags & asyncssh.FXF_APPEND))
+            if writable and attrs.permissions is not None:
+                await asyncio.to_thread(files.setstat, local, attrs)
+            return handle
+
+        async def open56(self, path: bytes, desired_access: int, flags: int, attrs: Any) -> Any:
+            """SFTPv5+ open: the same file, translated to the v3 flags."""
+            pflags = 0
+            if desired_access & asyncssh.ACE4_READ_DATA:
+                pflags |= asyncssh.FXF_READ
+            if desired_access & asyncssh.ACE4_WRITE_DATA:
+                pflags |= asyncssh.FXF_WRITE
+            if desired_access & asyncssh.ACE4_APPEND_DATA or flags & asyncssh.FXF_APPEND_DATA:
+                pflags |= asyncssh.FXF_APPEND
+            disposition = flags & asyncssh.FXF_ACCESS_DISPOSITION
+            if disposition in (asyncssh.FXF_CREATE_NEW, asyncssh.FXF_CREATE_TRUNCATE, asyncssh.FXF_OPEN_OR_CREATE):
+                pflags |= asyncssh.FXF_CREAT
+            if disposition == asyncssh.FXF_CREATE_NEW:
+                pflags |= asyncssh.FXF_EXCL
+            if disposition in (asyncssh.FXF_CREATE_TRUNCATE, asyncssh.FXF_TRUNCATE_EXISTING):
+                pflags |= asyncssh.FXF_TRUNC
+            return await self.open(path, pflags, attrs)
+
+        async def remove(self, path: bytes) -> None:
+            await asyncio.to_thread(self.files.remove, self._text(path))
+
+        async def rename(self, oldpath: bytes, newpath: bytes) -> None:
+            await asyncio.to_thread(self.files.rename, self._text(oldpath), self._text(newpath))
+
+        async def posix_rename(self, oldpath: bytes, newpath: bytes) -> None:
+            await self.rename(oldpath, newpath)
+
+        async def mkdir(self, path: bytes, attrs: Any) -> None:
+            await asyncio.to_thread(self.files.mkdir, self._text(path), attrs.permissions)
+
+        async def rmdir(self, path: bytes) -> None:
+            await asyncio.to_thread(self.files.rmdir, self._text(path))
+
+        async def symlink(self, oldpath: bytes, newpath: bytes) -> None:
+            await asyncio.to_thread(self.files.symlink, self._text(oldpath), self._text(newpath))
+
+        async def link(self, oldpath: bytes, newpath: bytes) -> None:
+            await asyncio.to_thread(self.files.link, self._text(oldpath), self._text(newpath))
+
+    return SandboxSftp

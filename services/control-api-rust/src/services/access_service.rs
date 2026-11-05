@@ -297,6 +297,54 @@ pub async fn download(
     principal: &Principal,
     sandbox_id: Uuid,
 ) -> Result<SshKeyDownload, ApiError> {
+    let (sandbox, key, material) = take_download(ctx, principal, sandbox_id).await?;
+    Ok(SshKeyDownload {
+        sandbox_id,
+        fingerprint: key.fingerprint,
+        private_key_pem: material,
+        filename: format!("nestbox-{}.key", sandbox.name),
+    })
+}
+
+/// The one-time download as a PuTTY key file (format v3, unencrypted).
+///
+/// Same key, same single chance: the PuTTY file is derived from the PEM on the
+/// way out and never written anywhere, so the database still holds only a
+/// locator (ADR 0024). Asking twice is the same 410 as the PEM download.
+#[derive(Debug, serde::Serialize)]
+pub struct PuttyKeyDownload {
+    pub sandbox_id: Uuid,
+    pub fingerprint: String,
+    /// The whole `.ppk` file, ready to be saved.
+    pub putty_key: String,
+    pub filename: String,
+}
+
+pub async fn download_putty(
+    ctx: &ServiceContext,
+    principal: &Principal,
+    sandbox_id: Uuid,
+) -> Result<PuttyKeyDownload, ApiError> {
+    let (sandbox, key, material) = take_download(ctx, principal, sandbox_id).await?;
+    let comment = format!("nestbox:{}", sandbox.name);
+    let putty_key = putty_key_file(&material, &comment)?;
+    Ok(PuttyKeyDownload {
+        sandbox_id,
+        fingerprint: key.fingerprint,
+        putty_key,
+        filename: format!("nestbox-{}.ppk", sandbox.name),
+    })
+}
+
+/// Read the private key once and spend the single download on it.
+///
+/// Both formats go through here, so the permission check, the stamp and the
+/// audit event exist once and cannot drift apart.
+async fn take_download(
+    ctx: &ServiceContext,
+    principal: &Principal,
+    sandbox_id: Uuid,
+) -> Result<(Sandbox, SshKey, String), ApiError> {
     // A key is a shell. Reading one out is the same privilege as running a
     // command inside the sandbox, so that is the permission it needs.
     require(principal, Permission::SandboxExec)?;
@@ -348,13 +396,123 @@ pub async fn download(
     .await
     .map_err(ApiError::from)?;
     scope.commit().await.map_err(ApiError::from)?;
+    Ok((sandbox, key, material))
+}
 
-    Ok(SshKeyDownload {
-        sandbox_id,
-        fingerprint: key.fingerprint,
-        private_key_pem: material,
-        filename: format!("nestbox-{}.key", sandbox.name),
-    })
+/// Encode an OpenSSH Ed25519 private key as a PuTTY key file, format v3.
+///
+/// The file is unencrypted and its `Private-MAC` is HMAC-SHA256 under a
+/// zero-length key, which is what the format prescribes for `Encryption: none`
+/// (PuTTY Appendix C). Nothing here is stored: the text exists for the length of
+/// one response.
+pub fn putty_key_file(private_pem: &str, comment: &str) -> Result<String, ApiError> {
+    let key = PrivateKey::from_openssh(private_pem).map_err(|error| {
+        ApiError::unprocessable(
+            ErrorCode::SSH_KEY_UNREADABLE,
+            "The private key could not be read.",
+        )
+        .with_internal(error.to_string())
+    })?;
+    let ssh_key::private::KeypairData::Ed25519(pair) = key.key_data() else {
+        return Err(ApiError::unprocessable(
+            ErrorCode::SSH_KEY_UNREADABLE,
+            "Only an Ed25519 key can be offered as a PuTTY key file.",
+        ));
+    };
+    let public = key.public_key().to_bytes().map_err(|error| {
+        ApiError::internal("The public key could not be encoded for PuTTY.")
+            .with_internal(error.to_string())
+    })?;
+    // PuTTY stores the 32-byte Ed25519 seed as one SSH string, not the 64-byte
+    // OpenSSH pair: it recomputes the public half from the seed.
+    let mut private = Vec::with_capacity(4 + pair.private.as_ref().len());
+    private.extend_from_slice(&(pair.private.as_ref().len() as u32).to_be_bytes());
+    private.extend_from_slice(pair.private.as_ref());
+
+    let algorithm = b"ssh-ed25519";
+    let encryption = b"none";
+    let comment = comment.replace(['\r', '\n'], " ");
+    let mac_input = [
+        ssh_string(algorithm),
+        ssh_string(encryption),
+        ssh_string(comment.as_bytes()),
+        ssh_string(&public),
+        ssh_string(&private),
+    ]
+    .concat();
+    let mac = hmac_sha256(b"", &mac_input);
+
+    Ok(format!(
+        "PuTTY-User-Key-File-3: ssh-ed25519\n\
+         Encryption: none\n\
+         Comment: {comment}\n\
+         Public-Lines: {public_lines}\n\
+         {public_body}\n\
+         Private-Lines: {private_lines}\n\
+         {private_body}\n\
+         Private-MAC: {mac}\n",
+        public_lines = base64_lines(&public).len(),
+        public_body = base64_lines(&public).join("\n"),
+        private_lines = base64_lines(&private).len(),
+        private_body = base64_lines(&private).join("\n"),
+        mac = hex(&mac),
+    ))
+}
+
+/// One SSH `string`: a big-endian length and the bytes (RFC 4251 section 5).
+fn ssh_string(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + bytes.len());
+    out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+    out.extend_from_slice(bytes);
+    out
+}
+
+/// Base64 in lines of 64 characters, the width the format uses.
+fn base64_lines(bytes: &[u8]) -> Vec<String> {
+    use base64::Engine as _;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    encoded
+        .as_bytes()
+        .chunks(64)
+        .map(|chunk| String::from_utf8_lossy(chunk).into_owned())
+        .collect()
+}
+
+/// Lowercase hex, for the key file's MAC line.
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+/// HMAC-SHA256 (RFC 2104) over one message.
+///
+/// Written out because the crate tree carries `sha2` for the key fingerprints
+/// and nothing that wraps it; the alternative would be a dependency for fifteen
+/// lines. Tested against the RFC 4231 test vectors.
+fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    const BLOCK: usize = 64;
+    let mut padded = [0u8; BLOCK];
+    if key.len() > BLOCK {
+        let digest = Sha256::digest(key);
+        padded[..digest.len()].copy_from_slice(&digest);
+    } else {
+        padded[..key.len()].copy_from_slice(key);
+    }
+    let mut inner = Sha256::new();
+    inner.update(padded.map(|byte| byte ^ 0x36));
+    inner.update(message);
+    let inner = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(padded.map(|byte| byte ^ 0x5c));
+    outer.update(inner);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&outer.finalize());
+    out
 }
 
 /// Replace the key pair: delete the old file, write the new one, reset the
@@ -1141,6 +1299,85 @@ mod tests {
     }
 
     #[test]
+    fn the_putty_file_is_v3_with_the_mac_the_format_prescribes() {
+        use base64::Engine as _;
+        let material = generate("nestbox:unit").expect("generates");
+        let text = putty_key_file(&material.private_pem, "nestbox:unit").expect("writes a ppk");
+        // Opt-in: `NESTBOX_PPK_OUT=/tmp/x.ppk` drops the file so a real PuTTY can
+        // be pointed at it. Without the variable the test touches no disk.
+        if let Ok(path) = std::env::var("NESTBOX_PPK_OUT") {
+            std::fs::write(path, &text).expect("writes the dump");
+        }
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "PuTTY-User-Key-File-3: ssh-ed25519");
+        assert_eq!(lines[1], "Encryption: none");
+        assert_eq!(lines[2], "Comment: nestbox:unit");
+
+        // Read the sections back the way a client does, then check the MAC over
+        // exactly the strings that came out of the file.
+        let section = |name: &str| -> Vec<u8> {
+            let header = lines
+                .iter()
+                .position(|line| line.starts_with(&format!("{name}-Lines: ")))
+                .expect("header");
+            let count: usize = lines[header]
+                .split(": ")
+                .nth(1)
+                .and_then(|value| value.parse().ok())
+                .expect("count");
+            let body: String = lines[header + 1..header + 1 + count].concat();
+            base64::engine::general_purpose::STANDARD
+                .decode(body)
+                .expect("base64")
+        };
+        let public = section("Public");
+        let private = section("Private");
+        let mac_line = lines
+            .iter()
+            .find(|line| line.starts_with("Private-MAC: "))
+            .expect("mac line");
+        let mac = mac_line.trim_start_matches("Private-MAC: ");
+        assert_eq!(mac.len(), 64);
+
+        let input = [
+            ssh_string(b"ssh-ed25519"),
+            ssh_string(b"none"),
+            ssh_string(b"nestbox:unit"),
+            ssh_string(&public),
+            ssh_string(&private),
+        ]
+        .concat();
+        assert_eq!(hex(&hmac_sha256(b"", &input)), mac);
+
+        // The public half is the key we advertise, and the private half is one
+        // SSH string holding the 32-byte seed PuTTY expects.
+        let parsed = PrivateKey::from_openssh(&material.private_pem).expect("parses");
+        assert_eq!(public, parsed.public_key().to_bytes().expect("public"));
+        assert_eq!(private.len(), 4 + 32);
+        assert_eq!(&private[..4], &32u32.to_be_bytes());
+    }
+
+    #[test]
+    fn the_putty_file_refuses_a_key_it_cannot_encode() {
+        let error = putty_key_file("not a key", "nestbox:unit").expect_err("refuses");
+        assert_eq!(error.code.0, ErrorCode::SSH_KEY_UNREADABLE.0);
+    }
+
+    #[test]
+    fn hmac_sha256_matches_the_rfc_4231_test_vectors() {
+        // Vector 1 and 2 of RFC 4231: the key lengths that need padding and the
+        // short message that exercises the block split.
+        assert_eq!(
+            hex(&hmac_sha256(&[0x0b; 20], b"Hi There")),
+            "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+        );
+        assert_eq!(
+            hex(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+    }
+
+    #[test]
     fn the_locator_names_the_sandbox_and_keeps_the_file_inside_the_directory() {
         let id = Uuid::nil();
         let path = key_path(Path::new("/secrets"), id);
@@ -1202,6 +1439,10 @@ pub struct SshAccessView {
     pub generated_key_fingerprint: Option<String>,
     pub keys: Vec<crate::domain::ssh_access::UserKey>,
     pub credentials: Vec<crate::domain::ssh_access::TempCredential>,
+    /// The key the door presents, so the first PuTTY prompt can be checked. Only
+    /// known while the runner on the sandbox's node answers; `None` means "not
+    /// read", never "no key".
+    pub host_key_fingerprint: Option<String>,
 }
 
 pub async fn ssh_access(
@@ -1210,7 +1451,7 @@ pub async fn ssh_access(
     sandbox_id: Uuid,
 ) -> Result<SshAccessView, ApiError> {
     require(principal, Permission::SandboxRead)?;
-    load_sandbox(ctx, principal, sandbox_id).await?;
+    let sandbox = load_sandbox(ctx, principal, sandbox_id).await?;
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
         .await
         .map_err(ApiError::from)?;
@@ -1227,7 +1468,32 @@ pub async fn ssh_access(
         .map(|row| row.credential)
         .collect();
     scope.commit().await.map_err(ApiError::from)?;
-    Ok(SshAccessView { generated_key_fingerprint: generated, keys, credentials })
+    let host_key_fingerprint = door_fingerprint(ctx, &sandbox).await;
+    Ok(SshAccessView {
+        generated_key_fingerprint: generated,
+        keys,
+        credentials,
+        host_key_fingerprint,
+    })
+}
+
+/// The host key the SSH door presents on this sandbox's node.
+///
+/// Best effort by design: the door lives on the runner, and a panel that cannot
+/// reach it must still render the rest of the tab. The value comes with the SSH
+/// forward's live state, the same report the port table already reads.
+async fn door_fingerprint(ctx: &ServiceContext, sandbox: &Sandbox) -> Option<String> {
+    let runtime = ctx.runtime_for(sandbox.node_id);
+    match runtime.forward_states(&sandbox.name).await {
+        Ok(states) => states
+            .into_iter()
+            .find(|state| state.purpose == ForwardPurpose::Ssh.as_str())
+            .and_then(|state| state.host_key_fingerprint),
+        Err(error) => {
+            tracing::debug!(sandbox = %sandbox.name, %error, "the door's host key fingerprint was not read");
+            None
+        }
+    }
 }
 
 pub async fn add_user_key(
