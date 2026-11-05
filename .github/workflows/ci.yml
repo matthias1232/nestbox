@@ -43,7 +43,7 @@ jobs:
       - working-directory: services/web-console-solid
         run: |
           npm ci
-          node --test src/navigation.test.js
+          node --test $(find src -name '*.test.js')
           npm run build
 
   runner:

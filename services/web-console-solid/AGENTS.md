@@ -21,6 +21,7 @@ what to show and what to offer.
 
 ```bash
 npm ci
+node --test $(find src -name '*.test.js')   # the console's unit tests
 npm run build      # writes dist/
 npm run dev        # Vite dev server, proxies /api via the same origin in prod
 ```
