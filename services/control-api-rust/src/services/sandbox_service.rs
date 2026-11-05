@@ -446,6 +446,32 @@ fn docker_egress_proxy_url() -> String {
     }
 }
 
+/// The host names a sandbox's own egress proxy answers on.
+///
+/// A refused connection to one of these is not a destination an operator would allow or
+/// deny; it means the sandbox cannot reach its way out, which is a reachability problem
+/// and belongs in the sandbox's health, not in the alert list. Without this, one gateway
+/// sandbox that cannot forward `CONNECT` produces thousands of identical alerts a day
+/// and buries every real refusal (ADR 0069).
+pub fn own_proxy_hosts() -> Vec<String> {
+    fn host_of(url: &str) -> Option<String> {
+        let rest = url.split("://").nth(1).unwrap_or(url);
+        let host = rest.split('/').next()?.split(':').next()?;
+        if host.is_empty() {
+            None
+        } else {
+            Some(host.to_ascii_lowercase())
+        }
+    }
+    let mut hosts: Vec<String> = [openshell_proxy_url(), docker_egress_proxy_url()]
+        .iter()
+        .filter_map(|url| host_of(url))
+        .collect();
+    hosts.sort();
+    hosts.dedup();
+    hosts
+}
+
 /// The proxy URL for a sandbox whose **runtime follows its egress mode**.
 ///
 /// The two candidates are not interchangeable: `host.openshell.internal` exists

@@ -163,6 +163,14 @@ created through a different path, and a path that forgot the proxy would be a
 sandbox that is isolated and therefore useless, with nothing in the UI saying
 why.
 
+## Alerts exclude a sandbox's own proxy
+
+`alert_service` and the tree badge (`store/postgres/inventory.rs`) skip a refused
+connection whose host is one of the sandbox's own proxy hosts
+(`sandbox_service::own_proxy_hosts`). A gateway sandbox that cannot forward `CONNECT`
+refuses its own proxy thousands of times a day; as an alert it buries every real refusal
+and invites a release that cannot work (ADR 0069).
+
 ## Trust files, agent files, and where a sign-in mode acts
 
 The container is built once and never gains a mount, so everything a later mode

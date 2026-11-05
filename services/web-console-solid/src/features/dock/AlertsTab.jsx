@@ -5,9 +5,10 @@
 // muted or not, and the bell keeps its count. A row stands for one sandbox and destination with
 // its attempts on it (alertCards.js), and "Show pop-ups again" undoes "Hide all" — the
 // destinations that were hidden, ignored or allowed come back before their ten minutes are up.
-import { For, Show } from 'solid-js';
+import { For, Show, createResource } from 'solid-js';
 import AlertPopup from '../../components/AlertPopup.jsx';
 import { navigate, paths } from '../../routing.js';
+import * as trafficApi from '../../api/traffic.js';
 import { useUi } from '../../state/ui.jsx';
 import { useAlerts } from './useAlerts.js';
 
@@ -20,6 +21,12 @@ function clockTime(ms) {
 export default function AlertsTab() {
   const ui = useUi();
   const alerts = useAlerts();
+  // Inside an open window the proxy allows everything, so nothing is refused and this
+  // list is empty — which reads like "nothing is being blocked" although the policy
+  // would have refused a lot. Those requests are counted here instead (P5).
+  const [decisions] = createResource(() => trafficApi.decisions({ window: '15m' }));
+  const observed = () => (decisions()?.items || []).filter((row) => row.observed_only);
+  const observedCount = () => observed().reduce((sum, row) => sum + (row.denials || 0), 0);
   const muted = () => ui.alerts.popups() === 'off';
   const state = () => {
     const until = ui.alerts.popupEnds();
@@ -48,6 +55,13 @@ export default function AlertsTab() {
           </button>
         </span>
       </div>
+      <Show when={observedCount()}>
+        <p class="muted small">
+          <span class="mono">{observedCount()}</span> request(s) to {observed().length} destination(s)
+          were let through by an open window and would have been blocked.{' '}
+          <a href="#" onClick={(event) => { event.preventDefault(); navigate('/traffic'); }}>Traffic</a>
+        </p>
+      </Show>
       <Show
         when={alerts.cards().length}
         fallback={<p class="muted">No refused connections are waiting. Blocked destinations appear here; the bell counts them, and pop-ups are opt-in.</p>}

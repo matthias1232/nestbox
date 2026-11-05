@@ -25,7 +25,8 @@ pub async fn list(
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
         .await
         .map_err(ApiError::from)?;
-    let items = alert_store::refused_grouped(&mut scope, since, sandbox)
+    let own = crate::services::sandbox_service::own_proxy_hosts();
+    let items = alert_store::refused_grouped(&mut scope, since, sandbox, &own)
         .await
         .map_err(ApiError::from)?;
     scope.commit().await.map_err(ApiError::from)?;
@@ -42,8 +43,9 @@ pub async fn publish_if_refused(
     environment_id: Uuid,
     events: &[TelemetryEvent],
 ) {
+    let own = crate::services::sandbox_service::own_proxy_hosts();
     for event in events {
-        let Some(alert) = alert_of(event) else { continue };
+        let Some(alert) = alert_of(event, &own) else { continue };
         let value = match serde_json::to_value(&alert) {
             Ok(value) => value,
             Err(error) => {
@@ -60,10 +62,17 @@ pub async fn publish_if_refused(
 }
 
 /// The alert a refused network or DNS event stands for; `None` for anything else.
-fn alert_of(event: &TelemetryEvent) -> Option<AlertView> {
+///
+/// `own_proxies` are the sandbox's own proxy hosts: a refusal of one of them is the
+/// sandbox failing to reach its way out, not a destination awaiting an answer.
+fn alert_of(event: &TelemetryEvent, own_proxies: &[String]) -> Option<AlertView> {
+    let is_own = |host: &str| own_proxies.iter().any(|own| own.eq_ignore_ascii_case(host));
     match event {
         TelemetryEvent::Network(e) if e.decision == Decision::Deny => {
             let sandbox_id = e.sandbox_id?;
+            if is_own(&e.destination) {
+                return None;
+            }
             let port = e.port.unwrap_or(0);
             Some(view(
                 sandbox_id,
@@ -76,6 +85,9 @@ fn alert_of(event: &TelemetryEvent) -> Option<AlertView> {
         }
         TelemetryEvent::Dns(e) if e.decision == Decision::Deny => {
             let sandbox_id = e.sandbox_id?;
+            if is_own(&e.hostname) {
+                return None;
+            }
             Some(view(sandbox_id, &e.hostname, 0, "dns", "dns", e.ts))
         }
         _ => None,
@@ -130,12 +142,12 @@ mod tests {
 
     #[test]
     fn a_refused_lookup_becomes_an_alert() {
-        let alert = alert_of(&dns(Decision::Deny));
+        let alert = alert_of(&dns(Decision::Deny), &[]);
         assert_eq!(alert.map(|a| (a.host, a.channel, a.count)), Some(("bad.example.net".into(), "dns".into(), 1)));
     }
 
     #[test]
     fn an_allowed_lookup_is_no_alert() {
-        assert!(alert_of(&dns(Decision::Allow)).is_none());
+        assert!(alert_of(&dns(Decision::Allow), &[]).is_none());
     }
 }

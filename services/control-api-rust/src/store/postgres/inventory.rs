@@ -48,7 +48,10 @@ pub async fn environment_rows(
 /// groups them (`alerts::refused_grouped`) and only the unanswered groups are counted, so the
 /// badge in the tree agrees with the list and the dock. Budgets are not read here (`ram_free` and
 /// `vram_free` are `None`): the service composes them from the node budget.
-pub async fn placement_rows(scope: &mut TenantScope<'_>) -> Result<Vec<PlacementRow>, StoreError> {
+pub async fn placement_rows(
+    scope: &mut TenantScope<'_>,
+    own_proxies: &[String],
+) -> Result<Vec<PlacementRow>, StoreError> {
     let rows = sqlx::query(
         "WITH refused AS (
              SELECT e.sandbox_id,
@@ -75,21 +78,28 @@ pub async fn placement_rows(scope: &mut TenantScope<'_>) -> Result<Vec<Placement
          blocked AS (
              SELECT g.sandbox_id, count(*)::bigint AS n
                FROM grouped g
-              WHERE NOT EXISTS (
+              WHERE NOT (g.host = ANY($2))
+                AND NOT EXISTS (
                     SELECT 1 FROM traffic_windows w
                      WHERE w.environment_id = $1
                        AND (w.sandbox_id = g.sandbox_id OR w.scope = 'environment')
                        AND w.revoked_at IS NULL
                        AND (w.expires_at IS NULL OR w.expires_at > now())
-                       AND w.channel IN ('all', g.channel)
+                       AND (w.channel = 'all'
+                            OR w.channel = g.channel
+                            OR (w.channel = 'proxy' AND g.channel IN ('tunnel', 'inspected'))
+                            OR (g.channel = 'proxy' AND w.channel IN ('tunnel', 'inspected')))
                        AND w.created_at > g.last_at)
                 AND NOT EXISTS (
                     SELECT 1 FROM network_rules r
                      WHERE r.environment_id = $1
-                       AND r.sandbox_id = g.sandbox_id
-                       AND r.action = 'allow'
+                       AND (r.sandbox_id = g.sandbox_id OR r.sandbox_id IS NULL)
+                       AND (r.action = 'allow' OR r.enforcement = 'enforced')
                        AND r.enabled
-                       AND lower(r.host) = g.host
+                       AND (lower(r.host) = g.host
+                            OR (lower(r.host) LIKE '*.%'
+                                AND (g.host = substr(lower(r.host), 3)
+                                     OR g.host LIKE '%.' || substr(lower(r.host), 3))))
                        AND (r.port IS NULL OR r.port = g.port)
                        AND r.created_at > g.first_at)
               GROUP BY g.sandbox_id
@@ -131,6 +141,7 @@ pub async fn placement_rows(scope: &mut TenantScope<'_>) -> Result<Vec<Placement
           ORDER BY si.name, n.name, sb.name",
     )
     .bind(scope.environment_id())
+    .bind(own_proxies)
     .fetch_all(scope.connection())
     .await?;
 

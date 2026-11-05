@@ -48,7 +48,10 @@ pub async fn tree(
             .map_err(ApiError::from)?;
         match view {
             TreeView::Infrastructure | TreeView::Workloads => {
-                let mut rows = inventory_store::placement_rows(&mut scope)
+                let mut rows = inventory_store::placement_rows(
+                    &mut scope,
+                    &crate::services::sandbox_service::own_proxy_hosts(),
+                )
                     .await
                     .map_err(ApiError::from)?;
                 if *role >= Role::Operator {

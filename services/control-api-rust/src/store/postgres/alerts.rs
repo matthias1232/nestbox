@@ -22,6 +22,7 @@ pub async fn refused_grouped(
     scope: &mut TenantScope<'_>,
     since: DateTime<Utc>,
     sandbox: Option<Uuid>,
+    own_proxies: &[String],
 ) -> Result<Vec<AlertView>, StoreError> {
     let sql = "WITH base AS (
             SELECT e.sandbox_id,
@@ -60,8 +61,10 @@ pub async fn refused_grouped(
              GROUP BY sandbox_id, sandbox_name, lower(host), port, channel
          )
          SELECT g.*
+           -- A refusal of the sandbox's own proxy is not a destination to answer.
            FROM grouped g
-          WHERE NOT EXISTS (
+          WHERE NOT (g.host = ANY($5))
+            AND NOT EXISTS (
                 SELECT 1 FROM traffic_windows w
                  WHERE w.environment_id = $1
                    AND (w.sandbox_id = g.sandbox_id OR w.scope = 'environment')
@@ -101,6 +104,7 @@ pub async fn refused_grouped(
         .bind(since)
         .bind(sandbox)
         .bind(MAX_ALERTS)
+        .bind(own_proxies)
         .fetch_all(scope.connection())
         .await?;
 
