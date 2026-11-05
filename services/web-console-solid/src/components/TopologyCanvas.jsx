@@ -70,9 +70,26 @@ export default function TopologyCanvas(props) {
       if (!touched()) fitView();
     };
     measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(view);
-    onCleanup(() => observer.disconnect());
+  });
+
+  // The stage element only exists while there is something to draw, so the
+  // observer cannot be attached at mount: attach it once the element appears
+  // (and only once), and disconnect it with the component.
+  let observer = null;
+  createEffect(() => {
+    props.nodes;
+    if (view && !observer) {
+      const measure = () => {
+        setBox({ w: Math.max(view.clientWidth, 200), h: height() });
+        if (!touched()) fitView();
+      };
+      observer = new ResizeObserver(measure);
+      observer.observe(view);
+    }
+  });
+  onCleanup(() => {
+    if (observer) observer.disconnect();
+    observer = null;
   });
 
   createEffect(() => {
