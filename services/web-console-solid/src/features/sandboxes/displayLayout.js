@@ -302,6 +302,68 @@ export function setMode(layout, mode) {
   return { ...layout, mode };
 }
 
+/**
+ * A stable key of the geometry: two layouts with the same key are the same screen.
+ *
+ * Ids and names are part of it, because they are part of what is written back;
+ * `primary` and `mode` are not, because neither moves a pixel.
+ */
+export function footprint(layout) {
+  const monitors = Array.isArray(layout?.monitors) ? layout.monitors : [];
+  return monitors
+    .map((monitor) => `${monitor.id}@${monitor.x},${monitor.y},${monitor.width},${monitor.height}`)
+    .join(';');
+}
+
+/**
+ * The same arrangement, scaled to a framebuffer of `width` × `height`.
+ *
+ * This is what `follow` means: the picture is the window, so the screen is the
+ * window's size and every monitor keeps its share of the area (U10d). Edges are
+ * scaled per axis from the current bounding box, so monitors that touched before
+ * still touch, nothing overlaps, and the outer box is exactly the new size — no
+ * letterbox, no gap, no monitor squeezed below `MIN_SIDE`.
+ *
+ * @returns `{ ok: true, layout }`, or `{ ok: false, reason }` with the first rule
+ *   the window breaks, in the same words the sidebar and the server use.
+ */
+export function fitToSize(layout, width, height) {
+  const monitors = Array.isArray(layout?.monitors) ? layout.monitors : [];
+  if (monitors.length === 0) return { ok: false, reason: 'There is no monitor to fit.' };
+  const box = bounds(monitors);
+  if (!(box.width > 0) || !(box.height > 0)) return { ok: false, reason: 'The layout has no area to fit.' };
+
+  const w = Math.round(Number(width) || 0);
+  const h = Math.round(Number(height) || 0);
+  if (w < MIN_SIDE || h < MIN_SIDE) {
+    return {
+      ok: false,
+      reason: `This window is ${w}×${h}; a monitor needs at least ${MIN_SIDE} px on each side.`,
+    };
+  }
+
+  const scaleX = w / box.width;
+  const scaleY = h / box.height;
+  const edgeX = (x) => Math.round((x - box.left) * scaleX);
+  const edgeY = (y) => Math.round((y - box.top) * scaleY);
+  const fitted = monitors.map((monitor) => {
+    const x = edgeX(monitor.x);
+    const y = edgeY(monitor.y);
+    return {
+      ...monitor,
+      x,
+      y,
+      width: edgeX(monitor.x + monitor.width) - x,
+      height: edgeY(monitor.y + monitor.height) - y,
+    };
+  });
+
+  const next = { ...layout, monitors: fitted };
+  const problems = validate(next);
+  if (problems.length > 0) return { ok: false, reason: problems[0] };
+  return { ok: true, layout: next };
+}
+
 /** The live counters under the arrangement: size, count, area and the limits that are hit. */
 export function totals(layout) {
   const monitors = Array.isArray(layout?.monitors) ? layout.monitors : [];

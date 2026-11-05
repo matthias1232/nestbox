@@ -228,8 +228,8 @@
   font-family: var(--mono);
 }
 
-/* The picture keeps its 70vh in a panel (less the status line, which belongs under
- * the picture and must stay visible) and takes the window in a pop-out. */
+/* The picture keeps its measured height in a panel (less the status line, which
+ * belongs under the picture) and takes the window in a pop-out. */
 
 .vnc-main .desktop-screen {
   margin: 0;
@@ -238,4 +238,30 @@
 
 .vnc-main .desktop-screen.full {
   height: auto;
+}
+
+/* `follow` has no letterbox: the desktop is resized to this box, so until it has
+ * caught up the frame clips the picture instead of scaling or centring it. The
+ * canvas is a block element, because an inline one leaves a baseline gap and the
+ * page below it scrolls (A05). */
+.vnc-main .desktop-screen {
+  overflow: hidden;
+  line-height: 0;
+}
+
+.vnc-main .desktop-screen canvas {
+  display: block;
+}
+
+/* In a pop-out the status line is there when it is looked for and out of the way
+ * when it is not: the picture is the point (A05). */
+.ws-popout .vnc-status {
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.ws-popout .vnc-main:hover .vnc-status,
+.ws-popout .vnc-main:focus-within .vnc-status,
+.ws-popout .vnc-status:focus-within {
+  opacity: 1;
 }

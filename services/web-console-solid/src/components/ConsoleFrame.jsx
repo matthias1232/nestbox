@@ -4,7 +4,7 @@
 // Props: sandbox, role?, control?, mode?, onMode?(mode), onPopOut?(mode, tab).
 // The shared-tab strip (presence dots, +, close for me / for all) stays inside TerminalTab, which
 // owns the tab state and the WebSocket; the frame owns the mode, the font and the toolbar.
-import { Show, createMemo, createSignal, lazy } from 'solid-js';
+import { Show, createMemo, createSignal, lazy, onCleanup, onMount } from 'solid-js';
 import Segmented from './Segmented.jsx';
 import IconButton from './IconButton.jsx';
 import { useUi } from '../state/ui.jsx';
@@ -53,6 +53,13 @@ export default function ConsoleFrame(props) {
     if (mode() === 'desktop' && desk()) desk().fullscreen();
     else frame?.requestFullscreen?.();
   }
+
+  // Going fullscreen changes the box the picture has, and not every browser sends a
+  // window resize for it. The desktop measures itself again, so `follow` gets the
+  // size the person can actually see (A05).
+  const refit = () => desk()?.refit?.();
+  onMount(() => document.addEventListener('fullscreenchange', refit));
+  onCleanup(() => document.removeEventListener('fullscreenchange', refit));
 
   function popOut() {
     if (props.onPopOut) return props.onPopOut(mode(), term()?.activeTab?.());

@@ -24,6 +24,16 @@
 // framebuffer pixels by `monitorView.js` — one VNC connection either way, because
 // the sandbox has one framebuffer and VNC sends all of it. The layout itself comes
 // from `useDisplay.js` and is edited in the sidebar's Display section.
+//
+// Scaling `follow` (A05): the desktop takes this window's size. The picture is the
+// box, so the framebuffer is the box, so there is no letterbox and no scrollbar.
+// The console owns the timing — a `ResizeObserver` on the box, 400 ms (`FOLLOW_MS`)
+// of quiet, then noVNC is asked for a SetDesktopSize — because the browser window
+// is not the only thing that moves the picture: the sidebar and the dock do too.
+// What the screen then has is written back as the display layout, so a restart
+// brings the desktop back at the size the person was using. An explicit preset or a
+// resized monitor ends follow and says so (`FOLLOW_OFF_NOTE`); a view-only stream
+// cannot resize anything and is scaled instead (`effectiveScaling`).
 import { Show, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
 import RFB from '@novnc/novnc/lib/rfb';
 import * as deck from '../../api/deck.js';
@@ -33,7 +43,7 @@ import { desktopPath } from '../../routing.js';
 import { useUi } from '../../state/ui.jsx';
 import VncSidebar, { VncStatus } from '../../components/VncSidebar.jsx';
 import MonitorTabs from '../../components/MonitorTabs.jsx';
-import { DEFAULTS, applyOptions, sanitizeOptions, sendCombo, withSticky } from './vncOptions.js';
+import { DEFAULTS, FOLLOW_MS, FOLLOW_OFF_NOTE, applyOptions, canFollow, effectiveScaling, followOff, requestFollowSize, sanitizeOptions, sendCombo, withSticky } from './vncOptions.js';
 import { useDisplay } from './useDisplay.js';
 import { showAll, showMonitor } from './monitorView.js';
 import { PRESETS, monitorSize } from './displayLayout.js';
@@ -48,6 +58,9 @@ export default function DesktopTab(props) {
   let sizeObserver = null;
   let cropObserver = null;
   let fillObserver = null;
+  let followObserver = null;
+  let followTimer = null;
+  let wantedBox = null;
   let cropFrame = 0;
   const [state, setState] = createSignal('idle');
   const [reason, setReason] = createSignal(null);
@@ -61,6 +74,10 @@ export default function DesktopTab(props) {
   // viewport (`70vh`) ignores the toolbar above it and the dock below, so the page
   // scrolls and the screen the operator came to look at is half out of sight.
   const [fillHeight, setFillHeight] = createSignal(null);
+  // Fullscreen puts the picture on the whole screen: the measured height would
+  // freeze it at the size it had before, so the tab switches to filling instead.
+  const [wholeScreen, setWholeScreen] = createSignal(false);
+  const wholeWindow = () => props.fullWindow === true || wholeScreen();
   // The live connection is a signal too, because the crop has to re-run when the
   // stream is replaced: a plain variable would leave the new client unconfigured.
   const [client, setClient] = createSignal(null);
@@ -104,9 +121,17 @@ export default function DesktopTab(props) {
     const canvas = screen?.querySelector('canvas');
     const width = rfb?._display?.width || Number(canvas?.getAttribute('width')) || 0;
     const height = rfb?._display?.height || Number(canvas?.getAttribute('height')) || 0;
+    const before = size();
     setSize(width > 0 && height > 0 ? { width, height } : null);
     // The framebuffer arriving is also when a crop first has something to crop.
     if (activeMonitor()) recrop();
+    // Follow: the screen has this size now, so this is the layout. Recording it is
+    // what keeps the desktop from jumping back at the next start — a VNC-side resize
+    // is not a `PUT`, and the sandbox only remembers a layout it was told about.
+    const changed = width > 0 && height > 0 && (before?.width !== width || before?.height !== height);
+    if (changed && canFollow(options(), { connected: state() === 'open', monitor: activeMonitor() })) {
+      display.follow(width, height);
+    }
   }
 
   // The box a cropped monitor is fitted into: the picture area, not the canvas,
@@ -130,6 +155,19 @@ export default function DesktopTab(props) {
     });
   }
 
+  /**
+   * Back to the whole framebuffer after a monitor crop, without scaling it.
+   *
+   * Dropping the clip first takes the crop's viewport offset with it, then clipping
+   * again fits the box. `showAll` would turn scaling on, which is exactly the
+   * letterbox follow exists to avoid: the desktop is resized to the box instead.
+   */
+  function resetCrop(live) {
+    live.clipViewport = false;
+    live.scaleViewport = false;
+    live.clipViewport = true;
+  }
+
   // The box changes when the window resizes, the sidebar collapses or the tab strip
   // grows, and a cropped monitor has to be refitted every time.
   function watchCrop(on) {
@@ -141,6 +179,69 @@ export default function DesktopTab(props) {
       cropObserver = null;
     }
   }
+
+  /** The size the picture has room for, which is the size follow asks the desktop for. */
+  function followBox() {
+    return { w: Math.round(screen?.clientWidth || 0), h: Math.round(screen?.clientHeight || 0) };
+  }
+
+  /**
+   * Ask the desktop for the picture's size once the picture has been still for
+   * `FOLLOW_MS`.
+   *
+   * One request per settled resize, not per observer callback: a window drag is
+   * dozens of boxes and only the last one matters. The same size twice is not
+   * asked for twice, so a crop re-run or a sidebar toggle that leaves the box
+   * unchanged costs nothing.
+   */
+  function scheduleFollow() {
+    if (followTimer !== null) clearTimeout(followTimer);
+    followTimer = setTimeout(() => {
+      followTimer = null;
+      if (!canFollow(options(), { connected: state() === 'open', monitor: activeMonitor() })) return;
+      const box = followBox();
+      if (!(box.w > 0) || !(box.h > 0)) return;
+      if (wantedBox && wantedBox.w === box.w && wantedBox.h === box.h) return;
+      wantedBox = box;
+      requestFollowSize(client());
+    }, FOLLOW_MS);
+  }
+
+  // The picture is the target, so its own box is what is watched: the window
+  // resizing, the sidebar collapsing and the dock opening all end here.
+  function watchFollow() {
+    if (followObserver || typeof ResizeObserver === 'undefined' || !screen) return;
+    followObserver = new ResizeObserver(scheduleFollow);
+    followObserver.observe(screen);
+  }
+
+  /**
+   * An explicit size wins over follow.
+   *
+   * A preset, an added, removed or rotated monitor is a decision about the screen;
+   * follow would undo it at the next resize. Turning it off here is what keeps the
+   * two from fighting, and the note says which one won.
+   */
+  function stopFollow() {
+    const patch = followOff(options());
+    if (!patch) return;
+    setOptions(patch);
+    setNote(FOLLOW_OFF_NOTE);
+  }
+
+  // Every display action the panel offers, with the ones that change the geometry
+  // wrapped so they end follow first.
+  const explicit = (action) => (...args) => {
+    stopFollow();
+    return action(...args);
+  };
+  const displayActions = {
+    ...display,
+    add: explicit(display.add),
+    remove: explicit(display.remove),
+    resize: explicit(display.resize),
+    rotate: explicit(display.rotate),
+  };
 
   function cancelReconnect() {
     if (retryTimer !== null) {
@@ -189,6 +290,8 @@ export default function DesktopTab(props) {
   function connect() {
     disconnect();
     manualClose = false;
+    // A new stream asks for this window's size itself; nothing has been asked yet.
+    wantedBox = null;
     if (!running()) return;
     setNote(null);
     setReason(null);
@@ -262,6 +365,14 @@ export default function DesktopTab(props) {
     // Shared mode is a handshake and view only is the server's decision: both
     // need the stream opened again.
     const reopens = ('shared' in patch && patch.shared !== before.shared) || ('viewOnly' in patch && patch.viewOnly !== before.viewOnly);
+    // Picking follow means "now": ask for this window's size instead of waiting for
+    // the next resize to come along. The note that said follow was off is no longer
+    // true, so it goes.
+    if (patch.scaling === 'follow') {
+      if (note() === FOLLOW_OFF_NOTE) setNote(null);
+      wantedBox = null;
+      scheduleFollow();
+    }
     if (reopens && running()) connect();
   }
 
@@ -329,6 +440,7 @@ export default function DesktopTab(props) {
   // A monitor tab is always fitted and never asks the desktop to change its
   // resolution — a remote resize would change the framebuffer the crop is a
   // window onto. Everything else uses the person's own scaling option.
+  let cropped = false;
   createEffect(() => {
     const live = client();
     // Read the layout revision so an apply (ours or an agent's) re-crops at once.
@@ -336,35 +448,79 @@ export default function DesktopTab(props) {
     const monitor = activeMonitor();
     const wanted = options();
     if (!live) return;
+    // A monitor tab is a crop of the one framebuffer, and a view-only stream may
+    // not ask the desktop for anything: both scale instead of following.
+    const scaling = monitor ? 'none' : effectiveScaling(wanted);
     if (monitor) {
-      applyOptions(live, { ...wanted, scaling: 'none' });
+      applyOptions(live, { ...wanted, scaling });
       showMonitor(live, monitor, screenBox());
     } else {
-      applyOptions(live, wanted);
-      if (wanted.scaling !== 'none') showAll(live);
+      applyOptions(live, { ...wanted, scaling });
+      // Leaving a monitor tab: the offset the crop left in noVNC's display has to
+      // go with it, and `showAll` would turn scaling on — the letterbox follow
+      // exists to avoid.
+      if (cropped && scaling !== 'local') resetCrop(live);
+      if (scaling === 'local') showAll(live);
     }
+    cropped = Boolean(monitor);
     screen?.classList.toggle('cropped', Boolean(monitor));
     watchCrop(Boolean(monitor));
   });
 
-  // Everything from the picture's own top edge to the bottom of the window, less a
-  // margin for the status line. Measured, because the tab strip, the toolbar and the
-  // dock all move that edge; a fixed `70vh` cannot know about any of them.
+  // The bottom of the box this page scrolls in: `.cc-content` in the shell, the
+  // body in a pop-out. The picture may use everything above it — a guessed number
+  // of pixels below it is what made the page scroll.
+  function scrollBottom(element) {
+    let node = element?.parentElement;
+    while (node) {
+      const overflow = typeof getComputedStyle === 'function' ? getComputedStyle(node).overflowY : '';
+      if ((overflow === 'auto' || overflow === 'scroll') && node.clientHeight > 0) {
+        return node.getBoundingClientRect().bottom;
+      }
+      node = node.parentElement;
+    }
+    return window.innerHeight;
+  }
+
+  // Everything from the picture's own top edge to the bottom of the box it sits in,
+  // less what stays under it (the status line and the gap). Measured, because the
+  // tab strip, the toolbar and the dock all move that edge.
   function measureFill() {
-    if (props.fullWindow || !screen) {
+    if (wholeWindow() || !screen) {
       setFillHeight(null);
       return;
     }
     const top = screen.getBoundingClientRect().top;
-    const room = Math.round(window.innerHeight - top - 56);
+    const status = screen.parentElement?.querySelector('.vnc-status');
+    const below = (status?.offsetHeight || 0) + 8;
+    const room = Math.round(scrollBottom(screen) - top - below);
     setFillHeight(room > 320 ? room : 320);
   }
+
+  // Fullscreen needs no measurement: the picture is the screen, and follow asks the
+  // desktop for exactly that size.
+  function onFullscreenChange() {
+    const element = document.fullscreenElement;
+    setWholeScreen(Boolean(screen) && Boolean(element) && (element === screen || element.contains(screen)));
+    measureFill();
+  }
+
+  // Something above the picture appearing or going (monitor tabs, a note) moves its
+  // top edge without changing its parent's size, so the observer below cannot see
+  // it. A frame later, because the new strip has to be laid out first.
+  createEffect(() => {
+    monitors().length;
+    note();
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(measureFill);
+  });
 
   onMount(() => {
     connect();
     loadBrowser();
     measureFill();
+    watchFollow();
     window.addEventListener('resize', measureFill);
+    document.addEventListener('fullscreenchange', onFullscreenChange);
     if (typeof ResizeObserver !== 'undefined' && screen?.parentElement) {
       fillObserver = new ResizeObserver(measureFill);
       fillObserver.observe(screen.parentElement);
@@ -380,17 +536,25 @@ export default function DesktopTab(props) {
       power,
       connect,
       disconnect,
+      refit: measureFill,
     });
   });
   onCleanup(() => {
     disconnect();
     cancelReconnect();
     window.removeEventListener('resize', measureFill);
+    document.removeEventListener('fullscreenchange', onFullscreenChange);
     fillObserver?.disconnect();
     fillObserver = null;
     if (cropFrame) cancelAnimationFrame(cropFrame);
     cropObserver?.disconnect();
     cropObserver = null;
+    followObserver?.disconnect();
+    followObserver = null;
+    if (followTimer !== null) {
+      clearTimeout(followTimer);
+      followTimer = null;
+    }
   });
 
   // One tab per monitor, remembered per sandbox; a pop-out pins one instead.
@@ -399,16 +563,20 @@ export default function DesktopTab(props) {
     ui.console.setMonitor(props.sandbox.id, id);
   }
 
+  // A window of its own, at the size the screen actually has: a desktop that opens
+  // at 1440×900 and has to be dragged and maximised first is not a pop-out.
   function popOut(id) {
+    const wide = window.screen?.availWidth || 1440;
+    const high = window.screen?.availHeight || 900;
     window.open(
       environmentUrl(desktopPath(props.sandbox.id, id)),
       `nb-desk-${props.sandbox.id}-${id}`,
-      'popup,width=1440,height=900',
+      `popup,width=${wide},height=${high},left=0,top=0`,
     );
   }
 
   return (
-    <section class={`tab-panel ${props.fullWindow ? 'desktop-fill' : ''}`}>
+    <section class={`tab-panel ${wholeWindow() ? 'desktop-fill' : ''}`}>
       <Show when={!running()}><p class="muted">The sandbox is not running.</p></Show>
       <Show when={note()}><p class="notice">{note()}</p></Show>
       <Show when={monitors().length > 0 && !props.fixedMonitor}>
@@ -417,13 +585,13 @@ export default function DesktopTab(props) {
           active={activeId()}
           presets={PRESETS}
           onSelect={chooseTab}
-          onAdd={(spec) => display.add(spec)}
+          onAdd={(spec) => displayActions.add(spec)}
           onRename={(id, name) => display.rename(id, name)}
-          onResize={(id, width, height) => display.resize(id, width, height)}
+          onResize={(id, width, height) => displayActions.resize(id, width, height)}
           onPrimary={(id) => display.primary(id)}
           onPopOut={popOut}
           onRemove={(id) => {
-            display.remove(id);
+            displayActions.remove(id);
             if (activeId() === id) chooseTab('all');
           }}
         />
@@ -453,9 +621,11 @@ export default function DesktopTab(props) {
           running={running()}
           busy={busy()}
           clipboard={clipboard()}
-          display={display}
+          display={displayActions}
           monitors={monitors()}
           activeMonitor={activeId()}
+          popout={props.fullWindow === true}
+          following={canFollow(options(), { connected: state() === 'open', monitor: activeMonitor() })}
           onSelectMonitor={chooseTab}
           onSendClipboard={clipboardSend}
           onSendKey={sendKey}
@@ -466,7 +636,7 @@ export default function DesktopTab(props) {
         />
         <div class="vnc-main">
           <div
-            class={`desktop-screen ${props.fullWindow ? 'full' : ''}`}
+            class={`desktop-screen ${wholeWindow() ? 'full' : ''}`}
             ref={screen}
             style={fillHeight() ? { height: `${fillHeight()}px` } : undefined}
           />
@@ -474,6 +644,7 @@ export default function DesktopTab(props) {
             state={state()}
             size={shownSize()}
             quality={options().quality}
+            scaling={effectiveScaling(options())}
             reason={reason()}
             retryIn={retryIn()}
             onReconnect={connect}

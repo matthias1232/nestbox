@@ -25,6 +25,11 @@ Every command prints exactly one JSON line. A failure prints
 The applied layout is remembered in `$HOME/.config/nestbox-display.json`, which
 is the persistent agent home: it survives a reconnect, a restart and a recreate,
 and `nestbox-desktop` re-applies it before the desktop starts.
+
+That file is a **start-time record and nothing more**. A viewer can resize the
+framebuffer itself (noVNC's `resizeSession` sends SetDesktopSize), so after the
+desktop is up the screen is the truth and the file may only supply names and the
+stamp while it still describes that screen.
 """
 
 from __future__ import annotations
@@ -114,6 +119,97 @@ def parse_layout(text: str) -> dict:
     else:
         parsed = monitors
     return {"mode": data.get("mode"), "monitors": parsed}
+
+
+def fit_monitors(
+    monitors: list, framebuffer: tuple[int, int], saved: dict | None = None
+) -> list[dict]:
+    """The monitors as the screen really shows them, for a framebuffer of this size.
+
+    A VNC client can resize the framebuffer itself — noVNC's `resizeSession` sends
+    SetDesktopSize — and Xvnc then keeps the RandR monitors it had, which are now
+    larger than the screen they sit on. The framebuffer is what the person sees, so
+    it wins: a monitor that no longer fits is gone, and a set that does not cover
+    the framebuffer exactly becomes the one screen the framebuffer is.
+
+    One screen keeps its name: it is the monitor that was there, resized. The screen
+    carries the name when it is one of ours (`NB-*`); otherwise the saved layout's
+    single monitor supplies it, so an operator's `Desk` is not renamed to `VNC-0` by
+    a window resize. A name of `NB-ALL` still says `stretched`.
+    """
+    width, height = int(framebuffer[0]), int(framebuffer[1])
+    if width <= 0 or height <= 0:
+        return []
+
+    inside = []
+    for monitor in monitors:
+        if not isinstance(monitor, dict):
+            continue
+        if not monitor.get("width") or not monitor.get("height"):
+            continue
+        x, y = monitor.get("x"), monitor.get("y")
+        if not isinstance(x, int) or not isinstance(y, int):
+            continue
+        if x < 0 or y < 0 or x + monitor["width"] > width or y + monitor["height"] > height:
+            continue
+        inside.append(dict(monitor))
+
+    if inside:
+        left, top, box_width, box_height = bounding_box(inside)
+        if left == 0 and top == 0 and box_width == width and box_height == height:
+            return inside
+
+    only = monitors[0] if len(monitors) == 1 and isinstance(monitors[0], dict) else {}
+    remembered = (saved or {}).get("monitors")
+    previous = (
+        remembered[0]
+        if isinstance(remembered, list) and len(remembered) == 1 and isinstance(remembered[0], dict)
+        else {}
+    )
+    name = only.get("name") if isinstance(only.get("name"), str) else None
+    identifier = only.get("id") if isinstance(only.get("id"), str) else None
+    if not (name or "").startswith(MONITOR_PREFIX):
+        previous_name = previous.get("name") if isinstance(previous.get("name"), str) else None
+        previous_id = previous.get("id") if isinstance(previous.get("id"), str) else None
+        name = previous_name or name
+        identifier = previous_id or identifier
+    return [
+        {
+            "id": identifier or "m1",
+            "name": name or "Monitor 1",
+            "width": width,
+            "height": height,
+            "x": 0,
+            "y": 0,
+            "primary": True,
+        }
+    ]
+
+
+def state_describes(saved: dict | None, monitors: list) -> bool:
+    """Whether the saved layout is the screen that is on it right now.
+
+    The state file is a **start-time record**: `nestbox-desktop` applies it once when
+    the desktop starts. Afterwards it may only supply a monitor's name and the
+    `applied_at` stamp, and only while it still describes the screen. A stamp for a
+    layout that is no longer there would tell the console a lie about who changed
+    the display, and a name for a monitor that moved would name the wrong screen.
+    """
+    if not isinstance(saved, dict):
+        return False
+    saved_monitors = saved.get("monitors")
+    if not isinstance(saved_monitors, list) or len(saved_monitors) != len(monitors):
+        return False
+
+    def key(monitor: dict) -> tuple | None:
+        values = (monitor.get("width"), monitor.get("height"), monitor.get("x"), monitor.get("y"))
+        return values if all(isinstance(value, int) for value in values) else None
+
+    on_screen = [key(monitor) for monitor in monitors]
+    remembered = [key(monitor) for monitor in saved_monitors if isinstance(monitor, dict)]
+    if len(remembered) != len(on_screen) or any(entry is None for entry in on_screen + remembered):
+        return False
+    return sorted(on_screen) == sorted(remembered)
 
 
 def bounding_box(monitors: list) -> tuple[int, int, int, int]:
@@ -575,20 +671,24 @@ def _completed(command: list[str], check: bool = True) -> subprocess.CompletedPr
 def read_layout() -> dict:
     """The layout the X server currently has, plus when it was last applied.
 
-    RandR knows the monitors but not their names or which one is primary for the
-    operator, so the saved layout supplies those when it still matches the
-    geometry on screen.
+    The **screen is the truth**. The state file is only a start-time record:
+    `nestbox-desktop` applies it once when the desktop starts, and after that it may
+    only supply names and the stamp — and only while it still describes the screen
+    (`state_describes`). A VNC client can resize the framebuffer behind the tool's
+    back, and reading the old layout back over it would undo the person's resize at
+    the next command. That is the conflict this rule ends.
     """
     screen = parse_xrandr(xrandr(["--query"]))
-    monitors = parse_monitors(xrandr(["--listmonitors"]))
+    framebuffer = tuple(screen["screen"]["current"])
+    saved = load_state()
+    monitors = fit_monitors(parse_monitors(xrandr(["--listmonitors"])), framebuffer, saved)
     if not monitors:
         raise Failure("xrandr reports no monitor")
 
-    saved = load_state()
-    saved_monitors = saved.get("monitors") if saved else None
+    known = saved if state_describes(saved, monitors) else None
     by_geometry = {}
-    if isinstance(saved_monitors, list):
-        for monitor in saved_monitors:
+    if known:
+        for monitor in known["monitors"]:
             if isinstance(monitor, dict):
                 key = (monitor.get("width"), monitor.get("height"), monitor.get("x"), monitor.get("y"))
                 by_geometry[key] = monitor
@@ -597,26 +697,26 @@ def read_layout() -> dict:
     for index, monitor in enumerate(monitors):
         saved_monitor = by_geometry.get(
             (monitor["width"], monitor["height"], monitor["x"], monitor["y"])
-        )
+        ) or {}
         entry = {
-            "id": (saved_monitor or {}).get("id") or f"m{index + 1}",
-            "name": (saved_monitor or {}).get("name") or f"Monitor {index + 1}",
+            "id": saved_monitor.get("id") or monitor.get("id") or f"m{index + 1}",
+            "name": saved_monitor.get("name") or monitor.get("name") or f"Monitor {index + 1}",
             "width": monitor["width"],
             "height": monitor["height"],
             "x": monitor["x"],
             "y": monitor["y"],
         }
-        if monitor["primary"] or (saved_monitor or {}).get("primary"):
+        if monitor.get("primary") or saved_monitor.get("primary"):
             entry["primary"] = True
         layout_monitors.append(entry)
 
-    stretched = len(monitors) == 1 and monitors[0]["name"] == STRETCHED_NAME
+    stretched = len(layout_monitors) == 1 and layout_monitors[0]["name"] == STRETCHED_NAME
     layout = {
         "mode": MODE_STRETCHED if stretched else MODE_SEPARATE,
         "monitors": layout_monitors,
-        "framebuffer": list(screen["screen"]["current"]),
-        "applied_at": (saved or {}).get("applied_at"),
-        "applied_by": (saved or {}).get("applied_by"),
+        "framebuffer": list(framebuffer),
+        "applied_at": (known or {}).get("applied_at"),
+        "applied_by": (known or {}).get("applied_by"),
     }
     return layout
 

@@ -16,6 +16,8 @@ import {
   bounds,
   defaultLayout,
   describeApplied,
+  fitToSize,
+  footprint,
   modeLabel,
   monitorSize,
   moveMonitor,
@@ -270,3 +272,82 @@ function reviewTouch(first, second) {
   return (vertical && (first.x + first.width === second.x || second.x + second.width === first.x))
     || (horizontal && (first.y + first.height === second.y || second.y + second.height === first.y));
 }
+
+test('follow fits one monitor exactly to the window, with no letterbox', () => {
+  const fitted = fitToSize(defaultLayout(), 1280, 800);
+  assert.equal(fitted.ok, true);
+  assert.equal(fitted.layout.monitors[0].width, 1280);
+  assert.equal(fitted.layout.monitors[0].height, 800);
+  assert.equal(fitted.layout.monitors[0].x, 0);
+  assert.equal(fitted.layout.monitors[0].y, 0);
+  assert.deepEqual(validate(fitted.layout), []);
+  // The id and the name are the person's, not the window's.
+  assert.equal(fitted.layout.monitors[0].id, 'm1');
+  assert.equal(fitted.layout.mode, MODE_SEPARATE);
+});
+
+test('follow keeps an arrangement, scaled to the window and still tiling it', () => {
+  const layout = layoutOf(MODE_SEPARATE, [monitor('m1', 1440, 900, 0, 0), monitor('m2', 1920, 900, 1440, 0)]);
+  const fitted = fitToSize(layout, 1600, 800);
+  assert.equal(fitted.ok, true);
+  const [first, second] = fitted.layout.monitors;
+  assert.deepEqual(bounds(fitted.layout.monitors), { left: 0, top: 0, width: 1600, height: 800, right: 1600, bottom: 800 });
+  // Same proportions, same neighbours, no gap and no overlap.
+  assert.equal(first.x, 0);
+  assert.equal(second.x, first.width);
+  assert.equal(second.width + second.x, 1600);
+  assert.equal(first.height, 800);
+  assert.equal(second.height, 800);
+  assert.equal(reviewOverlap(first, second), false);
+  assert.equal(reviewTouch(first, second), true);
+  assert.deepEqual(validate(fitted.layout), []);
+  // The share of the width stays: 1440:1920 of 1600 is 686:914.
+  assert.equal(first.width, 686);
+  assert.equal(second.width, 914);
+});
+
+test('follow fits two rows and keeps them touching', () => {
+  const layout = layoutOf(MODE_SEPARATE, [monitor('m1', 1920, 1080, 0, 0), monitor('m2', 1920, 1080, 0, 1080)]);
+  const fitted = fitToSize(layout, 1280, 800);
+  assert.equal(fitted.ok, true);
+  const [top, bottom] = fitted.layout.monitors;
+  assert.equal(top.y, 0);
+  assert.equal(top.height, 400);
+  assert.equal(bottom.y, 400);
+  assert.equal(bottom.height, 400);
+  assert.equal(reviewTouch(top, bottom), true);
+  assert.deepEqual(validate(fitted.layout), []);
+});
+
+test('a window too small for the arrangement is refused with the rule it breaks', () => {
+  const three = layoutOf(MODE_SEPARATE, [
+    monitor('m1', 1920, 1080, 0, 0),
+    monitor('m2', 1920, 1080, 1920, 0),
+    monitor('m3', 1920, 1080, 3840, 0),
+  ]);
+  const fitted = fitToSize(three, 600, 400);
+  assert.equal(fitted.ok, false);
+  assert.match(fitted.reason, /320/);
+  assert.equal(fitToSize(defaultLayout(), 200, 200).ok, false);
+  assert.equal(fitToSize(layoutOf(MODE_SEPARATE, []), 1280, 800).ok, false);
+  assert.equal(fitToSize(null, 1280, 800).ok, false);
+});
+
+test('follow never leaves the layout off the framebuffer', () => {
+  // Monitors that start away from the origin are shifted by the tool; the fit is
+  // computed from the bounding box, so a click in the picture lands on the same
+  // monitor after a resize.
+  const layout = layoutOf(MODE_SEPARATE, [monitor('m1', 1000, 800, 200, 100), monitor('m2', 1000, 800, 1200, 100)]);
+  const fitted = fitToSize(layout, 1000, 500);
+  assert.equal(fitted.ok, true);
+  assert.equal(fitted.layout.monitors[0].x, 0);
+  assert.equal(fitted.layout.monitors[0].y, 0);
+  assert.equal(fitted.layout.monitors[0].width + fitted.layout.monitors[1].width, 1000);
+});
+
+test('the footprint is the geometry, not the names', () => {
+  const layout = defaultLayout();
+  assert.equal(footprint(layout), footprint({ ...layout, monitors: [{ ...layout.monitors[0], name: 'Desk' }] }));
+  assert.notEqual(footprint(layout), footprint(fitToSize(layout, 1280, 800).layout));
+  assert.equal(footprint(null), '');
+});
