@@ -1,0 +1,15 @@
+# web-console-solid/scripts — dev tools that are not part of the bundle
+
+Developer scripts: they check the documentation, copy vendor assets, and drive one real
+headless Chromium against a running console. Nothing here is imported by `src/` or shipped.
+
+| File | What it does |
+|---|---|
+| `smoke.mjs` | The clicking smoke suite: signs in once, opens the `default` data center, runs the scenarios over CDP, and reports PASS/FAIL per step plus a screenshot under `/tmp/cc-smoke/`. |
+| `smoke-scenarios.json` | The scenarios `smoke.mjs` runs: `{ name, path, wait?, login?, note?, steps }`, one step per action or assertion. `note` is a comment for a reader and is ignored by the runner. A scenario that needs a refusal creates it with an `eval` against `POST /api/v1/telemetry/ingest` (session cookie + CSRF token), because no console page refuses a destination on demand; scenario 21 and 22 do that with a random host per run. |
+| `shot.mjs` | One page as a PNG, with its visible text, requests, exceptions and console errors. |
+| `check-help.mjs` | Validates `public/help/*.md` and writes `public/help/index.json`. |
+| `copy-docs.mjs` | Copies the Swagger UI and ReDoc bundles into `dist/`. |
+
+Rules: a scenario asserts what the contract says (route, visible label, selector), never repairs
+a page, and runs before `20-member`, which keeps the member session it signs in with.
