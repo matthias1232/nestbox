@@ -21,6 +21,7 @@ use crate::domain::telemetry::{
 };
 use crate::error::{ApiError, ErrorCode};
 use crate::store::TenantScope;
+use crate::store::postgres::egress::sandbox_scope;
 use crate::store::postgres::telemetry as store;
 use crate::store::postgres::traffic_bodies;
 
@@ -240,9 +241,11 @@ pub async fn ingest(ctx: &ServiceContext, event: TelemetryEvent) -> Result<Uuid,
 ///    a resolvable token may speak for one. Every failure is the same 401, so a
 ///    probe cannot tell "unknown node" from "wrong token".
 /// 2. **Refuse an oversized batch** before a single row is written.
-/// 3. **Check the tenant.** The environment must exist and every named sandbox
-///    must belong to it, or the batch is refused as a whole. A partial write
-///    would leave one tenant's timeline with another tenant's traffic.
+/// 3. **Check the tenant and the machine.** The environment must exist, and every
+///    named sandbox must belong to it *and* run on the node that sent the batch,
+///    or the batch is refused as a whole. A partial write would leave one
+///    tenant's timeline with another tenant's traffic, or a machine's timeline
+///    with traffic from a sandbox it does not host.
 /// 4. **Parse, then store, then publish.** Parsing happens first so a malformed
 ///    body is a 422 rather than a stored half-event. The live publish follows
 ///    the store attempt, because a console that shows nothing while a node is
@@ -253,7 +256,7 @@ pub async fn ingest_batch(
     node_token: &str,
     batch: ProxyBatch,
 ) -> Result<BatchOutcome, ApiError> {
-    authenticate_node(ctx, node_reference, node_token).await?;
+    let node_id = authenticate_node(ctx, node_reference, node_token).await?;
     check_batch_size(&batch)?;
 
     if !store::environment_exists(&ctx.pool, batch.environment_id)
@@ -262,7 +265,7 @@ pub async fn ingest_batch(
     {
         return Err(ApiError::forbidden("telemetry.write"));
     }
-    ensure_known_sandboxes(ctx, &batch).await?;
+    ensure_known_sandboxes(ctx, &batch, node_id).await?;
 
     let now = Utc::now();
     let mut prepared = Vec::with_capacity(batch.traffic.len() + batch.dns.len());
@@ -571,11 +574,20 @@ async fn authenticate_node(
     Ok(node.id)
 }
 
-/// Every sandbox the batch names must exist and belong to the batch's tenant.
+/// Every sandbox the batch names must belong to the batch's tenant and run on the node that
+/// sent it.
 ///
-/// The check runs in one tenant scope for all ids, so a batch with a thousand
-/// entries is still one query. A batch that fails it writes nothing.
-async fn ensure_known_sandboxes(ctx: &ServiceContext, batch: &ProxyBatch) -> Result<(), ApiError> {
+/// Two refusals in one lookup: a sandbox of another data center, and a sandbox that runs on
+/// another machine (OP A13). Without the second, a node that holds one valid token could
+/// write traffic, bodies and MCP calls into the timeline of any sandbox whose id it guessed,
+/// across machines and across tenants. The lookup is per distinct sandbox, not per entry, so
+/// a batch with a thousand events is still a handful of queries, and a refused batch writes
+/// nothing.
+async fn ensure_known_sandboxes(
+    ctx: &ServiceContext,
+    batch: &ProxyBatch,
+    node_id: Uuid,
+) -> Result<(), ApiError> {
     let mut declared: Vec<Uuid> = batch
         .traffic
         .iter()
@@ -585,26 +597,27 @@ async fn ensure_known_sandboxes(ctx: &ServiceContext, batch: &ProxyBatch) -> Res
     declared.sort_unstable();
     declared.dedup();
 
-    if declared.is_empty() {
-        return Ok(());
-    }
-
-    let mut scope = TenantScope::begin(&ctx.pool, batch.environment_id)
-        .await
-        .map_err(ApiError::from)?;
-    let found = store::sandboxes_in_environment(&mut scope, &declared)
-        .await
-        .map_err(ApiError::from)?;
-    scope.commit().await.map_err(ApiError::from)?;
-
-    if found.len() != declared.len() {
-        tracing::warn!(
-            environment = %batch.environment_id,
-            declared = declared.len(),
-            found = found.len(),
-            "telemetry batch refused: a sandbox is not in the environment"
-        );
-        return Err(ApiError::forbidden("telemetry.write"));
+    for sandbox_id in declared {
+        let scope = sandbox_scope(&ctx.pool, sandbox_id)
+            .await
+            .map_err(ApiError::from)?;
+        let Some(scope) = scope else {
+            tracing::warn!(
+                environment = %batch.environment_id,
+                %sandbox_id,
+                "telemetry batch refused: unknown sandbox"
+            );
+            return Err(ApiError::forbidden("telemetry.write"));
+        };
+        if scope.environment_id != batch.environment_id || scope.node_id != node_id {
+            tracing::warn!(
+                environment = %batch.environment_id,
+                %sandbox_id,
+                node = %node_id,
+                "telemetry batch refused: a sandbox is in another environment or on another node"
+            );
+            return Err(ApiError::forbidden("telemetry.write"));
+        }
     }
     Ok(())
 }

@@ -344,6 +344,17 @@ pub async fn ingest(
     Ok((StatusCode::CREATED, Json(recorded)))
 }
 
+/// Who is speaking on an internal route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Caller {
+    /// The appliance's own process: the accounting proxy or the egress broker with
+    /// the ingest token. It may speak for any sandbox in any data center.
+    Appliance,
+    /// One node, identified by its own token. It may speak only for the sandboxes
+    /// that run on that node.
+    Node(Uuid),
+}
+
 /// Who may call the inspect endpoint: the appliance, in either of its two
 /// shapes.
 ///
@@ -355,8 +366,16 @@ pub(crate) async fn ingest_authorised(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<(), ApiError> {
+    authenticated_caller(state, headers).await.map(|_| ())
+}
+
+/// The same check as [`ingest_authorised`], saying which of the two callers it is.
+///
+/// A route that names a sandbox needs the difference: the appliance may speak for
+/// every sandbox, one node only for its own (OP A13).
+async fn authenticated_caller(state: &AppState, headers: &HeaderMap) -> Result<Caller, ApiError> {
     if authorised(headers).is_ok() {
-        return Ok(());
+        return Ok(Caller::Appliance);
     }
     let node_id = headers
         .get("x-nestbox-node")
@@ -372,7 +391,34 @@ pub(crate) async fn ingest_authorised(
     if presented.is_empty() {
         return Err(ApiError::unauthenticated("The ingest token is not valid."));
     }
-    crate::services::policy_service::authenticate_node(&state.services, node_id, presented).await
+    crate::services::policy_service::authenticate_node(&state.services, node_id, presented).await?;
+    Ok(Caller::Node(node_id))
+}
+
+/// Refuse a node that names a sandbox it does not host.
+///
+/// The environment of a sandbox is answered for any id (`nb_sandbox_environment`,
+/// migration 0080), which is deliberate: a node-authenticated caller must be able
+/// to find out whose sandbox it is holding. That answer says nothing about
+/// *where* the sandbox runs, so the second half of the rule lives here: a node's
+/// calls may only name sandboxes on that node, or one machine could write
+/// accounting rows and privacy incidents for another machine's work. The
+/// appliance's own token is not a node and skips the check.
+async fn require_hosted_by(
+    state: &AppState,
+    caller: Caller,
+    sandbox_id: Uuid,
+) -> Result<(), ApiError> {
+    let Caller::Node(node_id) = caller else {
+        return Ok(());
+    };
+    let scope = crate::store::postgres::egress::sandbox_scope(&state.services.pool, sandbox_id)
+        .await
+        .map_err(ApiError::from)?;
+    match scope {
+        Some(scope) if scope.node_id == node_id => Ok(()),
+        _ => Err(ApiError::forbidden("accounting.write")),
+    }
 }
 
 /// Inspect one body for a proxy.
@@ -424,7 +470,7 @@ pub async fn inspect(
     use crate::domain::auth::{CredentialSource, Principal, Role};
     use crate::domain::privacy::IncidentSource;
 
-    ingest_authorised(&state, &headers).await?;
+    let caller = authenticated_caller(&state, &headers).await?;
     // Which tenant: from the id when the broker sent one, otherwise from the
     // data center the named sandbox lives in — never from a guess about which
     // data center exists.
@@ -454,6 +500,7 @@ pub async fn inspect(
             ));
         }
     };
+    require_hosted_by(&state, caller, sandbox_id).await?;
     let direction = body
         .direction
         .as_deref()

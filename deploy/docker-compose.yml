@@ -21,6 +21,10 @@ services:
       - -c
       - |
         mkdir -p /data/gateway /secrets /secrets/node /secrets/ssh
+        # The snapshot server's user file. It starts empty, so the server serves nobody
+        # until the control API writes a data center's credential there first.
+        mkdir -p /data/restic-auth
+        [ -e /data/restic-auth/htpasswd ] || : > /data/restic-auth/htpasswd
         # The node token authenticates the control API to the runner's terminal
         # endpoint. It lives in its own directory because the runner mounts that
         # directory and must not see the database URLs next to it.
@@ -196,6 +200,9 @@ services:
       # request while this is missing.
       NESTBOX_MEDIA_BRIDGE_TOKEN_FILE: /secrets/media_bridge_token
       NESTBOX_ACCOUNTING_TOKEN_FILE: /secrets/accounting_token
+      # The snapshot server's htpasswd file: the API writes a data center's account here
+      # when its credential is made in the vault (ADR 0049).
+      NESTBOX_RESTIC_HTPASSWD: /restic-auth/htpasswd
       # Opt-in: set to the address a sandbox reaches the accounting proxy at
       # (OpenShell: http://host.openshell.internal:18099) and every agent's model
       # base URL is routed through it, with the sandbox named in the path.
@@ -235,6 +242,10 @@ services:
       - ./secrets/node:/run/node:ro
       # The hub's public key (read) and the peer list (written): see overlay-hub.
       - ./data/overlay:/overlay
+      # The snapshot server's user file: this is where a data center's restic credential
+      # becomes a user the server accepts (ADR 0037, ADR 0049). Written atomically; the
+      # server re-reads it within thirty seconds.
+      - ./data/restic-auth:/restic-auth
     depends_on:
       postgres:
         condition: service_healthy
@@ -278,15 +289,34 @@ services:
       - ./data/registry:/var/lib/registry
 
   # Where snapshots of persistent folders are kept (ADR 0049): a restic REST server, listening on
-  # the overlay address only. Append-only: a node can add snapshots and never delete one, and the
-  # data is encrypted with a password per data center that the server never sees.
+  # the overlay address only. Append-only: a node can add snapshots and never delete one. Every
+  # data center has its own account — the username is its environment id — and `--private-repos`
+  # makes the account and the repository path the same thing, so one credential reaches exactly
+  # one repository. The control API writes the server's htpasswd file from the vault
+  # (`NESTBOX_RESTIC_HTPASSWD`), the server re-reads it within thirty seconds, and a peer on the
+  # overlay without a credential gets `401` instead of the whole snapshot store.
   restic-server:
     image: restic/rest-server:0.13.0
     restart: unless-stopped
     network_mode: host
-    command: ["rest-server", "--path", "/data", "--listen", "${NESTBOX_OVERLAY_HUB_IP:-10.77.0.1}:8500", "--append-only", "--no-auth"]
+    command:
+      - rest-server
+      - --path
+      - /data
+      - --listen
+      - "${NESTBOX_OVERLAY_HUB_IP:-10.77.0.1}:8500"
+      - --append-only
+      - --private-repos
+      - --htpasswd-file
+      - /auth/htpasswd
     volumes:
       - ./data/restic:/data
+      # Written by the control API, read here: no user file, no access.
+      - ./data/restic-auth:/auth:ro
+    # The user file must exist before `--htpasswd-file` is read; init-data creates it empty.
+    depends_on:
+      init-data:
+        condition: service_completed_successfully
 
   web-console:
     build:

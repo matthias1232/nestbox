@@ -9,8 +9,8 @@ use serde::Serialize;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use super::move_service::{repository_password, repository_url};
-use super::{require, ServiceContext};
+use super::move_service::{repository_access, repository_password, repository_url};
+use super::{ServiceContext, require};
 use crate::config::Config;
 use crate::domain::auth::{Permission, Principal};
 use crate::error::{ApiError, ErrorCode};
@@ -38,11 +38,21 @@ pub fn due(last: Option<DateTime<Utc>>, now: DateTime<Utc>, interval_minutes: i6
     }
 }
 
+/// One row of `nb_snapshot_candidates()`: the folder, its tenant, its node, the path on that
+/// node, and when it was last snapshotted.
+type SnapshotCandidate = (Uuid, Uuid, Uuid, String, Option<DateTime<Utc>>);
+
 /// One pass: snapshot every folder that is mounted in a running sandbox on a joined node and is
 /// due. A failing node is skipped and tried again next pass.
-pub async fn tick(ctx: &ServiceContext, config: &Config, interval_minutes: i64) -> Result<usize, ApiError> {
-    let Some(router) = ctx.router.clone() else { return Ok(0) };
-    let rows: Vec<(Uuid, Uuid, Uuid, String, Option<DateTime<Utc>>)> =
+pub async fn tick(
+    ctx: &ServiceContext,
+    config: &Config,
+    interval_minutes: i64,
+) -> Result<usize, ApiError> {
+    let Some(router) = ctx.router.clone() else {
+        return Ok(0);
+    };
+    let rows: Vec<SnapshotCandidate> =
         sqlx::query_as("SELECT root_id, environment_id, node_id, host_path, last_snapshot FROM nb_snapshot_candidates()")
             .fetch_all(&ctx.pool)
             .await
@@ -54,9 +64,19 @@ pub async fn tick(ctx: &ServiceContext, config: &Config, interval_minutes: i64) 
             continue;
         }
         let adapter = router.for_node(Some(node_id));
-        let Ok(password) = system_password(ctx, environment_id).await else { continue };
-        let repo = repository_url(config, environment_id);
-        match adapter.snapshot_backup(&repo, &password, &path, &["scheduled".to_string()]).await {
+        let Ok(password) = system_password(ctx, environment_id).await else {
+            continue;
+        };
+        // The server's own credential, from the vault, on every pass: a rotated value is
+        // picked up by the next snapshot instead of waiting for a restart.
+        let Ok(access) = repository_access(ctx, environment_id, Uuid::nil()).await else {
+            continue;
+        };
+        let repo = repository_url(config, &access);
+        match adapter
+            .snapshot_backup(&repo, &password, &path, &["scheduled".to_string()])
+            .await
+        {
             Ok(fact) => {
                 sqlx::query("INSERT INTO root_snapshots (environment_id, root_id, node_id, snapshot, kind, bytes_added) VALUES ($1, $2, $3, $4, 'scheduled', $5)")
                     .bind(environment_id)
@@ -69,7 +89,9 @@ pub async fn tick(ctx: &ServiceContext, config: &Config, interval_minutes: i64) 
                     .map_err(db)?;
                 taken += 1;
             }
-            Err(error) => tracing::debug!(root = %root, error = %error, "a scheduled snapshot was skipped"),
+            Err(error) => {
+                tracing::debug!(root = %root, error = %error, "a scheduled snapshot was skipped")
+            }
         }
     }
     Ok(taken)
@@ -80,15 +102,22 @@ async fn system_password(ctx: &ServiceContext, environment_id: Uuid) -> Result<S
 }
 
 /// The snapshots of one folder, newest first.
-pub async fn list(ctx: &ServiceContext, principal: &Principal, root_id: Uuid) -> Result<Vec<SnapshotView>, ApiError> {
+pub async fn list(
+    ctx: &ServiceContext,
+    principal: &Principal,
+    root_id: Uuid,
+) -> Result<Vec<SnapshotView>, ApiError> {
     require(principal, Permission::SandboxRead)?;
-    let mut scope = TenantScope::begin_for(&ctx.pool, principal).await.map_err(ApiError::from)?;
-    // Visible only if the folder is: the lookup runs under the caller's row-level security.
-    let visible: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM persistent_roots WHERE id = $1)")
-        .bind(root_id)
-        .fetch_one(scope.connection())
+    let mut scope = TenantScope::begin_for(&ctx.pool, principal)
         .await
-        .map_err(db)?;
+        .map_err(ApiError::from)?;
+    // Visible only if the folder is: the lookup runs under the caller's row-level security.
+    let visible: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM persistent_roots WHERE id = $1)")
+            .bind(root_id)
+            .fetch_one(scope.connection())
+            .await
+            .map_err(db)?;
     if !visible {
         return Err(ApiError::not_found(ErrorCode::SANDBOX_NOT_FOUND, "folder"));
     }
@@ -102,17 +131,39 @@ pub async fn list(ctx: &ServiceContext, principal: &Principal, root_id: Uuid) ->
     .await
     .map_err(db)?;
     scope.commit().await.map_err(ApiError::from)?;
-    Ok(rows.into_iter().map(|(id, root_id, snapshot, kind, bytes_added, taken_at)| SnapshotView { id, root_id, snapshot, kind, bytes_added, taken_at }).collect())
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, root_id, snapshot, kind, bytes_added, taken_at)| SnapshotView {
+                id,
+                root_id,
+                snapshot,
+                kind,
+                bytes_added,
+                taken_at,
+            },
+        )
+        .collect())
 }
 
 /// Forget old snapshots of this data center's repository and reclaim the space. Administrators only.
-pub async fn prune(ctx: &ServiceContext, principal: &Principal, keep_last: i32, keep_daily: i32) -> Result<serde_json::Value, ApiError> {
+pub async fn prune(
+    ctx: &ServiceContext,
+    principal: &Principal,
+    keep_last: i32,
+    keep_daily: i32,
+) -> Result<serde_json::Value, ApiError> {
     require(principal, Permission::EnvironmentManage)?;
     let password = repository_password(ctx, principal).await?;
     // The local runner: it is the one that sees the snapshot server's files.
     let local = ctx.runtime_for(Uuid::nil());
     local
-        .prune_snapshots(&principal.environment_id.to_string(), &password, keep_last.clamp(1, 1000), keep_daily.clamp(0, 366))
+        .prune_snapshots(
+            &principal.environment_id.to_string(),
+            &password,
+            keep_last.clamp(1, 1000),
+            keep_daily.clamp(0, 366),
+        )
         .await
         .map_err(|e| ApiError::unavailable(ErrorCode::NODE_RUNTIME_UNAVAILABLE, e.to_string()))
 }

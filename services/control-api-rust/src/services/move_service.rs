@@ -34,7 +34,7 @@ use uuid::Uuid;
 
 use super::builder_service;
 use super::sandbox_service::{self, LifecycleAction};
-use super::{require, secret_service, ServiceContext};
+use super::{ServiceContext, require, secret_service};
 use crate::config::Config;
 use crate::domain::auth::{Permission, Principal};
 use crate::domain::node::{Node, NodeBudget, NodeStatus};
@@ -43,7 +43,9 @@ use crate::domain::telemetry::LiveEvent;
 use crate::error::{ApiError, ErrorCode, StoreError};
 use crate::runtime::router::RuntimeRouter;
 use crate::store::TenantScope;
-use crate::store::postgres::{model_installs, models, nodes as node_store, sandboxes as sandbox_store};
+use crate::store::postgres::{
+    model_installs, models, nodes as node_store, sandboxes as sandbox_store,
+};
 
 /// The image prefix of a sandbox the builder made. A recipe image's entrypoint is generated at
 /// build time, so its container is created from the recipe, not by a pack's recreate.
@@ -82,9 +84,125 @@ pub struct MoveView {
     pub finished_at: Option<DateTime<Utc>>,
 }
 
+/// The name the snapshot server knows one data center by: its environment id.
+///
+/// It is the username in the server's htpasswd file and, with `--private-repos`, also the
+/// first path segment, so a credential can reach exactly one repository.
+fn repository_user(environment_id: Uuid) -> String {
+    environment_id.to_string()
+}
+
+/// One data center's HTTP credential for the snapshot server.
+///
+/// The password is the vault's value (ADR 0037), never a column: it is read per request and
+/// handed to the runner inside the repository URL of that request alone.
+pub struct RepositoryAccess {
+    pub username: String,
+    pub password: String,
+}
+
 /// The restic repository of a data center, as the nodes reach it over the overlay.
-pub fn repository_url(config: &Config, environment_id: Uuid) -> String {
-    format!("rest:http://{}:8500/{}", config.overlay.hub_ip, environment_id)
+///
+/// The credential travels in the URL because that is where restic reads it and the runner
+/// passes the string through unchanged; it never reaches a row, a job payload or the move
+/// log, only the snapshot and restore calls of one move.
+pub fn repository_url(config: &Config, access: &RepositoryAccess) -> String {
+    format!(
+        "rest:http://{}:{}@{}:8500/{}",
+        access.username, access.password, config.overlay.hub_ip, access.username
+    )
+}
+
+/// The data center's credential for the snapshot server, made on first use and kept in the
+/// vault.
+///
+/// Writing the line into the server's htpasswd file happens here as well: the server has no
+/// administration API, so the control plane is the only place that can turn a vault value
+/// into a user it accepts.
+pub(crate) async fn repository_access(
+    ctx: &ServiceContext,
+    environment_id: Uuid,
+    created_by: Uuid,
+) -> Result<RepositoryAccess, ApiError> {
+    let name = "restic-access";
+    let password = match secret_service::reveal(ctx, environment_id, name).await {
+        Ok(existing) if !existing.is_empty() => existing,
+        _ => {
+            let fresh = crate::security::session::random_token();
+            secret_service::put_system(ctx, environment_id, created_by, name, "password", &fresh)
+                .await?;
+            fresh
+        }
+    };
+    let access = RepositoryAccess {
+        username: repository_user(environment_id),
+        password,
+    };
+    publish_htpasswd(&access)?;
+    Ok(access)
+}
+
+/// Where the snapshot server reads its users from. Set on the appliance; the default is the
+/// path the compose file mounts.
+fn htpasswd_path() -> std::path::PathBuf {
+    std::env::var("NESTBOX_RESTIC_HTPASSWD")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::path::PathBuf::from("/restic-auth/htpasswd"))
+}
+
+/// One lock for the file, so two data centers creating a credential at the same moment
+/// cannot drop each other's line.
+static HTPASSWD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Put the credential into the file the snapshot server reads, unless it is already there.
+///
+/// `rest-server` re-reads the file within thirty seconds, which is why an environment's
+/// first snapshot can be refused once; every later one finds the user in place. The write is
+/// atomic (a temporary file and a rename) so a reload never sees half a line.
+fn publish_htpasswd(access: &RepositoryAccess) -> Result<(), ApiError> {
+    write_htpasswd(&htpasswd_path(), access)
+}
+
+/// The file half of [`publish_htpasswd`], with the path given, so a test needs no environment.
+fn write_htpasswd(path: &std::path::Path, access: &RepositoryAccess) -> Result<(), ApiError> {
+    let line = format!(
+        "{}:{{SHA}}{}",
+        access.username,
+        sha1_base64(&access.password)
+    );
+    let _guard = HTPASSWD
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let current = std::fs::read_to_string(path).unwrap_or_default();
+    if current.lines().any(|existing| existing == line) {
+        return Ok(());
+    }
+    let mut lines: Vec<String> = current
+        .lines()
+        .filter(|existing| !existing.trim().is_empty())
+        .filter(|existing| existing.split(':').next() != Some(access.username.as_str()))
+        .map(str::to_string)
+        .collect();
+    lines.push(line);
+    lines.sort();
+    let mut body = lines.join("\n");
+    body.push('\n');
+    let temporary = path.with_extension("tmp");
+    std::fs::write(&temporary, body)
+        .and_then(|()| std::fs::rename(&temporary, path))
+        .map_err(|error| {
+            ApiError::unavailable(
+                ErrorCode::SECRET_UNRESOLVABLE,
+                format!("The snapshot server cannot take a credential: {error}"),
+            )
+        })
+}
+
+/// An htpasswd `{SHA}` entry is the base64 of the password's SHA-1 digest.
+fn sha1_base64(password: &str) -> String {
+    use base64::Engine;
+    use sha1::Digest;
+    base64::engine::general_purpose::STANDARD.encode(sha1::Sha1::digest(password.as_bytes()))
 }
 
 /// A root can only move with a sandbox that is its sole user.
@@ -111,7 +229,10 @@ pub struct Blocker {
 
 impl Blocker {
     fn new(code: &str, message: impl Into<String>) -> Self {
-        Self { code: code.to_string(), message: message.into() }
+        Self {
+            code: code.to_string(),
+            message: message.into(),
+        }
     }
 
     /// The same blocker as the error a start returns.
@@ -120,16 +241,19 @@ impl Blocker {
     /// anything stops and the refusal a start returns cannot drift apart.
     fn as_error(&self) -> ApiError {
         match self.code.as_str() {
-            "same_node" | "shared_root" | "recipe_not_movable" => ApiError::validation(self.message.clone()),
+            "same_node" | "shared_root" | "recipe_not_movable" => {
+                ApiError::validation(self.message.clone())
+            }
             "target_unknown" | "source_unknown" => {
                 ApiError::not_found(ErrorCode::NODE_NOT_FOUND, self.message.clone())
             }
             "target_offline" => {
                 ApiError::conflict(ErrorCode::NODE_RUNTIME_UNAVAILABLE, self.message.clone())
             }
-            "gpu_missing" => {
-                ApiError::unprocessable(ErrorCode::NODE_INSUFFICIENT_RESOURCES, self.message.clone())
-            }
+            "gpu_missing" => ApiError::unprocessable(
+                ErrorCode::NODE_INSUFFICIENT_RESOURCES,
+                self.message.clone(),
+            ),
             _ => ApiError::conflict(ErrorCode::SANDBOX_INVALID_STATE, self.message.clone()),
         }
     }
@@ -145,7 +269,8 @@ struct Trace {
 
 /// Add the keys of `extra` to `into`, when both are objects.
 fn merge(into: &mut serde_json::Value, extra: &serde_json::Value) {
-    let (serde_json::Value::Object(target), serde_json::Value::Object(source)) = (into, extra) else {
+    let (serde_json::Value::Object(target), serde_json::Value::Object(source)) = (into, extra)
+    else {
         return;
     };
     for (key, value) in source {
@@ -155,7 +280,14 @@ fn merge(into: &mut serde_json::Value, extra: &serde_json::Value) {
 
 /// Append one line to a move's log and publish the same step, so the stored record and the
 /// console's live view say the same thing.
-async fn record(ctx: &ServiceContext, trace: Trace, step: &str, detail: &str, state: &str, extra: serde_json::Value) {
+async fn record(
+    ctx: &ServiceContext,
+    trace: Trace,
+    step: &str,
+    detail: &str,
+    state: &str,
+    extra: serde_json::Value,
+) {
     let mut entry = serde_json::json!([{ "step": step, "at": Utc::now(), "detail": detail }]);
     if let Some(item) = entry.get_mut(0) {
         merge(item, &extra);
@@ -183,27 +315,48 @@ async fn note(ctx: &ServiceContext, trace: Trace, step: &str, detail: &str) {
 
 /// The end of a failed move: the error on the row, and the step in the log.
 async fn fail(ctx: &ServiceContext, trace: Trace, step: &str, error: &ApiError, rolled_back: bool) {
-    let _ = sqlx::query("UPDATE sandbox_moves SET state = 'failed', error = $2, finished_at = now() WHERE id = $1")
-        .bind(trace.move_id)
-        .bind(format!("{step}: {}", error.message))
-        .execute(&ctx.pool)
-        .await;
+    let _ = sqlx::query(
+        "UPDATE sandbox_moves SET state = 'failed', error = $2, finished_at = now() WHERE id = $1",
+    )
+    .bind(trace.move_id)
+    .bind(format!("{step}: {}", error.message))
+    .execute(&ctx.pool)
+    .await;
     let extra = if rolled_back {
         serde_json::json!({ "rolled_back": true })
     } else {
         serde_json::Value::Null
     };
-    record(ctx, trace, "failed", &format!("{step}: {}", error.message), "failed", extra).await;
+    record(
+        ctx,
+        trace,
+        "failed",
+        &format!("{step}: {}", error.message),
+        "failed",
+        extra,
+    )
+    .await;
 }
 
 /// The password of the data center's repository, made on first use and kept in the vault.
-pub(crate) async fn repository_password(ctx: &ServiceContext, principal: &Principal) -> Result<String, ApiError> {
+pub(crate) async fn repository_password(
+    ctx: &ServiceContext,
+    principal: &Principal,
+) -> Result<String, ApiError> {
     let name = "restic-repository";
     if let Ok(existing) = secret_service::reveal(ctx, principal.environment_id, name).await {
         return Ok(existing);
     }
     let fresh = crate::security::session::random_token();
-    secret_service::put_system(ctx, principal.environment_id, principal.user_id, name, "password", &fresh).await?;
+    secret_service::put_system(
+        ctx,
+        principal.environment_id,
+        principal.user_id,
+        name,
+        "password",
+        &fresh,
+    )
+    .await?;
     Ok(fresh)
 }
 
@@ -265,29 +418,43 @@ async fn survey(
     target: &str,
     recovering: bool,
 ) -> Result<Survey, ApiError> {
-    let sandbox = sandbox_store::get(scope, sandbox_id).await.map_err(ApiError::from)?;
+    let sandbox = sandbox_store::get(scope, sandbox_id)
+        .await
+        .map_err(ApiError::from)?;
     let mut blockers: Vec<Blocker> = Vec::new();
 
     let to = match node_store::get_by_name(scope, target.trim()).await {
         Ok(node) => Some(node),
         Err(StoreError::NotFound) => {
-            blockers.push(Blocker::new("target_unknown", format!("No node named '{}'.", target.trim())));
+            blockers.push(Blocker::new(
+                "target_unknown",
+                format!("No node named '{}'.", target.trim()),
+            ));
             None
         }
         Err(other) => return Err(ApiError::from(other)),
     };
     if let Some(node) = &to {
         if node.id == sandbox.node_id {
-            blockers.push(Blocker::new("same_node", "The sandbox is already on that node."));
+            blockers.push(Blocker::new(
+                "same_node",
+                "The sandbox is already on that node.",
+            ));
         }
         if node.status != NodeStatus::Online {
-            blockers.push(Blocker::new("target_offline", format!("Node '{}' is not online.", node.name)));
+            blockers.push(Blocker::new(
+                "target_offline",
+                format!("Node '{}' is not online.", node.name),
+            ));
         }
         let gpus = gpu_count(&sandbox);
         if gpus > 0 && !node.container_gpu {
             blockers.push(Blocker::new(
                 "gpu_missing",
-                format!("The sandbox asks for {gpus} GPU(s); node '{}' has no GPU runtime.", node.name),
+                format!(
+                    "The sandbox asks for {gpus} GPU(s); node '{}' has no GPU runtime.",
+                    node.name
+                ),
             ));
         }
     }
@@ -297,7 +464,10 @@ async fn survey(
         Err(StoreError::NotFound) => {
             blockers.push(Blocker::new(
                 "source_unknown",
-                format!("The node the sandbox runs on ({}) no longer exists.", sandbox.node_id),
+                format!(
+                    "The node the sandbox runs on ({}) no longer exists.",
+                    sandbox.node_id
+                ),
             ));
             None
         }
@@ -311,13 +481,13 @@ async fn survey(
 
     let mut latest: Vec<(String, String)> = Vec::new();
     if recovering {
-        if let Some(node) = &from {
-            if node.status == NodeStatus::Online {
-                blockers.push(Blocker::new(
-                    "recover_source_online",
-                    format!("Node '{}' is online. Move the sandbox instead: a move loses nothing, a recovery loses the work since the last snapshot.", node.name),
-                ));
-            }
+        if let Some(node) = &from
+            && node.status == NodeStatus::Online
+        {
+            blockers.push(Blocker::new(
+                "recover_source_online",
+                format!("Node '{}' is online. Move the sandbox instead: a move loses nothing, a recovery loses the work since the last snapshot.", node.name),
+            ));
         }
         latest = newest_snapshots(scope, &roots, &mut blockers).await?;
     } else if ![SandboxStatus::Running, SandboxStatus::Stopped].contains(&sandbox.status) {
@@ -332,10 +502,21 @@ async fn survey(
         None => None,
     };
     let plan = match (from, to.clone()) {
-        (Some(from), Some(to)) if blockers.is_empty() => Some(Plan { from, to, roots, latest }),
+        (Some(from), Some(to)) if blockers.is_empty() => Some(Plan {
+            from,
+            to,
+            roots,
+            latest,
+        }),
         _ => None,
     };
-    Ok(Survey { sandbox, to, budget, plan, blockers })
+    Ok(Survey {
+        sandbox,
+        to,
+        budget,
+        plan,
+        blockers,
+    })
 }
 
 /// The folders a move carries: their ids and host paths, and how many other sandboxes mount each.
@@ -400,7 +581,9 @@ async fn newest_snapshots(
         let Some(snapshot) = newest else {
             blockers.push(Blocker::new(
                 "no_snapshot",
-                format!("The folder {path} was never snapshotted, so there is nothing to recover from."),
+                format!(
+                    "The folder {path} was never snapshotted, so there is nothing to recover from."
+                ),
             ));
             continue;
         };
@@ -411,19 +594,35 @@ async fn newest_snapshots(
 
 /// How many GPUs the sandbox asked for; the spec is where every placement decision reads it.
 fn gpu_count(sandbox: &Sandbox) -> i64 {
-    sandbox.spec.get("gpu_count").and_then(|value| value.as_i64()).unwrap_or(0)
+    sandbox
+        .spec
+        .get("gpu_count")
+        .and_then(|value| value.as_i64())
+        .unwrap_or(0)
 }
 
 /// What a node has free, when it has been measured. `None` until the probe has run, because a
 /// number the probe never saw would be invented.
-async fn node_budget(scope: &mut TenantScope<'_>, node_id: Uuid) -> Result<Option<NodeBudget>, ApiError> {
-    let Some(profile) = models::latest_hardware(scope, node_id).await.map_err(ApiError::from)? else {
+async fn node_budget(
+    scope: &mut TenantScope<'_>,
+    node_id: Uuid,
+) -> Result<Option<NodeBudget>, ApiError> {
+    let Some(profile) = models::latest_hardware(scope, node_id)
+        .await
+        .map_err(ApiError::from)?
+    else {
         return Ok(None);
     };
-    let reserved = model_installs::reserved_on(scope, node_id).await.map_err(ApiError::from)?;
-    let counts = node_store::sandbox_counts(scope).await.map_err(ApiError::from)?;
+    let reserved = model_installs::reserved_on(scope, node_id)
+        .await
+        .map_err(ApiError::from)?;
+    let counts = node_store::sandbox_counts(scope)
+        .await
+        .map_err(ApiError::from)?;
     let sandboxes = counts.get(&node_id).copied().unwrap_or(0) as i32;
-    Ok(Some(builder_service::budget_from(&profile, reserved, sandboxes)))
+    Ok(Some(builder_service::budget_from(
+        &profile, reserved, sandboxes,
+    )))
 }
 
 async fn begin(
@@ -436,9 +635,14 @@ async fn begin(
 ) -> Result<MoveView, ApiError> {
     require(principal, Permission::SandboxWrite)?;
     let Some(router) = ctx.router.clone() else {
-        return Err(ApiError::unavailable(ErrorCode::NODE_RUNTIME_UNAVAILABLE, "This installation has no node dispatcher."));
+        return Err(ApiError::unavailable(
+            ErrorCode::NODE_RUNTIME_UNAVAILABLE,
+            "This installation has no node dispatcher.",
+        ));
     };
-    let mut scope = TenantScope::begin_for(&ctx.pool, principal).await.map_err(ApiError::from)?;
+    let mut scope = TenantScope::begin_for(&ctx.pool, principal)
+        .await
+        .map_err(ApiError::from)?;
     let survey = survey(&mut scope, sandbox_id, target, recovering).await?;
     if let Some(blocker) = survey.blockers.first() {
         return Err(blocker.as_error());
@@ -471,6 +675,23 @@ async fn begin(
     })?;
     scope.commit().await.map_err(ApiError::from)?;
 
+    // The credential the whole move uses, made before the job exists: a vault or htpasswd
+    // failure stops the move here, where the caller still sees it, not at its first snapshot.
+    // The row exists already, so a failure settles it as failed instead of leaving it
+    // "running" and locking the sandbox out of the next attempt.
+    let access = match repository_access(ctx, principal.environment_id, principal.user_id).await {
+        Ok(access) => access,
+        Err(error) => {
+            let trace = Trace {
+                move_id: id,
+                environment_id: principal.environment_id,
+                sandbox_id: sandbox.id,
+            };
+            fail(ctx, trace, "check", &error, false).await;
+            return Err(error);
+        }
+    };
+
     let job = Job {
         environment_id: principal.environment_id,
         id,
@@ -483,7 +704,7 @@ async fn begin(
         from: from_id,
         to: to_id,
         roots: plan.roots,
-        repo: repository_url(config, principal.environment_id),
+        repo: repository_url(config, &access),
     };
     let background = ctx.clone();
     let acting = principal.clone();
@@ -512,23 +733,47 @@ struct Job {
 
 /// Run the steps in order; any error stops the move, records where, and undoes what can be undone.
 async fn run(ctx: &ServiceContext, router: &RuntimeRouter, principal: &Principal, job: Job) {
-    let trace = Trace { move_id: job.id, environment_id: job.environment_id, sandbox_id: job.sandbox_id };
+    let trace = Trace {
+        move_id: job.id,
+        environment_id: job.environment_id,
+        sandbox_id: job.sandbox_id,
+    };
     let source = router.for_node(Some(job.from));
     let target = router.for_node(Some(job.to));
     let mut cut_over = false;
     let mut stopped = false;
     let outcome: Result<(), (String, ApiError)> = async {
         let step = |name: &str| name.to_string();
-        let password = repository_password(ctx, principal).await.map_err(|e| (step("check"), e))?;
-        note(ctx, trace, "check", &format!("{} folder(s) travel with the sandbox", job.roots.len())).await;
+        let password = repository_password(ctx, principal)
+            .await
+            .map_err(|e| (step("check"), e))?;
+        note(
+            ctx,
+            trace,
+            "check",
+            &format!("{} folder(s) travel with the sandbox", job.roots.len()),
+        )
+        .await;
 
         // The image: the target must hold the same bytes. A local target has no registry to pull
         // from and already has what the appliance built.
         note(ctx, trace, "image", &job.image).await;
         if router.is_remote(job.to) {
-            let held = target.images().await.map(|list| list.iter().any(|i| i.image == job.image)).unwrap_or(false);
+            let held = target
+                .images()
+                .await
+                .map(|list| list.iter().any(|i| i.image == job.image))
+                .unwrap_or(false);
             if !held {
-                target.pull_image(&job.image).await.map_err(|e| (step("image"), ApiError::unavailable(ErrorCode::NODE_RUNTIME_UNAVAILABLE, format!("The target could not get the image {}: {e}", job.image))))?;
+                target.pull_image(&job.image).await.map_err(|e| {
+                    (
+                        step("image"),
+                        ApiError::unavailable(
+                            ErrorCode::NODE_RUNTIME_UNAVAILABLE,
+                            format!("The target could not get the image {}: {e}", job.image),
+                        ),
+                    )
+                })?;
             }
         }
         // Loading a model takes longer than copying the folders, so the warm-up starts now and is
@@ -540,42 +785,83 @@ async fn run(ctx: &ServiceContext, router: &RuntimeRouter, principal: &Principal
         let tags = vec![format!("sandbox:{}", job.name), format!("move:{}", job.id)];
         if job.recover {
             for (path, snapshot) in &job.latest {
-                note(ctx, trace, "recover", &format!("{path} from snapshot {snapshot}")).await;
+                note(
+                    ctx,
+                    trace,
+                    "recover",
+                    &format!("{path} from snapshot {snapshot}"),
+                )
+                .await;
                 snapshots.push((path.clone(), snapshot.clone()));
             }
         }
         for (_, path) in job.roots.iter().filter(|_| !job.recover) {
             note(ctx, trace, "snapshot", path).await;
-            let fact = source.snapshot_backup(&job.repo, &password, path, &tags).await.map_err(|e| (step("snapshot"), ApiError::unavailable(ErrorCode::NODE_RUNTIME_UNAVAILABLE, e.to_string())))?;
+            let fact = source
+                .snapshot_backup(&job.repo, &password, path, &tags)
+                .await
+                .map_err(|e| {
+                    (
+                        step("snapshot"),
+                        ApiError::unavailable(ErrorCode::NODE_RUNTIME_UNAVAILABLE, e.to_string()),
+                    )
+                })?;
             bytes += fact.bytes_added;
         }
 
         if job.was_running && !job.recover {
             note(ctx, trace, "stop", "stopping on the source").await;
-            sandbox_service::act(ctx, principal, job.sandbox_id, LifecycleAction::Stop).await.map_err(|e| (step("stop"), e))?;
+            sandbox_service::act(ctx, principal, job.sandbox_id, LifecycleAction::Stop)
+                .await
+                .map_err(|e| (step("stop"), e))?;
             stopped = true;
         }
         for (_, path) in job.roots.iter().filter(|_| !job.recover) {
             note(ctx, trace, "delta", path).await;
-            let fact = source.snapshot_backup(&job.repo, &password, path, &tags).await.map_err(|e| (step("delta"), ApiError::unavailable(ErrorCode::NODE_RUNTIME_UNAVAILABLE, e.to_string())))?;
+            let fact = source
+                .snapshot_backup(&job.repo, &password, path, &tags)
+                .await
+                .map_err(|e| {
+                    (
+                        step("delta"),
+                        ApiError::unavailable(ErrorCode::NODE_RUNTIME_UNAVAILABLE, e.to_string()),
+                    )
+                })?;
             bytes += fact.bytes_added;
             snapshots.push((path.clone(), fact.snapshot));
         }
-        let _ = sqlx::query("UPDATE sandbox_moves SET bytes_moved = $2, snapshots = $3 WHERE id = $1")
-            .bind(job.id)
-            .bind(bytes)
-            .bind(serde_json::json!(snapshots))
-            .execute(&ctx.pool)
-            .await;
+        let _ =
+            sqlx::query("UPDATE sandbox_moves SET bytes_moved = $2, snapshots = $3 WHERE id = $1")
+                .bind(job.id)
+                .bind(bytes)
+                .bind(serde_json::json!(snapshots))
+                .execute(&ctx.pool)
+                .await;
 
         for (path, snapshot) in &snapshots {
             note(ctx, trace, "restore", path).await;
-            target.snapshot_restore(&job.repo, &password, snapshot, path, path).await.map_err(|e| (step("restore"), ApiError::unavailable(ErrorCode::NODE_RUNTIME_UNAVAILABLE, e.to_string())))?;
+            target
+                .snapshot_restore(&job.repo, &password, snapshot, path, path)
+                .await
+                .map_err(|e| {
+                    (
+                        step("restore"),
+                        ApiError::unavailable(ErrorCode::NODE_RUNTIME_UNAVAILABLE, e.to_string()),
+                    )
+                })?;
         }
 
-        note(ctx, trace, "cutover", "the folders and the sandbox now belong to the target").await;
+        note(
+            ctx,
+            trace,
+            "cutover",
+            "the folders and the sandbox now belong to the target",
+        )
+        .await;
         let roots: Vec<Uuid> = job.roots.iter().map(|root| root.0).collect();
-        place_rows(ctx, principal, job.sandbox_id, &roots, job.to).await.map_err(|e| (step("cutover"), e))?;
+        place_rows(ctx, principal, job.sandbox_id, &roots, job.to)
+            .await
+            .map_err(|e| (step("cutover"), e))?;
         // The source's container goes only now: while the row still names the source, there is a
         // sandbox to go back to. Its files stay where they are as a cold copy either way.
         let _ = source.remove(&job.name).await;
@@ -583,26 +869,41 @@ async fn run(ctx: &ServiceContext, router: &RuntimeRouter, principal: &Principal
         cut_over = true;
 
         note(ctx, trace, "recreate", "creating the sandbox on the target").await;
-        recreate(ctx, principal, job.sandbox_id).await.map_err(|e| (step("recreate"), e))?;
+        recreate(ctx, principal, job.sandbox_id)
+            .await
+            .map_err(|e| (step("recreate"), e))?;
         carry(ctx, principal, &job).await;
         if !job.was_running {
-            let _ = sandbox_service::act(ctx, principal, job.sandbox_id, LifecycleAction::Stop).await;
+            let _ =
+                sandbox_service::act(ctx, principal, job.sandbox_id, LifecycleAction::Stop).await;
         }
 
         if job.was_running {
-            note(ctx, trace, "verify", "waiting for the target to report it running").await;
+            note(
+                ctx,
+                trace,
+                "verify",
+                "waiting for the target to report it running",
+            )
+            .await;
             let mut running = false;
             for _ in 0..30 {
-                if let Ok(facts) = target.inspect(&job.name).await {
-                    if facts.status == "running" {
-                        running = true;
-                        break;
-                    }
+                if let Ok(facts) = target.inspect(&job.name).await
+                    && facts.status == "running"
+                {
+                    running = true;
+                    break;
                 }
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             }
             if !running {
-                return Err((step("verify"), ApiError::conflict(ErrorCode::SANDBOX_INVALID_STATE, "The target did not report the sandbox running within a minute.")));
+                return Err((
+                    step("verify"),
+                    ApiError::conflict(
+                        ErrorCode::SANDBOX_INVALID_STATE,
+                        "The target did not report the sandbox running within a minute.",
+                    ),
+                ));
             }
         }
         Ok(())
@@ -615,7 +916,15 @@ async fn run(ctx: &ServiceContext, router: &RuntimeRouter, principal: &Principal
                 .bind(job.id)
                 .execute(&ctx.pool)
                 .await;
-            record(ctx, trace, "done", "the source keeps its files as a cold copy", "done", serde_json::Value::Null).await;
+            record(
+                ctx,
+                trace,
+                "done",
+                "the source keeps its files as a cold copy",
+                "done",
+                serde_json::Value::Null,
+            )
+            .await;
         }
         Err((step, error)) => {
             tracing::warn!(move_id = %job.id, step = %step, code = error.code.0, "a sandbox move failed");
@@ -626,7 +935,13 @@ async fn run(ctx: &ServiceContext, router: &RuntimeRouter, principal: &Principal
             } else {
                 // Before the cutover the source is still the sandbox's home: start it again there.
                 if stopped {
-                    let _ = sandbox_service::act(ctx, principal, job.sandbox_id, LifecycleAction::Start).await;
+                    let _ = sandbox_service::act(
+                        ctx,
+                        principal,
+                        job.sandbox_id,
+                        LifecycleAction::Start,
+                    )
+                    .await;
                     note(ctx, trace, "rollback", "started again on the source").await;
                 }
                 false
@@ -646,7 +961,14 @@ fn prewarm(ctx: &ServiceContext, job: &Job) {
     let sandbox_id = job.sandbox_id;
     let node_id = job.to;
     tokio::spawn(async move {
-        if let Err(error) = crate::services::model_readiness_service::prewarm_on_node(&background, environment_id, sandbox_id, node_id).await {
+        if let Err(error) = crate::services::model_readiness_service::prewarm_on_node(
+            &background,
+            environment_id,
+            sandbox_id,
+            node_id,
+        )
+        .await
+        {
             tracing::warn!(sandbox_id = %sandbox_id, code = error.code.0, "the sandbox's models could not be warmed on the target before the move");
         }
     });
@@ -663,7 +985,9 @@ async fn place_rows(
     roots: &[Uuid],
     node: Uuid,
 ) -> Result<(), ApiError> {
-    let mut scope = TenantScope::begin_for(&ctx.pool, principal).await.map_err(ApiError::from)?;
+    let mut scope = TenantScope::begin_for(&ctx.pool, principal)
+        .await
+        .map_err(ApiError::from)?;
     sqlx::query("UPDATE persistent_roots SET node_id = $2, updated_at = now() WHERE id = ANY($1)")
         .bind(roots)
         .bind(node)
@@ -680,9 +1004,17 @@ async fn place_rows(
 }
 
 /// The sandbox as stored now, for the helpers that need more than its id.
-async fn sandbox_row(ctx: &ServiceContext, principal: &Principal, sandbox_id: Uuid) -> Result<Sandbox, ApiError> {
-    let mut scope = TenantScope::begin_for(&ctx.pool, principal).await.map_err(ApiError::from)?;
-    let sandbox = sandbox_store::get(&mut scope, sandbox_id).await.map_err(ApiError::from)?;
+async fn sandbox_row(
+    ctx: &ServiceContext,
+    principal: &Principal,
+    sandbox_id: Uuid,
+) -> Result<Sandbox, ApiError> {
+    let mut scope = TenantScope::begin_for(&ctx.pool, principal)
+        .await
+        .map_err(ApiError::from)?;
+    let sandbox = sandbox_store::get(&mut scope, sandbox_id)
+        .await
+        .map_err(ApiError::from)?;
     scope.commit().await.map_err(ApiError::from)?;
     Ok(sandbox)
 }
@@ -692,7 +1024,11 @@ async fn sandbox_row(ctx: &ServiceContext, principal: &Principal, sandbox_id: Uu
 /// A recipe sandbox's entrypoint is generated at build time and `sandbox_service::recreate` rightly
 /// refuses it, so `builder_service::recreate_in_place` builds the same container from the recipe.
 /// The image tag decides, because that is the one thing both paths agree on.
-async fn recreate(ctx: &ServiceContext, principal: &Principal, sandbox_id: Uuid) -> Result<(), ApiError> {
+async fn recreate(
+    ctx: &ServiceContext,
+    principal: &Principal,
+    sandbox_id: Uuid,
+) -> Result<(), ApiError> {
     let sandbox = sandbox_row(ctx, principal, sandbox_id).await?;
     if sandbox.image.starts_with(RECIPE_IMAGE_PREFIX) {
         builder_service::recreate_in_place(ctx, principal, sandbox_id).await?;
@@ -709,10 +1045,16 @@ async fn recreate(ctx: &ServiceContext, principal: &Principal, sandbox_id: Uuid)
 /// says what did not arrive.
 async fn carry(ctx: &ServiceContext, principal: &Principal, job: &Job) {
     match sandbox_row(ctx, principal, job.sandbox_id).await {
-        Ok(sandbox) => crate::services::access_service::push_forwards_logged(ctx, principal, &sandbox).await,
-        Err(error) => tracing::warn!(sandbox_id = %job.sandbox_id, code = error.code.0, "the port forwards could not be pushed after the move"),
+        Ok(sandbox) => {
+            crate::services::access_service::push_forwards_logged(ctx, principal, &sandbox).await
+        }
+        Err(error) => {
+            tracing::warn!(sandbox_id = %job.sandbox_id, code = error.code.0, "the port forwards could not be pushed after the move")
+        }
     }
-    if let Err(error) = sandbox_service::write_agent_files(ctx, job.environment_id, job.sandbox_id).await {
+    if let Err(error) =
+        sandbox_service::write_agent_files(ctx, job.environment_id, job.sandbox_id).await
+    {
         tracing::warn!(sandbox_id = %job.sandbox_id, code = error.code.0, "the agent files could not be written on the target");
     }
 }
@@ -733,7 +1075,13 @@ async fn return_to_source(
     let roots: Vec<Uuid> = job.roots.iter().map(|root| root.0).collect();
     if let Err(error) = place_rows(ctx, principal, job.sandbox_id, &roots, job.from).await {
         tracing::error!(move_id = %job.id, code = error.code.0, "the folders could not be given back to the source node");
-        note(ctx, trace, "rollback", "the folders could not be moved back to the source").await;
+        note(
+            ctx,
+            trace,
+            "rollback",
+            "the folders could not be moved back to the source",
+        )
+        .await;
         return false;
     }
     router.place(&job.name, Some(job.from));
@@ -741,17 +1089,30 @@ async fn return_to_source(
         Ok(()) => note(ctx, trace, "rollback", "back on the source").await,
         Err(error) => {
             tracing::warn!(move_id = %job.id, code = error.code.0, "the sandbox is back on the source but its container did not start");
-            note(ctx, trace, "rollback", "back on the source; its container did not start").await;
+            note(
+                ctx,
+                trace,
+                "rollback",
+                "back on the source; its container did not start",
+            )
+            .await;
         }
     }
     true
 }
 
 /// One move, with node names.
-
-pub async fn get(ctx: &ServiceContext, principal: &Principal, id: Uuid) -> Result<MoveView, ApiError> {
+pub async fn get(
+    ctx: &ServiceContext,
+    principal: &Principal,
+    id: Uuid,
+) -> Result<MoveView, ApiError> {
     require(principal, Permission::SandboxRead)?;
-    list_where(ctx, principal, Some(id)).await?.into_iter().next().ok_or_else(|| ApiError::not_found(ErrorCode::SANDBOX_NOT_FOUND, "move"))
+    list_where(ctx, principal, Some(id))
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| ApiError::not_found(ErrorCode::SANDBOX_NOT_FOUND, "move"))
 }
 
 /// The recent moves of this data center that the caller may see.
@@ -760,8 +1121,14 @@ pub async fn list(ctx: &ServiceContext, principal: &Principal) -> Result<Vec<Mov
     list_where(ctx, principal, None).await
 }
 
-async fn list_where(ctx: &ServiceContext, principal: &Principal, only: Option<Uuid>) -> Result<Vec<MoveView>, ApiError> {
-    let mut scope = TenantScope::begin_for(&ctx.pool, principal).await.map_err(ApiError::from)?;
+async fn list_where(
+    ctx: &ServiceContext,
+    principal: &Principal,
+    only: Option<Uuid>,
+) -> Result<Vec<MoveView>, ApiError> {
+    let mut scope = TenantScope::begin_for(&ctx.pool, principal)
+        .await
+        .map_err(ApiError::from)?;
     // A member sees the moves of sandboxes they can see: the join to `sandboxes` runs under their
     // row-level security. A move whose sandbox is gone is for administrators.
     let rows = sqlx::query_as::<_, (Uuid, Option<Uuid>, String, String, String, String, String, serde_json::Value, i64, Option<String>, DateTime<Utc>, Option<DateTime<Utc>>)>(
@@ -781,9 +1148,35 @@ async fn list_where(ctx: &ServiceContext, principal: &Principal, only: Option<Uu
     scope.commit().await.map_err(ApiError::from)?;
     Ok(rows
         .into_iter()
-        .map(|(id, sandbox_id, sandbox_name, from_node, to_node, state, step, log, bytes_moved, error, started_at, finished_at)| MoveView {
-            id, sandbox_id, sandbox_name, from_node, to_node, state, step, log, bytes_moved, error, started_at, finished_at,
-        })
+        .map(
+            |(
+                id,
+                sandbox_id,
+                sandbox_name,
+                from_node,
+                to_node,
+                state,
+                step,
+                log,
+                bytes_moved,
+                error,
+                started_at,
+                finished_at,
+            )| MoveView {
+                id,
+                sandbox_id,
+                sandbox_name,
+                from_node,
+                to_node,
+                state,
+                step,
+                log,
+                bytes_moved,
+                error,
+                started_at,
+                finished_at,
+            },
+        )
         .collect())
 }
 
@@ -813,7 +1206,7 @@ mod tests {
     }
 
     #[test]
-    fn the_repository_of_a_data_center_is_its_own_path_on_the_hub() {
+    fn the_repository_of_a_data_center_carries_its_own_credential() {
         let mut config = crate::config::Config {
             database_url: String::new(),
             listen_addr: String::new(),
@@ -841,7 +1234,68 @@ mod tests {
         };
         config.overlay.hub_ip = "10.77.0.1".into();
         let env = Uuid::nil();
-        assert_eq!(repository_url(&config, env), format!("rest:http://10.77.0.1:8500/{env}"));
+        let access = RepositoryAccess {
+            username: repository_user(env),
+            password: "abc123".into(),
+        };
+        assert_eq!(
+            repository_url(&config, &access),
+            format!("rest:http://{env}:abc123@10.77.0.1:8500/{env}")
+        );
+    }
+
+    #[test]
+    fn an_htpasswd_entry_is_the_base64_of_the_sha1_digest() {
+        // The one value the snapshot server can verify without a password-hashing crate:
+        // `{SHA}` is base64(sha1(password)), and this is the well-known digest of "password".
+        assert_eq!(sha1_base64("password"), "W6ph5Mm5Pz8GgiULbPgzG37mj9g=");
+    }
+
+    #[test]
+    fn each_data_center_gets_its_own_line_and_a_rotation_replaces_only_it() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("htpasswd");
+        let first = Uuid::nil();
+        let second = Uuid::new_v4();
+        let one = RepositoryAccess {
+            username: repository_user(first),
+            password: "aaaa".into(),
+        };
+        let two = RepositoryAccess {
+            username: repository_user(second),
+            password: "bbbb".into(),
+        };
+
+        write_htpasswd(&path, &one).expect("the first credential");
+        write_htpasswd(&path, &two).expect("the second credential");
+        let body = std::fs::read_to_string(&path).expect("the file");
+        let lines: Vec<&str> = body.lines().collect();
+        assert_eq!(
+            lines.len(),
+            2,
+            "one line per data center, and nothing else: {body:?}"
+        );
+        assert!(lines.contains(&format!("{first}:{{SHA}}{}", sha1_base64("aaaa")).as_str()));
+        assert!(lines.contains(&format!("{second}:{{SHA}}{}", sha1_base64("bbbb")).as_str()));
+
+        // Writing the same credential again leaves the file untouched, so the server does not
+        // reload for nothing.
+        write_htpasswd(&path, &one).expect("the same credential again");
+        assert_eq!(std::fs::read_to_string(&path).expect("the file"), body);
+
+        // A rotated password replaces that data center's line and keeps the other one.
+        let rotated = RepositoryAccess {
+            username: repository_user(first),
+            password: "cccc".into(),
+        };
+        write_htpasswd(&path, &rotated).expect("the rotated credential");
+        let body = std::fs::read_to_string(&path).expect("the file");
+        assert!(
+            !body.contains(&sha1_base64("aaaa")),
+            "the old password is gone: {body:?}"
+        );
+        assert!(body.contains(&format!("{first}:{{SHA}}{}", sha1_base64("cccc"))));
+        assert!(body.contains(&format!("{second}:{{SHA}}{}", sha1_base64("bbbb"))));
     }
 }
 
@@ -858,7 +1312,9 @@ pub async fn preflight(
     target: &str,
 ) -> Result<serde_json::Value, ApiError> {
     require(principal, Permission::SandboxRead)?;
-    let mut scope = TenantScope::begin_for(&ctx.pool, principal).await.map_err(ApiError::from)?;
+    let mut scope = TenantScope::begin_for(&ctx.pool, principal)
+        .await
+        .map_err(ApiError::from)?;
     let survey = survey(&mut scope, sandbox_id, target, false).await?;
     scope.commit().await.map_err(ApiError::from)?;
 
@@ -904,24 +1360,39 @@ mod preflight_tests {
     #[test]
     fn a_blocker_becomes_the_error_a_start_would_return() {
         assert_eq!(
-            Blocker::new("same_node", "The sandbox is already on that node.").as_error().code,
+            Blocker::new("same_node", "The sandbox is already on that node.")
+                .as_error()
+                .code,
             ErrorCode::VALIDATION_FAILED
         );
         assert_eq!(
-            Blocker::new("target_unknown", "No node named 'x'.").as_error().code,
+            Blocker::new("target_unknown", "No node named 'x'.")
+                .as_error()
+                .code,
             ErrorCode::NODE_NOT_FOUND
         );
         assert_eq!(
-            Blocker::new("target_offline", "Node 'x' is not online.").as_error().code,
+            Blocker::new("target_offline", "Node 'x' is not online.")
+                .as_error()
+                .code,
             ErrorCode::NODE_RUNTIME_UNAVAILABLE
         );
         assert_eq!(
-            Blocker::new("wrong_state", "Only a running or stopped sandbox can be moved.").as_error().code,
+            Blocker::new(
+                "wrong_state",
+                "Only a running or stopped sandbox can be moved."
+            )
+            .as_error()
+            .code,
             ErrorCode::SANDBOX_INVALID_STATE
         );
         // A node without a GPU runtime is an unprocessable request, not a state conflict: the
         // console tells the operator to choose another node, not to retry.
-        let gpus = Blocker::new("gpu_missing", "The sandbox asks for 1 GPU(s); node 'x' has no GPU runtime.").as_error();
+        let gpus = Blocker::new(
+            "gpu_missing",
+            "The sandbox asks for 1 GPU(s); node 'x' has no GPU runtime.",
+        )
+        .as_error();
         assert_eq!(gpus.code, ErrorCode::NODE_INSUFFICIENT_RESOURCES);
         assert_eq!(gpus.status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
     }
@@ -930,9 +1401,21 @@ mod preflight_tests {
     #[test]
     fn gpus_are_read_from_what_the_sandbox_asked_for() {
         let spec = serde_json::json!({ "gpu_count": 2 });
-        assert_eq!(gpu_count(&Sandbox { spec, ..sample_sandbox() }), 2);
+        assert_eq!(
+            gpu_count(&Sandbox {
+                spec,
+                ..sample_sandbox()
+            }),
+            2
+        );
         let plain = serde_json::json!({});
-        assert_eq!(gpu_count(&Sandbox { spec: plain, ..sample_sandbox() }), 0);
+        assert_eq!(
+            gpu_count(&Sandbox {
+                spec: plain,
+                ..sample_sandbox()
+            }),
+            0
+        );
     }
 
     /// The step an operator reads and the event the console shows carry the same words.
