@@ -59,7 +59,10 @@
 .cc-dock-running { flex: 1 1 auto; min-width: 0; margin-left: var(--space-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.72rem; color: var(--fg-muted); }
 .cc-dock-right { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-1); flex: 0 1 auto; min-width: 0; margin-left: auto; }
 .cc-dock-right > button { flex: none; }
-.cc-dock-alert { flex: 0 1 auto; min-width: 0; max-width: 52ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: var(--space-2); text-align: right; font-size: 0.72rem; color: var(--bad); }
+/* 80ch, not 52: a refusal line is `● sandbox → host:port refused` and 52 characters
+ * cut the word "refused" off on a 1440 px window, which is the part that says what
+ * happened. The cap is only a guard against a hostname nobody could read anyway. */
+.cc-dock-alert { flex: 1 1 auto; min-width: 0; max-width: 80ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: var(--space-2); text-align: right; font-size: 0.72rem; color: var(--bad); }
 .cc-dock-toggle { margin-left: 0; }
 .cc-dock-body { overflow: auto; padding: var(--space-2) var(--space-3); border-top: 1px solid var(--border); }
 
