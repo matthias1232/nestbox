@@ -356,6 +356,70 @@ static_resources:
                   cidr_ranges:
                     - address_prefix: 127.0.0.0
                       prefix_len: 8
+                # A WebSocket arrives here as a normal HTTPS request carrying
+                # `Upgrade: websocket`: the broker already ended TLS, so this is
+                # the first hop that can see the handshake. Without an upgrade
+                # the headers are dropped and the handshake leaves as a plain
+                # GET, which the server answers with 400 — the host was allowed
+                # and the socket still failed.
+                #
+                # The filters are listed instead of inherited, because Envoy
+                # needs the filters themselves and the default chain starts with
+                # the buffer filter: a buffer that holds a body cannot also pass
+                # a stream through, and a WebSocket is a stream. Everything that
+                # decides stays — `mcp.lua` drops a client-supplied `x-nestbox-*`
+                # header and `ext_authz` asks the control API — so an upgraded
+                # connection is decided, denied and logged like any other.
+                #
+                # These are the same three filters as the chain below, in the
+                # same order. A change to one is a change to both.
+                upgrade_configs:
+                  - upgrade_type: websocket
+                    filters:
+                      - name: envoy.filters.http.lua
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua
+                          default_source_code:
+                            filename: /tmp/mcp.lua
+                      - name: envoy.filters.http.ext_authz
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz
+                          transport_api_version: V3
+                          allowed_headers:
+                            patterns:
+                              - exact: x-nestbox-source-ip
+                              - exact: user-agent
+                              - exact: mcp-session-id
+                          http_service:
+                            server_uri:
+                              uri: http://control-api:8000
+                              cluster: control_api
+                              timeout: 1s
+                            path_prefix: /api/v1/internal/policy/check
+                            authorization_request:
+                              headers_to_add:
+                                - key: x-nestbox-node
+                                  value: "__NESTBOX_NODE_ID__"
+                                - key: authorization
+                                  value: "Bearer __NESTBOX_NODE_TOKEN__"
+                            authorization_response:
+                              dynamic_metadata_from_headers:
+                                patterns:
+                                  - exact: x-nestbox-decision
+                                  - exact: x-nestbox-reason
+                                  - exact: x-nestbox-rule-id
+                                  - exact: x-nestbox-sandbox
+                                  - exact: x-nestbox-would-deny
+                              allowed_upstream_headers:
+                                patterns:
+                                  - exact: x-nestbox-sandbox
+                                  - exact: x-nestbox-egress-mode
+                          # Fail closed. A control API that cannot answer is not
+                          # permission to proceed.
+                          failure_mode_allow: false
+                      - name: envoy.filters.http.router
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
                 access_log:
                   - name: envoy.access_loggers.stdout
                     typed_config:

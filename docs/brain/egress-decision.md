@@ -44,8 +44,22 @@ caller that wants the narrow rule sends `cover: "host"`.
 - `desktop-os` on the OpenShell runtime cannot hold `transparent`: OpenShell 0.1.6
   rejects `CONNECT` to an upstream proxy (ADR 0052). Its forward-proxy denies name
   the proxy host itself and are noise, not destinations to allow.
-- The inspected hop has no `upgrade_configs`, so a WebSocket in `transparent`
-  fails even when its host is allowed. Relevant for speed tests and some editors.
+- The inspected hop upgrades WebSockets. `egress_terminated` carries an
+  `upgrade_configs` entry for `websocket` and runs the filters that decide a
+  request (`mcp.lua`, `ext_authz`, `router`), so a `wss://` connection in
+  `transparent` is decided, logged and — with a rule for its host — allowed like
+  any other request. The buffer filter is left out of that upgrade on purpose: a
+  body held in a buffer cannot also be a stream, which is the same reason the
+  `CONNECT` routes disable it. This was the "WebSocket fails although its host is
+  allowed" case for speed tests and some editors.
+- A plain `ws://` is still not upgraded. It never reaches the inspecting hop
+  (only `CONNECT` does), and the 3128 listener upgrades `CONNECT` alone, so the
+  handshake leaves as a plain GET and the server answers 400. That listener is
+  not a one-line change: it names its two Lua filters the same, and an upgrade
+  filter list selects filters by name.
+- The hop's timers are unchanged. An upgraded socket that sits idle is still
+  closed by the route's idle timeout (60 s), so a client expecting to stay
+  silent for longer will drop and reconnect.
 
 ## Check it on the box
 
