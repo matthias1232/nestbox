@@ -1620,6 +1620,32 @@ mod tests {
         assert_eq!(value("no_proxy").as_deref(), Some("control-api"));
     }
 
+    /// `env.sh` replaces `NO_PROXY` when a tool sources it, so its list has to carry
+    /// the internal hosts the container was created with, or the two disagree and the
+    /// control plane ends up as a denied egress request.
+    #[test]
+    fn the_env_sh_proxy_list_agrees_with_the_container() {
+        let mut environment: BTreeMap<String, String> = [(
+            "OPENAI_BASE_URL".to_string(),
+            "http://model-qwen3-1-7b:8080/v1".to_string(),
+        )]
+        .into_iter()
+        .collect();
+        let egress: BTreeMap<String, String> =
+            egress_environment(DEFAULT_EGRESS_PROXY).into_iter().collect();
+        let env_sh = agent_proxy_environment(&mut environment, &egress);
+        assert_eq!(env_sh.get("NO_PROXY"), environment.get("NO_PROXY"));
+        assert_eq!(env_sh.get("no_proxy"), environment.get("no_proxy"));
+        assert_eq!(
+            env_sh.get("HTTPS_PROXY").map(String::as_str),
+            Some(DEFAULT_EGRESS_PROXY)
+        );
+        let bypass = env_sh.get("NO_PROXY").map(String::as_str).unwrap_or("");
+        assert!(bypass.contains("control-api"), "the control plane stays out: {bypass}");
+        assert!(bypass.contains("model-qwen3-1-7b"), "the model endpoint stays out: {bypass}");
+        assert!(bypass.contains(proxy_host(DEFAULT_EGRESS_PROXY)));
+    }
+
     #[test]
     fn the_egress_environment_names_both_spellings_of_every_variable() {
         let values = egress_environment(DEFAULT_EGRESS_PROXY);
@@ -2611,7 +2637,7 @@ pub async fn write_agent_files(
         Some(proxy) => egress_environment(&proxy).into_iter().collect(),
         None => BTreeMap::new(),
     };
-    environment.extend(egress_env.clone());
+    let egress_env = agent_proxy_environment(&mut environment, &egress_env);
 
     let servers = mcp_configs_in_environment(ctx, environment_id, sandbox_id, &sandbox.name).await;
     let mut written = 0;
@@ -2627,4 +2653,35 @@ pub async fn write_agent_files(
     }
     }
     Ok(written)
+}
+
+/// The proxy environment `.nestbox/env.sh` is rendered from.
+///
+/// The runtime spec keeps the sandbox's internal endpoints out of the proxy, but
+/// `env.sh` is sourced later by the launcher and by every login shell, and its
+/// `NO_PROXY` replaces the container's wholesale. Build the same list here as well:
+/// the control plane the supervisor reports to and the model endpoint the agent
+/// calls. Through the proxy both are refused by the default deny, and the agent
+/// then reports an unreachable control plane or a rejected API key — a wrong
+/// diagnosis of a correct refusal (ADR 0069, `docs/brain/egress-decision.md`).
+///
+/// `environment` is the map the agent files are written from and is updated in
+/// place, so an agent config and `env.sh` cannot end up with different lists.
+fn agent_proxy_environment(
+    environment: &mut BTreeMap<String, String>,
+    egress_env: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    environment.extend(egress_env.clone());
+    // The same default the create path uses when the deployment does not name one.
+    let control_url = std::env::var("NESTBOX_CONTROL_URL")
+        .unwrap_or_else(|_| "http://control-api:8000".to_string());
+    add_host_bypass(environment, proxy_host(&control_url));
+    add_inference_bypass(environment);
+    let mut env_sh = egress_env.clone();
+    for key in ["NO_PROXY", "no_proxy"] {
+        if let Some(value) = environment.get(key) {
+            env_sh.insert(key.to_string(), value.clone());
+        }
+    }
+    env_sh
 }
