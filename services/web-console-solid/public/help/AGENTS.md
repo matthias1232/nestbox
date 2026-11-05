@@ -16,6 +16,8 @@ The in-console documentation: markdown documents the Docs page and the help draw
 | `egress-modes.md` | Modes, CA, windows, recording. |
 | `workbox.md` | The end user's page. |
 | `live-logs-and-alerts.md` | Logs, panes, red lane, alert answers. |
+| `quick-allow.md` | The bounded window: open one destination for 15 minutes, revoke it, when not to use it. |
+| `first-incident.md` | The first blocked request: three checks before a rule changes. |
 | `moves.md` | Preflight, steps, rollback, recover. |
 | `shortcuts.md` | Keyboard shortcuts. |
 | `glossary.md` | Terms. |
