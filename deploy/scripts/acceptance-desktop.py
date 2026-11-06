@@ -679,7 +679,12 @@ def check_create() -> str:
     status, answer = api(
         f"/recipes/{RECIPE_ID}/instantiate",
         "POST",
-        {"name": NAME, "egress_mode": "forward_proxy"},
+        # `transparent` is what a desktop recipe defaults to and the mode the
+        # Docker runtime serves: Chrome's own `--proxy-server` and the CDP port
+        # are proven there. `forward_proxy` on this deployment means the
+        # OpenShell runtime (NESTBOX_SANDBOX_RUNTIME=openshell), whose desktop
+        # is `desktop-os` and is covered by acceptance-egress.py (R2-E1).
+        {"name": NAME, "egress_mode": "transparent"},
     )
     expect(status, {201}, answer)
     sandbox = answer if isinstance(answer, dict) else {}

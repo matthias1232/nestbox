@@ -127,7 +127,13 @@ fi
 # question, sign-in); the flags still cover a Chrome started before the policy
 # was read.
 CHROME_PROXY="${HTTPS_PROXY:-${https_proxy:-}}"
-CHROME_ARGS=(--no-sandbox --disable-dev-shm-usage --no-first-run --no-default-browser-check
+# `--no-zygote --disable-gpu`: on the OpenShell runtime the sandbox's syscall filter
+# refuses the zygote's credential setup and there is no GPU device, so Chrome died
+# with "Check failed: Operation not permitted" before its first window and its
+# debugging port never opened. Neither flag changes what a person does on the
+# Docker runtime (the desktop has no GPU either way); measured on `desktop-os`
+# 2026-11-06 (R2-E1).
+CHROME_ARGS=(--no-sandbox --no-zygote --disable-gpu --disable-dev-shm-usage --no-first-run --no-default-browser-check
   --disable-features=Translate,TranslateUI,MediaRouter --disable-sync
   --noerrdialogs --hide-crash-restore-bubble --disable-session-crashed-bubble
   --password-store=basic
