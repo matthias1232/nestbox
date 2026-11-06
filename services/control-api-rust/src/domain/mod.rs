@@ -15,6 +15,7 @@ pub mod chat_turn;
 pub mod cudax;
 pub mod data_store;
 pub mod deployment_plan;
+pub mod destination;
 pub mod display;
 pub mod egress;
 pub mod environment;

@@ -49,10 +49,18 @@ const ALLOWED_MINUTES: [i64; 3] = [15, 60, 1440];
 /// Check the body without touching a database.
 ///
 /// Kept separate from [`create`] so the rules can be tested as rules: the four
-/// durations, a host that is a plain DNS name (or a `*.` wildcard) and a port in
-/// range. Anything else is a validation error, never a silently repaired rule,
-/// because a quick allow that matches more than the operator saw is a hole.
-pub fn validate_quick_allow(request: &QuickAllowRequest) -> Result<(), ApiError> {
+/// durations, a host that is a plain DNS name (or a `*.` wildcard), a port in
+/// range, and a destination that is not inside the platform (ADR 0074). Anything
+/// else is a validation error, never a silently repaired rule, because a quick
+/// allow that matches more than the operator saw is a hole.
+///
+/// The floor is the one in [`crate::domain::destination`], the same one a stored
+/// rule passes: on the appliance a sandbox shares the `control` network with
+/// `postgres`, `control-api` and `egress-proxy`, so `postgres:5432` from a
+/// member's quick allow is not a website, it is the database. A private address
+/// (RFC 1918) stays available to an administrator, because a LAN model endpoint
+/// is a destination the operator has to release.
+pub fn validate_quick_allow(request: &QuickAllowRequest, role: Role) -> Result<(), ApiError> {
     if let Some(minutes) = request.minutes {
         if !ALLOWED_MINUTES.contains(&minutes) {
             return Err(ApiError::validation(
@@ -86,6 +94,10 @@ pub fn validate_quick_allow(request: &QuickAllowRequest) -> Result<(), ApiError>
         if !(1..=65535).contains(&port) {
             return Err(ApiError::validation("A port is between 1 and 65535."));
         }
+    }
+
+    if let Some(message) = crate::domain::destination::refuse_pattern(host, role == Role::Admin) {
+        return Err(ApiError::validation(message));
     }
     Ok(())
 }
@@ -166,8 +178,11 @@ pub async fn create(
     request: QuickAllowRequest,
 ) -> Result<QuickAllowRule, ApiError> {
     require(principal, Permission::SandboxPolicy)?;
-    validate_quick_allow(&request)?;
+    validate_quick_allow(&request, principal.role)?;
     let host = request.host.trim().to_string();
+    let expires_at = request
+        .minutes
+        .map(|minutes| Utc::now() + Duration::minutes(minutes));
 
     {
         let mut scope = TenantScope::begin_for(&ctx.pool, principal)
@@ -177,28 +192,25 @@ pub async fn create(
         scope.commit().await.map_err(ApiError::from)?;
     }
 
-    // `create_rule` validates, writes, invalidates the cache and pushes the
-    // gateway policy, which is exactly why a quick allow goes through it rather
-    // than inserting a row of its own.
-    let created = policy_service::create_rule(
+    // `create_rule_expiring` validates, writes the rule and its deadline in one
+    // insert, invalidates the cache and pushes the gateway policy, which is
+    // exactly why a quick allow goes through it rather than inserting a row of
+    // its own. The deadline is part of the insert because a rule written first
+    // and given its end afterwards is a permanent rule if the process stops in
+    // between — the one outcome a time-limited release must never have.
+    let created = policy_service::create_rule_expiring(
         ctx,
         principal,
         rule_for(principal, sandbox_id, &host, request.port),
+        expires_at,
     )
     .await?;
 
-    let expires_at = request
-        .minutes
-        .map(|minutes| Utc::now() + Duration::minutes(minutes));
-
-    // The expiry is a second transaction because the rule write is. If it fails,
-    // the rule is removed again: a quick allow that silently became permanent is
-    // the one outcome worse than the error.
+    // The audit is the only remaining second transaction. It can no longer leave
+    // a permanent rule behind, but an unrecorded release is still worse than a
+    // retried one, so a failed audit removes the rule again.
     let outcome = async {
         let mut scope = TenantScope::begin_for(&ctx.pool, principal)
-            .await
-            .map_err(ApiError::from)?;
-        store::set_expiry(&mut scope, created.id, expires_at)
             .await
             .map_err(ApiError::from)?;
         let detail = serde_json::json!({
@@ -231,7 +243,7 @@ pub async fn create(
             tracing::warn!(
                 rule_id = %created.id,
                 code = cleanup.code.0,
-                "could not remove a quick allow whose expiry was not written"
+                "could not remove a quick allow whose audit row was not written"
             );
         }
         return Err(error);
@@ -310,7 +322,12 @@ pub async fn expire_due(ctx: &ServiceContext) -> Result<u64, ApiError> {
             audit::record(
                 &mut scope,
                 NewAuditEvent {
-                    actor_id: Some(Uuid::nil()),
+                    // No user did this: the reconcile pass did. `actor_id` is a
+                    // foreign key to `users`, and the nil id is not a row there,
+                    // so naming one made the insert fail and the expiry of a
+                    // rule went unrecorded (ADR 0074). `actor_label` carries who
+                    // acted when there is no user to name.
+                    actor_id: None,
                     actor_label: "rule expiry",
                     kind: "rule.expired",
                     subject_type: Some("network_rule"),
@@ -350,7 +367,9 @@ mod tests {
     #[test]
     fn accepted_durations_are_the_three_offered_and_permanent() {
         for minutes in [None, Some(15), Some(60), Some(1440)] {
-            assert!(validate_quick_allow(&request("example.com", None, minutes)).is_ok());
+            assert!(
+                validate_quick_allow(&request("example.com", None, minutes), Role::Member).is_ok()
+            );
         }
     }
 
@@ -358,7 +377,7 @@ mod tests {
     fn any_other_duration_is_rejected() {
         for minutes in [Some(0), Some(1), Some(14), Some(16), Some(90), Some(1441), Some(-15)] {
             assert!(
-                validate_quick_allow(&request("example.com", None, minutes)).is_err(),
+                validate_quick_allow(&request("example.com", None, minutes), Role::Member).is_err(),
                 "{minutes:?} must not be accepted"
             );
         }
@@ -366,14 +385,62 @@ mod tests {
 
     #[test]
     fn a_plain_host_is_accepted() {
-        for host in ["example.com", "api.example.com", "localhost", "10.0.0.5"] {
-            assert!(validate_quick_allow(&request(host, Some(443), Some(15))).is_ok());
+        for host in ["example.com", "api.example.com", "9.9.9.9"] {
+            assert!(
+                validate_quick_allow(&request(host, Some(443), Some(15)), Role::Member).is_ok()
+            );
         }
     }
 
     #[test]
     fn a_leading_wildcard_is_accepted() {
-        assert!(validate_quick_allow(&request("*.example.com", None, Some(60))).is_ok());
+        assert!(
+            validate_quick_allow(&request("*.example.com", None, Some(60)), Role::Member).is_ok()
+        );
+    }
+
+    /// The floor of ADR 0074. On the appliance a sandbox shares its network with
+    /// the control plane and its database, so these names are not websites.
+    #[test]
+    fn a_member_cannot_allow_an_internal_destination() {
+        for host in [
+            "postgres",
+            "control-api",
+            "egress-proxy",
+            "localhost",
+            "127.0.0.1",
+            "169.254.169.254",
+            "*.com",
+            "10.0.0.5",
+            "10.90.92.30",
+        ] {
+            assert!(
+                validate_quick_allow(&request(host, Some(443), Some(15)), Role::Member).is_err(),
+                "{host:?} must not be quick-allowed by a member"
+            );
+        }
+    }
+
+    #[test]
+    fn an_administrator_may_allow_a_private_address_but_not_the_platform() {
+        assert!(
+            validate_quick_allow(&request("10.90.92.30", Some(20128), Some(15)), Role::Admin)
+                .is_ok(),
+            "a LAN model endpoint is a legitimate destination"
+        );
+        for host in [
+            "postgres",
+            "control-api",
+            "localhost",
+            "127.0.0.1",
+            "169.254.169.254",
+            "*.com",
+        ] {
+            assert!(
+                validate_quick_allow(&request(host, Some(443), Some(15)), Role::Admin).is_err(),
+                "{host:?} must stay refused for an administrator"
+            );
+        }
     }
 
     #[test]
@@ -391,7 +458,7 @@ mod tests {
             "*example.com",
         ] {
             assert!(
-                validate_quick_allow(&request(host, None, None)).is_err(),
+                validate_quick_allow(&request(host, None, None), Role::Member).is_err(),
                 "{host:?} must not be accepted"
             );
         }
@@ -399,19 +466,27 @@ mod tests {
 
     #[test]
     fn a_host_longer_than_253_characters_is_rejected() {
-        let long = "a".repeat(254);
-        assert!(validate_quick_allow(&request(&long, None, None)).is_err());
-        let longest = "a".repeat(253);
-        assert!(validate_quick_allow(&request(&longest, None, None)).is_ok());
+        // A dotted name, because a single label is refused by the destination
+        // floor before its length is even the question (ADR 0074).
+        let long = format!("{}.example.com", "a".repeat(242));
+        assert_eq!(long.chars().count(), 254);
+        assert!(validate_quick_allow(&request(&long, None, None), Role::Member).is_err());
+        let longest = format!("{}.example.com", "a".repeat(241));
+        assert_eq!(longest.chars().count(), 253);
+        assert!(validate_quick_allow(&request(&longest, None, None), Role::Member).is_ok());
     }
 
     #[test]
     fn a_port_outside_the_range_is_rejected() {
         for port in [Some(0), Some(-1), Some(65536)] {
-            assert!(validate_quick_allow(&request("example.com", port, None)).is_err());
+            assert!(
+                validate_quick_allow(&request("example.com", port, None), Role::Member).is_err()
+            );
         }
         for port in [Some(1), Some(443), Some(65535)] {
-            assert!(validate_quick_allow(&request("example.com", port, None)).is_ok());
+            assert!(
+                validate_quick_allow(&request("example.com", port, None), Role::Member).is_ok()
+            );
         }
     }
 

@@ -410,7 +410,9 @@ seen reaching, in audit mode: OpenShell logs them instead of blocking.
 | `chat_service.rs` | Chat turns: storing, querying, grouping, and who may read the text |
 | `chat_live.rs` | The live report of a running model request; nothing stored |
 | `privacy_exceptions.rs` | DLP exceptions: create, list, delete, and the check the filter asks |
-| `quick_allow.rs` | Allow one destination for a while, from the live view: a normal allow rule with `expires_at` (`create`, `list`), and `expire_due` for the reconcile loop, which deletes the rules whose time is up and records `rule.expired` (A15) |
+| `policy_service.rs` | The destination floor (ADR 0074): `validate_rule` refuses an allow rule that names an internal destination (private only with the admin role; loopback, link-local, a platform name and `*.com` for nobody) and `check` refuses a request whose host is internal unless an exact-host allow rule covers it, after `allow_everything`; `create_rule_expiring` writes the rule and its `expires_at` in one insert |
+| `quick_allow.rs` | Allow one destination for a while, from the live view: a normal allow rule with `expires_at` written in the same insert (`create`, `list`), and `expire_due` for the reconcile loop, which deletes the rules whose time is up and records `rule.expired` without an `actor_id` (A15, ADR 0074); the destination passes the floor of `domain::destination` |
+| `quick_allow.rs` | The quick allow passes the same destination floor as a stored rule (ADR 0074): a member cannot release `postgres`, `localhost`, loopback, link-local or `*.com`, and a private address needs the admin role |
 | `preference_service.rs` | `get`/`put`: the caller's own UI preferences (`alertPopups`: `on`, `off`, or a timed mute), one `user_preferences` row per person, not tenant data (A15) |
 
 Control Center services (Wave 0 stubs returning `ApiError::internal("not built: <package>")`; a package replaces the body in place):
