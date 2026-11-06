@@ -57,6 +57,10 @@ print("" if value is None else value)' "$1" <<<"$ANSWER"; }
 
 # The join answer, in the names the apply half reads. Nothing is parsed twice: a field that is
 # missing here is a control plane that does not answer the shape this script was built for.
+# Exported: the apply half runs detached (`setsid`), so it only sees the exported
+# environment. An unexported NB_NODE_NAME made the first detached run fail with
+# "NB_NODE_NAME is not set" (measured 2026-11-06).
+set -a
 NB_NODE_NAME=$(field node_name)
 NB_OVERLAY_IP=$(field overlay_ip)
 NB_HUB_PUBLIC_KEY=$(field hub_public_key)
@@ -96,5 +100,6 @@ __COMPOSE__
 COMPOSE
 )
 NB_COMPOSE_B64=$(printf '%s' "$COMPOSE_TEXT" | base64 | tr -d '\n')
+set +a
 
 __APPLY__
