@@ -400,7 +400,7 @@ pub async fn join_with_key(
     // The vault holds the token the control plane presents to this node's runner. If this
     // fails the node row exists without a way in; the join is reported as failed and the row
     // stays visible as offline for an administrator to remove, rather than being half hidden.
-    secret_service::put_system(ctx, environment_id, created_by.unwrap_or_else(Uuid::nil), &format!("node-{node_name}"), "token", &node_token).await?;
+    secret_service::put_system(ctx, environment_id, created_by, &format!("node-{node_name}"), "token", &node_token).await?;
     write_peers(&ctx.pool, &config.overlay.dir).await?;
     if let Some(router) = &ctx.router {
         let _ = sync(ctx, router).await;

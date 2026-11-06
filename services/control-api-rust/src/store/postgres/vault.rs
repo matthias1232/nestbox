@@ -54,6 +54,10 @@ pub async fn list(scope: &mut TenantScope<'_>) -> Result<Vec<SecretMeta>, StoreE
 
 /// Insert, or replace the value of an existing name (rotation keeps the name, so the
 /// providers that point at it keep working).
+///
+/// `created_by` is `None` for a secret the control plane makes on its own initiative (a data
+/// center's repository credential, a node's token): there is no user to point at, and the
+/// foreign key to `users` must not be handed a nil id.
 pub async fn upsert(
     scope: &mut TenantScope<'_>,
     name: &str,
@@ -61,7 +65,7 @@ pub async fn upsert(
     ciphertext: &[u8],
     nonce: &[u8],
     last4: &str,
-    created_by: Uuid,
+    created_by: Option<Uuid>,
 ) -> Result<SecretMeta, StoreError> {
     let environment_id = scope.environment_id();
     let row = sqlx::query(&format!(

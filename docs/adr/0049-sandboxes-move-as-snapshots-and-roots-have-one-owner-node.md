@@ -47,3 +47,20 @@ Revisited when roots reach sizes where snapshots are too slow, or when a root mu
 * Not built: the pgBackRest backup of the control plane (a dump script exists:
   `deploy/scripts/backup-control-plane.sh`), moving a folder shared by several sandboxes, automatic recovery
   (a person decides: recovery loses the work since the last snapshot).
+
+## Amendment 2026-11-06 - the credential a scheduled snapshot needs, and the first 401
+
+* A data center's credential for the snapshot server (`restic-access`) is a **system secret**: the control
+  plane makes it the first time a pass needs it, with `created_by` empty, because no person asked for that
+  value. Before this, the row was written with a nil user id, the foreign key to `users` refused it, the
+  refusal was logged at `debug`, and the pass moved on. A data center whose `restic-repository` predates A20
+  therefore took no scheduled snapshot at all until someone started a move.
+* **Measuring** (`persistent_roots.measured_at` and `bytes_used`) walks the data centers and opens one tenant
+  scope per environment. Row-level security is on and the application role does not bypass it, so the earlier
+  unscoped read of `persistent_roots` returned no rows and the measure pass never wrote a number.
+* The htpasswd file the snapshot server reads is re-read **late**, up to thirty seconds after it is written.
+  A move now retries a `401` on its snapshot and delta steps for up to 35 s, with a log line, instead of
+  failing and asking an operator to restart `restic-server` by hand. A scheduled pass does not wait: it tries
+  again on its next interval, and a skipped root is logged at `warn` at most once an hour.
+* Still true: the repository is append-only, pruning is an administrator action, and the credential travels
+  only in the URL of one snapshot or restore call.
