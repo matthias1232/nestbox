@@ -86,11 +86,21 @@ export function sessionSummary(state) {
   return `${sessions.length} ${word}: ${parts.join(', ')}`;
 }
 
+// The words a probe uses when the login names no account of its own.
+const GENERIC_ACCOUNT = new Set(['signed in', 'an account']);
+
+// The account detail a login line may show, or null when there is none to name.
+function accountDetail(account) {
+  if (!account) return null;
+  return GENERIC_ACCOUNT.has(String(account).trim().toLowerCase()) ? null : account;
+}
+
 // The login line: "Signed in · me@x" / "Not signed in" / "Login unknown".
 export function loginLine(state) {
   if (!state || state.signed_in === null || state.signed_in === undefined) return 'Login unknown';
   if (state.signed_in === false) return 'Not signed in';
-  return state.account ? `Signed in · ${state.account}` : 'Signed in';
+  const detail = accountDetail(state.account);
+  return detail ? `Signed in · ${detail}` : 'Signed in';
 }
 
 // The command that signs an agent in, as a person would type it.

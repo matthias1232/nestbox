@@ -101,7 +101,7 @@ that push (ADR 0053).
 | `node_ops_service.rs` | `summary` (node + load + installs + images + tunnel + its roots), `drain` (move or stop every sandbox and optionally archive the folders no sandbox mounts, job `NodeDrain`) and `quick`; `drain` and `quick` also take `&Config` (B07) |
 | `terminal_service.rs` | The browser terminal: permission, the four-per-sandbox and twenty-per-user limits, the idle clock, the session row and its two audit events, and the stored tab list a reload reopens (`feat/terminal`) |
 | `display_service.rs` | The monitor layout of a desktop sandbox: `get` reads it with `nestbox-display get`, `set` validates it, applies it with `nestbox-display set` (the actor travels as `NESTBOX_DISPLAY_ACTOR`), audits `sandbox.display`, publishes `SandboxControlChanged { what: "display" }`, and refuses a stale `expected_applied_at` with `409 display.changed`; a sandbox without the tool is `409 sandbox.no_desktop` |
-| `session_service.rs` | The login overview of running sandboxes: the in-sandbox probe, the assessed login, and per agent the chosen mode with `signed_in` |
+| `session_service.rs` | The login overview of running sandboxes: the in-sandbox probe, the assessed login, and per agent the chosen mode with `signed_in`. The probe asks each agent's own status command (`claude auth status` with the launcher's `CLAUDE_CONFIG_DIR`, `codex login status`, `opencode auth list`) without the gateway keys, and takes its word; only when no command can answer does it fall back to the files, and then only a refresh token or an unexpired `expiresAt` counts, so a leftover `accessToken` is not a login (R2-F6) |
 
 ## Probing a node
 
@@ -451,7 +451,7 @@ Control Center services (Wave 0 stubs returning `ApiError::internal("not built: 
 |---|---|
 | `accounting_service.rs` | Request accounting: what a request used, what it cost, and what a window |
 | `agent_activity_service.rs` | What the agents in a sandbox are doing right now: their tmux panes, whether a |
-| `agent_auth_service.rs` | Switching an agent between the user's own subscription and the gateway; `run_pending_restarts` retries a waiting restart, warns at most once per 10 minutes per sandbox and agent, and clears the flag after 12 attempts with `node.runtime_unavailable`; `set` returns 503 when `write_agent_files` cannot install the launcher, because the saved mode would otherwise be a silent lie (R04) |
+| `agent_auth_service.rs` | Switching an agent between the user's own subscription and the gateway; `run_pending_restarts` retries a waiting restart, warns at most once per 10 minutes per sandbox and agent, and clears the flag after 12 attempts with `node.runtime_unavailable`; `set` returns 503 when `write_agent_files` cannot install the launcher, because the saved mode would otherwise be a silent lie (R04); `list` reports `signed_in` as a fact from the agent's own status command, and `None` only when the probe could not ask (R2-F6) |
 | `agent_launch_service.rs` | The launcher inside a sandbox that starts each agent in its chosen sign-in; `INSTALL` updates an already-running tmux server's PATH, and `backfill_launchers` walks every data center's running sandboxes at most every 10 minutes and reinstalls a missing launcher (R04) |
 | `audit_service.rs` | Reading the audit trail. |
 | `backup_service.rs` | Backup and restore of persistent roots. |

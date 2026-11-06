@@ -52,6 +52,16 @@ test('the login line names the account when there is one', () => {
   assert.equal(loginLine(null), 'Login unknown');
 });
 
+test('a login that names no account is not named twice', () => {
+  // The probe says "signed in" when the agent does not say who. Printing that after
+  // "Signed in ·" reads as a second, empty name.
+  assert.equal(loginLine({ signed_in: true, account: 'signed in' }), 'Signed in');
+  assert.equal(loginLine({ signed_in: true, account: 'An account' }), 'Signed in');
+  assert.equal(loginLine({ signed_in: true, account: '' }), 'Signed in');
+  assert.equal(loginLine({ signed_in: true, account: 'providers: anthropic,openai' }),
+    'Signed in · providers: anthropic,openai');
+});
+
 test('the subscription hint names the login that works', () => {
   assert.match(loginHint({ ...claude, mode: 'subscription', signed_in: false }), /claude auth login/);
   assert.match(loginHint({ ...claude, mode: 'subscription', signed_in: false }), /\/login/);
