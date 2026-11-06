@@ -13,7 +13,7 @@ test('a member sees Summary and Sandboxes only', () => {
 test('an operator has no Permissions tab, an admin has', () => {
   assert.ok(!ids('dc', 'operator').includes('permissions'));
   assert.ok(ids('dc', 'admin').includes('permissions'));
-  assert.deepEqual(ids('node', 'admin'), ['summary', 'sandboxes', 'models', 'images', 'traffic', 'logs']);
+  assert.deepEqual(ids('node', 'admin'), ['summary', 'sandboxes', 'models', 'access', 'stores', 'images', 'traffic', 'logs']);
 });
 
 test('an unknown tab falls back to Summary', () => {

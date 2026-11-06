@@ -17,6 +17,12 @@ test('data center, site and node pages name their id', () => {
   assert.deepEqual(parsePath(`/node/${ID}`), { kind: 'node', id: ID });
 });
 
+test('a network gateway address names its id, and the list is a menu page', () => {
+  assert.deepEqual(parsePath(`/gateways/${ID}`), { kind: 'gateway', id: ID });
+  assert.deepEqual(parsePath(paths.gateway(ID)), { kind: 'gateway', id: ID });
+  assert.deepEqual(parsePath('/gateways'), { kind: 'menu', id: 'gateways' });
+});
+
 test('the Admin Center reads the tab query', () => {
   assert.deepEqual(parsePath(`/sandboxes/${ID}`), { kind: 'admin', id: ID, tab: null });
   assert.deepEqual(parsePath(`/sandboxes/${ID}`, '?tab=policies'), { kind: 'admin', id: ID, tab: 'policies' });

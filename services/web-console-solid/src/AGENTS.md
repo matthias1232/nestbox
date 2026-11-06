@@ -59,7 +59,7 @@ API enforces the same rule.
    a link to a sandbox survives a reload and can be pasted into a chat; every
    other view stays a signal.
 
-`routing.js` says what a URL means (Admin Center, workbox, pop-outs); `App.jsx` only renders it.
+A network gateway detail is `/gateways/<id>` (`paths.gateway`, parsed as `kind: gateway`); the menu id `gateways` opens the list. `routing.js` says what a URL means (Admin Center, workbox, pop-outs); `App.jsx` only renders it.
 A pop-out window shares the opener's CSRF token (`adoptOpenerCsrf`) instead of rotating it.
 A link that names an entity of another data center moves the session once
 (`features/shell/placeEnvironment.js`, V15). A second time it does not move it again — that

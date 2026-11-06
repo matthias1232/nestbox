@@ -80,6 +80,8 @@ supersedes the old one and note the supersession in both files.
 | [0069](0069-the-egress-address-follows-the-runtime-and-a-release-covers-the-site.md) | The egress address follows the sandbox runtime, and a release covers the site | Accepted |
 | [0070](0070-rust-formatting-is-enforced-on-touched-files.md) | Rust formatting is enforced on touched files | Accepted |
 | [0071](0071-a-deployment-is-planned-then-run.md) | A deployment is planned, then run | Accepted |
+| [0072](0072-a-network-gateway-is-a-node-that-hubs-its-nodes.md) | A network gateway is a node that hubs its nodes | Accepted |
+| [0073](0073-data-lives-in-stores-on-a-node.md) | Data lives in stores on a node, and moving it is a job | Accepted |
 
 ## Writing a new ADR
 

@@ -11,7 +11,7 @@ import * as policies from '../../api/policies.js';
 
 const TABS = [
   { id: 'graph', label: 'Topology' },
-  { id: 'gateways', label: 'Gateways' },
+  { id: 'gateways', label: 'OpenShell gateways' },
   { id: 'supervisors', label: 'Supervisors' },
 ];
 
@@ -132,7 +132,7 @@ export default function ClusterPage() {
         <div>
           <h1>Cluster</h1>
           <p class="muted">
-            {gateways().length} gateways · {supervisors().length} supervisors
+            {gateways().length} OpenShell gateways · {supervisors().length} supervisors
           </p>
         </div>
         <div class="controls">
@@ -169,18 +169,19 @@ export default function ClusterPage() {
         />
 
         <p class="muted small">
-          Solid lines are placement: the cluster runs the gateway, the gateway
+          Solid lines are placement: the cluster runs the OpenShell gateway, which
           hosts the sandbox. Dashed lines are traffic: a sandbox's egress goes
           back through its gateway, where the policy decides. A sandbox never
           reaches the network directly. A red destination had requests refused in
-          the window; click it to allow it for a while.
+          the window; click it to allow it for a while. Network gateways, the
+          nodes that hub other nodes, are under <b>Setup › Gateways</b>.
         </p>
       </Show>
 
       <Show when={tab() === 'gateways'}>
         <Show
           when={gateways().length > 0}
-          fallback={<p class="muted">No gateway registered yet.</p>}
+          fallback={<p class="muted">No OpenShell gateway registered yet.</p>}
         >
           <div class="table-scroll">
             <table>

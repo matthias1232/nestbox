@@ -36,7 +36,8 @@ features/sandboxes/
 | `sandboxes/` | Sandbox list and detail drawer |
 | `traffic/` | Live traffic console |
 | `policies/` | Policies, rules, drafts |
-| `cluster/` | Gateways, supervisors, topology |
+| `cluster/` | OpenShell gateways, supervisors, topology |
+| `gateways/` | Network gateways: the nodes that hub their own nodes (ADR 0072) |
 | `providers/` | Model endpoints and their credential locators |
 | `models/` | Model catalog with hardware fit |
 | `jobs/` | Jobs and schedules |

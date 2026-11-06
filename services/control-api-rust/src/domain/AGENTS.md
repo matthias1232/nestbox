@@ -129,3 +129,14 @@ Control Center (Wave 0; contracts C3-C13 of the plan):
 | `proxy.rs` | Exit proxies: where traffic leaves the node. |
 | `runtime.rs` | Observed state of a sandbox as the runtime adapter reports it, including the running and currently served image ids and whether a restart would update the former; `RootUsageFact` is the bytes `du` counted for one persistent root on its node. |
 | `ssh_access.rs` | Extra ways into a sandbox's SSH door: operator keys and temporary passwords. |
+
+## Network gateways and data stores (F0)
+
+| File | Responsibility |
+|---|---|
+| `network_gateway.rs` | `NetworkGateway`, `ClientPeer`, `NewNetworkGateway` and the pure validation of a gateway name, its `/24` and `.1` address, its WireGuard key, port, endpoint and LAN CIDRs; a client peer is active until it is revoked or expires |
+| `data_store.rs` | `DataStore`, `DataStoreKind` (`local`), `DataStoreState`, `RootMove`, `RootMoveState` and `NewDataStore`/`NewRootMove`; `validate_store_path` refuses relative paths, `..` and `/`, `/etc`, `/proc`, `/sys`, `/var/run`, `/var/lib/docker` (the runner checks again with the filesystem) |
+| `node.rs` | `NodeRole` (`sandbox`, `model`, `gateway`, `all`) and `NodePurpose` with `allows`; `NodeAttachment` (`wireguard`, `lan`), `DialDirection` (`node_dials`, `gateway_dials`) and `SshPath` (`via_gateway`, `direct`) |
+| `node_tunnel.rs` | `NodeAccess`/`AccessWay`: the up-to-three ways to reach a node, each carrying literal commands |
+| `job.rs` | `JobKind::RootMove`, whose job id is the `root_moves` row id |
+| `auth.rs` | `NetworkGatewayRead`/`Write` and `DataStoreRead`/`Write` with their role floors and stable codes |

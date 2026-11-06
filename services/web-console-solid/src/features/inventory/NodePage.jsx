@@ -21,6 +21,8 @@ import * as imagesApi from '../../api/images.js';
 import * as sandboxesApi from '../../api/sandboxes.js';
 import * as trafficApi from '../../api/traffic.js';
 import NodeSummaryTab from './NodeSummaryTab.jsx';
+import NodeAccessTab from './NodeAccessTab.jsx';
+import NodeStoresTab from './NodeStoresTab.jsx';
 import ScopedSandboxesTab from './ScopedSandboxesTab.jsx';
 import ScopedModelsTab from './ScopedModelsTab.jsx';
 import { useNodeSummary, useTabState } from './useNodeSummary.js';
@@ -261,6 +263,8 @@ export default function NodePage(props) {
       <Show when={state.tab() === 'models'}>
         <ScopedModelsTab nodeName={name()} onDeploy={() => navigate(`${paths.menu('models')}?deploy=1&node=${encodeURIComponent(name())}`)} />
       </Show>
+      <Show when={state.tab() === 'access'}><NodeAccessTab nodeId={props.id} nodeName={name()} /></Show>
+      <Show when={state.tab() === 'stores'}><NodeStoresTab nodeId={props.id} nodeName={name()} /></Show>
       <Show when={state.tab() === 'images'}><NodeImagesTab nodeId={props.id} /></Show>
       <Show when={state.tab() === 'traffic'}><NodeTrafficTab nodeId={props.id} /></Show>
       <Show when={state.tab() === 'logs'}><NodeLogsTab nodeId={props.id} /></Show>

@@ -18,6 +18,7 @@ const HomePage = lazy(() => import('./features/home/HomePage.jsx'));
 const DataCenterPage = lazy(() => import('./features/inventory/DataCenterPage.jsx'));
 const SitePage = lazy(() => import('./features/inventory/SitePage.jsx'));
 const NodePage = lazy(() => import('./features/inventory/NodePage.jsx'));
+const GatewayPage = lazy(() => import('./features/gateways/GatewayPage.jsx'));
 const ModelPage = lazy(() => import('./features/models/ModelPage.jsx'));
 const ClusterDetailPage = lazy(() => import('./features/clusters/ClusterDetailPage.jsx'));
 const DocsPage = lazy(() => import('./features/help/DocsPage.jsx'));
@@ -181,6 +182,9 @@ export default function App() {
           <Show when={current().id} keyed>
             {(id) => <NodePage id={id} tab={current().tab} />}
           </Show>
+        </Match>
+        <Match when={current().kind === 'gateway'}>
+          <GatewayPage id={current().id} />
         </Match>
         <Match when={current().kind === 'admin'}>
           <Show when={current().id} keyed>

@@ -83,6 +83,14 @@ pub enum Permission {
     GatewayRead,
     /// Changing a gateway's operator configuration.
     GatewayWrite,
+    /// Reading the network gateways, their peers and their attachment.
+    NetworkGatewayRead,
+    /// Creating, editing or deleting a network gateway and its client profiles.
+    NetworkGatewayWrite,
+    /// Reading data stores and what lives in them.
+    DataStoreRead,
+    /// Creating a store, changing its state, or moving data between stores.
+    DataStoreWrite,
     TelemetryRead,
     ModelRead,
     ModelInstall,
@@ -123,7 +131,9 @@ impl Permission {
             | Self::JobRead
             | Self::NodeRead
             | Self::RecipeRead
-            | Self::MediaRead => Role::Viewer,
+            | Self::MediaRead
+            | Self::NetworkGatewayRead
+            | Self::DataStoreRead => Role::Viewer,
 
             Self::SandboxWrite
             | Self::SandboxExec
@@ -134,7 +144,8 @@ impl Permission {
             Self::PolicyWrite
             | Self::ModelInstall
             | Self::RecipeWrite
-            | Self::NodeManage => Role::Operator,
+            | Self::NodeManage
+            | Self::DataStoreWrite => Role::Operator,
 
             Self::MediaConfigure => Role::Admin,
 
@@ -145,6 +156,7 @@ impl Permission {
             | Self::ProviderWrite
             | Self::PolicyGlobal
             | Self::GatewayWrite
+            | Self::NetworkGatewayWrite
             | Self::SecretManage
             | Self::UserManage
             | Self::EnvironmentManage => Role::Admin,
@@ -163,6 +175,10 @@ impl Permission {
             Self::PolicyGlobal => "policy.global",
             Self::GatewayRead => "gateway.read",
             Self::GatewayWrite => "gateway.write",
+            Self::NetworkGatewayRead => "network_gateway.read",
+            Self::NetworkGatewayWrite => "network_gateway.write",
+            Self::DataStoreRead => "data_store.read",
+            Self::DataStoreWrite => "data_store.write",
             Self::TelemetryRead => "telemetry.read",
             Self::ModelRead => "model.read",
             Self::ModelInstall => "model.install",
@@ -284,6 +300,18 @@ mod tests {
     fn only_an_admin_can_set_the_global_override() {
         assert!(principal(Role::Admin).can(Permission::PolicyGlobal));
         assert!(!principal(Role::Operator).can(Permission::PolicyGlobal));
+    }
+
+    #[test]
+    fn an_operator_reads_gateways_and_writes_stores_but_an_admin_manages_gateways() {
+        let operator = principal(Role::Operator);
+        assert!(operator.can(Permission::NetworkGatewayRead));
+        assert!(!operator.can(Permission::NetworkGatewayWrite));
+        assert!(operator.can(Permission::DataStoreRead));
+        assert!(operator.can(Permission::DataStoreWrite));
+        assert!(principal(Role::Viewer).can(Permission::NetworkGatewayRead));
+        assert!(!principal(Role::Viewer).can(Permission::DataStoreWrite));
+        assert!(principal(Role::Admin).can(Permission::NetworkGatewayWrite));
     }
 
     #[test]

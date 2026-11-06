@@ -6,6 +6,8 @@ const NODE_TABS = [
   { id: 'summary', label: 'Summary' },
   { id: 'sandboxes', label: 'Sandboxes' },
   { id: 'models', label: 'Models' },
+  { id: 'access', label: 'Access', min: 'operator' },
+  { id: 'stores', label: 'Data stores', min: 'operator' },
   { id: 'images', label: 'Images', min: 'operator' },
   { id: 'traffic', label: 'Traffic', min: 'operator' },
   { id: 'logs', label: 'Logs', min: 'operator' },

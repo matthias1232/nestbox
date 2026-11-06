@@ -16,6 +16,7 @@ pub mod chats;
 pub mod cluster;
 pub mod control;
 pub mod cudax;
+pub mod data_stores;
 pub mod deployments;
 pub mod display;
 pub mod events;
@@ -34,6 +35,8 @@ pub mod model_readiness;
 pub mod models;
 pub mod mounts;
 pub mod move_preflight;
+pub mod network_gateways;
+pub mod node_access;
 pub mod node_connect;
 pub mod node_join;
 pub mod node_ops;
@@ -726,6 +729,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/nodes/{id}/sandboxes", get(nodes::sandboxes))
         .route("/api/v1/nodes/{id}/display", put(nodes::update_display))
         .route("/api/v1/nodes/{id}/probe", post(nodes::probe))
+        // How an operator reaches this node: via its gateway, over the overlay, or on its LAN.
+        .route("/api/v1/nodes/{id}/access", get(node_access::get))
         // A machine joined by address, its tunnel state, and how it reaches the internet.
         .route("/api/v1/nodes/connect", post(node_connect::connect))
         .route("/api/v1/nodes/tunnels", get(node_connect::tunnels))
@@ -736,6 +741,25 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v1/node/egress-lock",
             get(node_connect::node_egress_lock),
+        )
+        // Network gateways: a node that hubs its own nodes (ADR 0072).
+        .route(
+            "/api/v1/network-gateways",
+            get(network_gateways::list).post(network_gateways::create),
+        )
+        .route(
+            "/api/v1/network-gateways/{id}",
+            get(network_gateways::get)
+                .put(network_gateways::update)
+                .delete(network_gateways::delete),
+        )
+        .route(
+            "/api/v1/network-gateways/{id}/peers",
+            get(network_gateways::peers).post(network_gateways::create_peer),
+        )
+        .route(
+            "/api/v1/network-gateways/{id}/peers/{peer_id}",
+            delete(network_gateways::revoke_peer),
         )
         // Builder catalogs
         .route("/api/v1/baselines", get(packs::baselines))
@@ -797,6 +821,21 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v1/persistent-roots/{id}/backups",
             get(backups::list_for_root).post(backups::create),
+        )
+        // Data stores: where a node keeps its persistent data (ADR 0073).
+        .route(
+            "/api/v1/data-stores",
+            get(data_stores::list).post(data_stores::create),
+        )
+        .route(
+            "/api/v1/data-stores/{id}",
+            get(data_stores::get)
+                .patch(data_stores::update)
+                .delete(data_stores::delete),
+        )
+        .route(
+            "/api/v1/data-stores/{id}/default",
+            post(data_stores::set_default),
         )
         .route("/api/v1/backups", get(backups::list_all))
         .route("/api/v1/backups/{id}/restore", post(backups::restore))
