@@ -102,7 +102,9 @@ serves.
 - **The node lookup** (`node_identity`) reads `nodes`, whose aggregate file is
   `nodes.rs`. It lives in `telemetry.rs` because it exists only for the ingest
   path's authentication, and moving it would make the ingest dependency look like
-  a general one. `nodes` has no environment column and no policy; the query is
+  a general one. It returns the node's `environment_id` as well: a node that joined
+  for one data center may only report for that data center, even in a batch that
+  names no sandbox. The node row itself has no row-level policy, so the query is
   deliberately unscoped and takes the admin pool.
 - **The MCP tool-call insert** (`insert_tool_calls`) writes `mcp_tool_calls`,
   whose aggregate file is `mcp.rs`. It lives here because it is the same wire

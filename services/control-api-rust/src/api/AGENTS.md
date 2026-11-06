@@ -153,9 +153,9 @@ handler parses, authorises through `Auth`, and delegates; the two internal route
 (`accounting/models/{sandbox}`, `node/egress-lock`) authenticate a service instead — `node/egress-lock`
 verifies the node token in the service, with the same check that guards the node package fetch.
 | `chats.rs` | Chat turns, groups, one turn, the live-watch audit |
-| `chat_live.rs` | The internal live report from the broker and the accounting proxy |
+| `chat_live.rs` | The internal live report from the broker and the accounting proxy; a node may only report for a sandbox it hosts (OP A13) |
 | `privacy_exceptions.rs` | DLP exceptions: list, create, delete |
-| `privacy_refusal.rs` | A refusal without a finding, reported by the proxy |
+| `privacy_refusal.rs` | A refusal without a finding, reported by the proxy; a node may only report one for a sandbox it hosts (OP A13) |
 | `quick_allow.rs` | Allow rules with an end: `POST /sandboxes/{id}/quick-allow`, `GET /sandboxes/{id}/quick-allow` (A15) |
 | `preferences.rs` | `GET`/`PUT /users/me/preferences`: the caller's own UI preferences (`alertPopups`), own row only, no permission beyond a session (A15) |
 
@@ -191,7 +191,7 @@ Control Center routes (Wave 0 stubs; each handler calls a service that answers 5
 
 | File | Purpose |
 |---|---|
-| `accounting.rs` | Accounting and the internal ingest the proxy calls; the record body keeps the proxy's `detail` object (cluster and member ids) instead of dropping it, and the data center comes from the sandbox the proxy named (`nb_sandbox_environment`, migration 0088) rather than from the environment count. `ingest_authorised` distinguishes the appliance's ingest token from a node token, and a node's `inspect` may only name a sandbox it hosts (`require_hosted_by`, OP A13) |
+| `accounting.rs` | Accounting and the internal ingest the proxy calls; the record body keeps the proxy's `detail` object (cluster and member ids) instead of dropping it, and the data center comes from the sandbox the proxy named (`nb_sandbox_environment`, migration 0088) rather than from the environment count. `authenticated_caller` distinguishes the appliance's ingest token from a node token, and `require_hosted_by` refuses a node that names a sandbox it does not host; `inspect`, `privacy_refusal` and `chat_live` all use that pair (OP A13) |
 | `backups.rs` | Backups of persistent roots. |
 | `cudax.rs` | CUDA-X catalogue and per-node installation endpoints. |
 | `deployments.rs` | `POST /deployments/plan`: what a deployment would create, in which order, and nothing written (ADR 0071). `POST /deployments`: the reviewed plan, validated again, queued as one job, answered `202` with the job id |

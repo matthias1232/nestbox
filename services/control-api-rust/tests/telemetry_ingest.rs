@@ -1,10 +1,11 @@
-//! The egress proxy's telemetry batch, against a real database.
+//! The internal ingest the proxy and broker call, against a real database.
 //!
 //! These prove the parts a pure function cannot: that a node token is checked
 //! fail-closed, that a batch lands as `kind=network` and `kind=dns`, that a body
 //! is redacted before it is stored, that an MCP POST fills `mcp_tool_calls`, that
 //! the batch cap is enforced before anything is written, and that a node cannot
-//! attribute traffic to another tenant's sandbox or to a sandbox on another machine.
+//! write as another tenant or another machine — in a batch, in a privacy
+//! incident, or on the live chat stream (OP A13).
 //!
 //! They run only when `TEST_DATABASE_URL` is set and create their own database
 //! from it, so they can run beside `tests/database.rs` and `tests/recipes.rs`
@@ -150,6 +151,22 @@ async fn environment_id(pool: &PgPool) -> Uuid {
         .fetch_one(pool)
         .await
         .expect("the default environment is seeded")
+}
+
+/// A second data center, for a batch that names the wrong one.
+async fn another_environment(pool: &PgPool) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO environments (organization_id, name, slug, timezone, retention_days)
+         VALUES ('00000000-0000-0000-0000-000000000001', 'Other', $1, 'UTC', 30)
+         RETURNING id",
+    )
+    .bind(format!(
+        "other-{}",
+        &Uuid::new_v4().simple().to_string()[..8]
+    ))
+    .fetch_one(pool)
+    .await
+    .expect("create a second environment")
 }
 
 /// A sandbox in an environment, with the seeded cluster and the local node.
@@ -651,6 +668,216 @@ async fn a_batch_naming_a_sandbox_on_another_node_is_refused() {
             .await
             .expect("count");
     assert_eq!(rows, 0, "a refused batch writes nothing");
+}
+
+/// A batch that names no sandbox still has to belong to the node's own data center.
+///
+/// `ensure_known_sandboxes` only looks at the sandboxes a batch names, so before
+/// `nodes.environment_id` was read here, a batch with no `sandbox_id` could write
+/// flows, DNS answers and bodies into any tenant's timeline.
+#[tokio::test]
+async fn a_bound_node_cannot_write_a_batch_without_sandboxes_into_another_environment() {
+    let Some(pool) = pool().await else {
+        eprintln!("skipping: TEST_DATABASE_URL is not set");
+        return;
+    };
+    let own = environment_id(&pool).await;
+    let other = another_environment(&pool).await;
+    let node = node(&pool).await;
+    sqlx::query("UPDATE nodes SET environment_id = $1 WHERE id = $2")
+        .bind(own)
+        .bind(node.id)
+        .execute(&pool)
+        .await
+        .expect("bind the node to its data center");
+    let ctx = context(&pool, &node._dir.path().display().to_string());
+
+    // No `sandbox_id` anywhere: the named-sandbox check has nothing to look at.
+    let batch = |environment: Uuid| -> ProxyBatch {
+        serde_json::from_value(serde_json::json!({
+            "environment_id": environment,
+            "traffic": [{
+                "host": "mcp.example.com",
+                "port": 443,
+                "decision": "allow"
+            }],
+            "dns": [{
+                "hostname": "mcp.example.com",
+                "qtype": "A",
+                "decision": "allow"
+            }]
+        }))
+        .expect("a valid batch")
+    };
+
+    let error = telemetry_service::ingest_batch(&ctx, &node.name, &node.token, batch(other))
+        .await
+        .expect_err("a node bound to another environment is refused");
+    assert_eq!(error.code, ErrorCode::FORBIDDEN);
+    assert_eq!(error.status, StatusCode::FORBIDDEN);
+
+    let rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM telemetry_events WHERE environment_id = $1")
+            .bind(other)
+            .fetch_one(&pool)
+            .await
+            .expect("count the other tenant's rows");
+    assert_eq!(rows, 0, "a refused batch writes nothing");
+
+    // The same events for the node's own data center are accepted, so the test
+    // measures the environment rule and not some unrelated refusal.
+    let outcome = telemetry_service::ingest_batch(&ctx, &node.name, &node.token, batch(own))
+        .await
+        .expect("the node's own data center is accepted");
+    assert_eq!(outcome.accepted, 2);
+}
+
+/// A node may not record a privacy refusal for a sandbox it does not host.
+///
+/// The refusal names its sandbox, and before the hosted check the route accepted
+/// any id: one node could create incidents that read as another machine's
+/// evidence. The refusal writes the incident before publishing; a 403 therefore
+/// has to leave both untouched.
+#[tokio::test]
+async fn a_node_cannot_record_a_refusal_for_a_sandbox_it_does_not_host() {
+    let Some(pool) = pool().await else {
+        eprintln!("skipping: TEST_DATABASE_URL is not set");
+        return;
+    };
+    let environment_id = environment_id(&pool).await;
+    let sender = node(&pool).await;
+    let elsewhere = node(&pool).await;
+    let foreign = sandbox_on(&pool, environment_id, "refusal", elsewhere.id).await;
+
+    let state = AppState::new(
+        config(&sender._dir.path().display().to_string()),
+        Arc::new(FakeRuntime::new()),
+        pool.clone(),
+    );
+
+    let report = |sandbox_id: Uuid, request_ref: &str| {
+        Request::builder()
+            .method("POST")
+            .uri("/api/v1/internal/privacy/refusal")
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {}", sender.token))
+            .header("x-nestbox-node", sender.id.to_string())
+            .body(Body::from(
+                serde_json::json!({
+                    "sandbox_id": sandbox_id,
+                    "kind": "unavailable",
+                    "destination": "api.anthropic.com",
+                    "request_ref": request_ref
+                })
+                .to_string(),
+            ))
+            .expect("a request")
+    };
+
+    let response = nestbox_control_api::app(state.clone())
+        .oneshot(report(foreign, "r2f2-refusal-foreign"))
+        .await
+        .expect("the router answers");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM privacy_incidents WHERE sandbox_id = $1")
+            .bind(foreign)
+            .fetch_one(&pool)
+            .await
+            .expect("count the foreign sandbox's incidents");
+    assert_eq!(rows, 0, "a refused report writes nothing");
+
+    // The same node may report for a sandbox of its own: the rule is hosting,
+    // not an endpoint that is closed to nodes.
+    let own = sandbox_on(&pool, environment_id, "refusal-own", sender.id).await;
+    let response = nestbox_control_api::app(state)
+        .oneshot(report(own, "r2f2-refusal-own"))
+        .await
+        .expect("the router answers");
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM privacy_incidents WHERE sandbox_id = $1")
+            .bind(own)
+            .fetch_one(&pool)
+            .await
+            .expect("count the node's own incidents");
+    assert_eq!(rows, 1);
+}
+
+/// A node may not report a live chat for a sandbox it does not host.
+///
+/// The live stream carries the text of an answer and nothing is stored, so a
+/// wrong publisher is invisible afterwards. The check therefore has to run before
+/// the bus is touched, which is what this test measures: a 403 and no event.
+#[tokio::test]
+async fn a_node_cannot_report_a_live_chat_for_a_sandbox_it_does_not_host() {
+    let Some(pool) = pool().await else {
+        eprintln!("skipping: TEST_DATABASE_URL is not set");
+        return;
+    };
+    let environment_id = environment_id(&pool).await;
+    let sender = node(&pool).await;
+    let elsewhere = node(&pool).await;
+    let foreign = sandbox_on(&pool, environment_id, "live", elsewhere.id).await;
+
+    let state = AppState::new(
+        config(&sender._dir.path().display().to_string()),
+        Arc::new(FakeRuntime::new()),
+        pool.clone(),
+    );
+
+    let mut events = state.bus().subscribe();
+
+    let report = |sandbox_id: Uuid, request_ref: String| {
+        Request::builder()
+            .method("POST")
+            .uri("/api/v1/internal/chats/live")
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {}", sender.token))
+            .header("x-nestbox-node", sender.id.to_string())
+            .body(Body::from(
+                serde_json::json!({
+                    "request_ref": request_ref,
+                    "sandbox_id": sandbox_id,
+                    "text_so_far": "the answer",
+                    "done": true
+                })
+                .to_string(),
+            ))
+            .expect("a request")
+    };
+
+    let response = nestbox_control_api::app(state.clone())
+        .oneshot(report(foreign, "r2f2-live-foreign".to_string()))
+        .await
+        .expect("the router answers");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    // A first report of a new request is always published, so if the handler had
+    // touched the bus it would be here within the timeout.
+    let published =
+        tokio::time::timeout(std::time::Duration::from_millis(300), events.recv()).await;
+    assert!(
+        published.is_err(),
+        "a refused report publishes nothing, got {published:?}"
+    );
+
+    // The node's own sandbox still publishes: the rule is hosting, not silence.
+    let own = sandbox_on(&pool, environment_id, "live-own", sender.id).await;
+    let response = nestbox_control_api::app(state)
+        .oneshot(report(own, "r2f2-live-own".to_string()))
+        .await
+        .expect("the router answers");
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let event = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv())
+        .await
+        .expect("the node's own report is published")
+        .expect("the bus is open");
+    assert!(
+        matches!(event, LiveEvent::ChatDelta { .. }),
+        "expected a chat delta, got {event:?}"
+    );
 }
 
 #[tokio::test]

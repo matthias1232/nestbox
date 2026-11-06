@@ -346,7 +346,7 @@ pub async fn ingest(
 
 /// Who is speaking on an internal route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Caller {
+pub(crate) enum Caller {
     /// The appliance's own process: the accounting proxy or the egress broker with
     /// the ingest token. It may speak for any sandbox in any data center.
     Appliance,
@@ -355,25 +355,21 @@ enum Caller {
     Node(Uuid),
 }
 
-/// Who may call the inspect endpoint: the appliance, in either of its two
-/// shapes.
+/// Who is calling: the appliance, or one node.
 ///
 /// The accounting proxy holds the ingest token; the egress broker holds the
 /// node's own token, which the control API already verifies for every policy
 /// check. Accepting both is not a second trust boundary — both are processes on
 /// this appliance, and neither is reachable from a sandbox.
-pub(crate) async fn ingest_authorised(
-    state: &AppState,
-    headers: &HeaderMap,
-) -> Result<(), ApiError> {
-    authenticated_caller(state, headers).await.map(|_| ())
-}
-
-/// The same check as [`ingest_authorised`], saying which of the two callers it is.
 ///
 /// A route that names a sandbox needs the difference: the appliance may speak for
-/// every sandbox, one node only for its own (OP A13).
-async fn authenticated_caller(state: &AppState, headers: &HeaderMap) -> Result<Caller, ApiError> {
+/// every sandbox, one node only for its own (OP A13). Routes that need exactly
+/// that pair with [`require_hosted_by`]; the telemetry batch makes the same
+/// decision through its node identity.
+pub(crate) async fn authenticated_caller(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<Caller, ApiError> {
     if authorised(headers).is_ok() {
         return Ok(Caller::Appliance);
     }
@@ -402,9 +398,9 @@ async fn authenticated_caller(state: &AppState, headers: &HeaderMap) -> Result<C
 /// to find out whose sandbox it is holding. That answer says nothing about
 /// *where* the sandbox runs, so the second half of the rule lives here: a node's
 /// calls may only name sandboxes on that node, or one machine could write
-/// accounting rows and privacy incidents for another machine's work. The
-/// appliance's own token is not a node and skips the check.
-async fn require_hosted_by(
+/// accounting rows, privacy incidents and live chat events for another machine's
+/// work. The appliance's own token is not a node and skips the check.
+pub(crate) async fn require_hosted_by(
     state: &AppState,
     caller: Caller,
     sandbox_id: Uuid,

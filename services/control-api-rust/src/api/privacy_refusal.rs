@@ -33,7 +33,11 @@ pub async fn refusal(
     headers: HeaderMap,
     Json(body): Json<RefusalBody>,
 ) -> Result<StatusCode, ApiError> {
-    crate::api::accounting::ingest_authorised(&state, &headers).await?;
+    // The broker may be the appliance or one node. A node may only speak for a
+    // sandbox on that node; otherwise one machine could create privacy incidents
+    // for another machine's work (OP A13). Checked before anything is written.
+    let caller = crate::api::accounting::authenticated_caller(&state, &headers).await?;
+    crate::api::accounting::require_hosted_by(&state, caller, body.sandbox_id).await?;
     // The broker knows the sandbox id; the environment is what the row needs, and
     // an id that no sandbox has is a 404 rather than a row in the wrong tenant.
     let environment =
