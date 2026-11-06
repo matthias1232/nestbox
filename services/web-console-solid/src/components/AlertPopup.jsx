@@ -19,6 +19,16 @@ const CARD_ANSWERS = [
   { id: 'ignore', label: 'Ignore' },
 ];
 
+// What to say when the decider itself did not answer: allowing the destination
+// sooner cannot help, because the refusal was never a rule. The buttons stay,
+// since the operator may still answer the destination while the check is back.
+const DECIDER_UNREACHABLE = 'The policy check did not answer in time. Allowing this destination will not help; try again.';
+
+// The extra sentence for this alert, or '' when there is nothing to add.
+function advice(alert) {
+  return alert?.reason === 'decider_unreachable' ? DECIDER_UNREACHABLE : '';
+}
+
 export default function AlertPopup(props) {
   function pick(id) {
     if (id === 'now') props.onAllowNow?.();
@@ -78,6 +88,9 @@ export default function AlertPopup(props) {
               (<span class="mono">{props.alert.channel || 'refused'}</span>, {props.alert.count || 1}×)
             </span>
           </p>
+          <Show when={advice(props.alert)}>
+            <p class="muted small alert-advice">{advice(props.alert)}</p>
+          </Show>
           {actions()}
         </div>
       }

@@ -4,11 +4,17 @@
 //! outbound request from one sandbox may proceed. It is here rather than in the
 //! proxy so there is one rule set, not two (ADR 0001, 0013, 0022).
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
 use chrono::Utc;
+use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 use super::{ServiceContext, require};
 use crate::domain::auth::{Permission, Principal};
+use crate::domain::runtime::RuntimeFacts;
 use crate::domain::egress::{
     CheckRequest, CheckResponse, CompiledPolicy, Decision, DecisionReason, WindowChannel,
     WindowMode, decide,
@@ -1702,6 +1708,321 @@ pub async fn authenticate_node(
     })
 }
 
+/// How long one node's address list is reused.
+///
+/// Five seconds is the whole point: a Docker listing costs seconds on a node
+/// with many images, and the check that asks for it has a four-second budget.
+/// A five-second copy turns a burst of requests into one listing, while a
+/// sandbox created a moment ago is still found on the very next call because a
+/// miss always refreshes.
+const ADDRESS_TTL: Duration = Duration::from_secs(5);
+
+/// How long the runner may take to list one node's sandboxes.
+///
+/// This is the *inner* timer: it must expire before the proxy gives up, so the
+/// check can answer "the runtime did not answer" itself instead of the proxy
+/// answering "no decision at all".
+const ADDRESS_LIST_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// How long an expired copy may still say which sandbox a refusal belongs to.
+///
+/// A stale name is enough to attribute a refusal (the request was denied either
+/// way), never enough to allow one: a new container can take an address the old
+/// one held. Five minutes keeps a paused runner from producing unattributed
+/// refusals without letting yesterday's address name today's sandbox.
+const ADDRESS_STALE_ATTRIBUTION: Duration = Duration::from_secs(300);
+
+/// One node's sandbox addresses, as the runtime reported them.
+///
+/// This is a short-lived copy of a **runtime fact**, not control state: the
+/// database stays the single control store, and losing this map on restart
+/// costs one listing, never a sandbox. The runtime is the owner of the
+/// address; the map only saves asking it again within the TTL.
+struct NodeAddresses {
+    fetched: Instant,
+    by_address: HashMap<String, String>,
+}
+
+impl NodeAddresses {
+    /// Whether this copy is still young enough to answer from.
+    fn is_fresh(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.fetched) < ADDRESS_TTL
+    }
+
+    /// The sandbox that held this address when the copy was made.
+    fn name_of(&self, address: &str) -> Option<&str> {
+        self.by_address.get(address).map(String::as_str)
+    }
+
+    /// The name an expired copy may still use to attribute a refusal.
+    ///
+    /// `None` once the copy is older than [`ADDRESS_STALE_ATTRIBUTION`]: then
+    /// the name is not evidence of anything any more.
+    fn attribution_name(&self, address: &str, now: Instant) -> Option<&str> {
+        if now.saturating_duration_since(self.fetched) <= ADDRESS_STALE_ATTRIBUTION {
+            self.name_of(address)
+        } else {
+            None
+        }
+    }
+}
+
+/// One node's copy plus the lock that makes its refresh single.
+///
+/// Reads take the short read lock and never wait for a runner: only a caller
+/// that needs a refresh queues behind the async lock, so a listing in flight
+/// cannot slow down a request the fresh copy can already answer.
+struct NodeSlot {
+    snapshot: std::sync::RwLock<Option<NodeAddresses>>,
+    refresh: AsyncMutex<()>,
+    /// Bumped on every refresh, so a waiter can tell "somebody listed while I
+    /// waited" from "the copy I saw is still the only one".
+    generation: std::sync::atomic::AtomicU64,
+}
+
+impl NodeSlot {
+    /// The number of the copy that is in place now.
+    fn generation(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The answer from a fresh copy: `Some(None)` is a fresh miss.
+    fn fresh(&self, address: &str) -> Option<Option<String>> {
+        let guard = self.snapshot.read().ok()?;
+        let known = guard.as_ref()?;
+        if known.is_fresh(Instant::now()) {
+            Some(known.name_of(address).map(str::to_string))
+        } else {
+            None
+        }
+    }
+
+    /// The name a recent expired copy still gives to a refusal.
+    fn attribution(&self, address: &str) -> Option<String> {
+        let guard = self.snapshot.read().ok()?;
+        guard
+            .as_ref()?
+            .attribution_name(address, Instant::now())
+            .map(str::to_string)
+    }
+
+    /// Replace the copy with what one listing said. The whole map is replaced,
+    /// never merged: a container that is gone must not keep answering.
+    fn replace(&self, by_address: HashMap<String, String>) {
+        if let Ok(mut guard) = self.snapshot.write() {
+            *guard = Some(NodeAddresses {
+                fetched: Instant::now(),
+                by_address,
+            });
+            self.generation
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+/// The per-node slots, created on first use.
+///
+/// A process-global map because the cache belongs to no request: it is a copy
+/// of what the runtime said, and every request sees the same runtime.
+fn address_slots() -> &'static Mutex<HashMap<Uuid, Arc<NodeSlot>>> {
+    static SLOTS: OnceLock<Mutex<HashMap<Uuid, Arc<NodeSlot>>>> = OnceLock::new();
+    SLOTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The slot of one node, or `None` when the slot map is poisoned.
+fn address_slot(node_id: Uuid) -> Option<Arc<NodeSlot>> {
+    let mut slots = address_slots().lock().ok()?;
+    Some(
+        slots
+            .entry(node_id)
+            .or_insert_with(|| {
+                Arc::new(NodeSlot {
+                    snapshot: std::sync::RwLock::new(None),
+                    refresh: AsyncMutex::new(()),
+                    generation: std::sync::atomic::AtomicU64::new(0),
+                })
+            })
+            .clone(),
+    )
+}
+
+/// The address → sandbox-name map of one listing.
+///
+/// Every interface counts, not only the primary address: a container can be
+/// reached under either one, and the proxy reports the one the connection
+/// actually used.
+fn addresses_by_name(facts: &[RuntimeFacts]) -> HashMap<String, String> {
+    let mut by_address = HashMap::new();
+    for fact in facts {
+        let name = fact.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let addresses = std::iter::once(fact.ip.as_str())
+            .chain(fact.network.iter().map(|interface| interface.ip.as_str()));
+        for address in addresses {
+            let address = address.trim();
+            if !address.is_empty() {
+                by_address.insert(address.to_string(), name.to_string());
+            }
+        }
+    }
+    by_address
+}
+
+/// What one address lookup found.
+enum AddressLookup {
+    /// The runtime answered: `Some(name)` when it knows the address.
+    Answered(Option<String>),
+    /// The runtime did not answer in time. `Some(name)` is a name from a recent
+    /// expired copy, for attribution only — never a reason to allow.
+    Unavailable(Option<String>),
+}
+
+/// Look one address up, refreshing the node's copy when it cannot answer.
+///
+/// The copy is used only while it is younger than [`ADDRESS_TTL`]. A miss is
+/// never recorded: an address the listing does not name stays absent and the
+/// next call lists again. Only when the listing itself fails does the expired
+/// copy still supply a name, and only as attribution for a refusal.
+async fn lookup_address(
+    ctx: &ServiceContext,
+    node_id: Uuid,
+    address: &str,
+) -> AddressLookup {
+    let Some(slot) = address_slot(node_id) else {
+        return AddressLookup::Unavailable(None);
+    };
+    // A fresh hit answers without touching the refresh lock, so a listing in
+    // flight never delays a request that already has its answer. A fresh miss
+    // does not answer: a miss is never cached, so it lists again below.
+    if let Some(Some(name)) = slot.fresh(address) {
+        return AddressLookup::Answered(Some(name));
+    }
+    // One refresh at a time: a second caller waits here instead of listing the
+    // node again.
+    let before = slot.generation();
+    let _refresh = slot.refresh.lock().await;
+    if slot.generation() != before
+        && let Some(answered) = slot.fresh(address)
+    {
+        // Somebody refreshed while we waited; that copy is newer than ours, so
+        // its answer (a hit or a miss) is the answer.
+        return AddressLookup::Answered(answered);
+    }
+    // Only this node: every node's Docker hands out the same private addresses,
+    // so a merged list would name the wrong sandbox for an address held on
+    // another one.
+    let listed = tokio::time::timeout(
+        ADDRESS_LIST_TIMEOUT,
+        ctx.runtime_for(node_id).list(),
+    )
+    .await;
+    match listed {
+        Ok(Ok(facts)) => {
+            let by_address = addresses_by_name(&facts);
+            let name = by_address.get(address).cloned();
+            slot.replace(by_address);
+            AddressLookup::Answered(name)
+        }
+        // A runner that cannot answer is not a miss: the copy stays as it was,
+        // so the refusal can still name the sandbox it belonged to.
+        _ => AddressLookup::Unavailable(slot.attribution(address)),
+    }
+}
+
+/// The sandbox that holds `address` on this node, if the runtime can say.
+///
+/// `None` for a miss and for a runner that did not answer within
+/// [`ADDRESS_LIST_TIMEOUT`]; the check treats those two differently, so it uses
+/// [`sandbox_id_for_address`] instead.
+pub async fn sandbox_name_for_address(
+    ctx: &ServiceContext,
+    node_id: Uuid,
+    address: &str,
+) -> Option<String> {
+    let address = address.trim();
+    if address.is_empty() {
+        return None;
+    }
+    match lookup_address(ctx, node_id, address).await {
+        AddressLookup::Answered(name) => name,
+        AddressLookup::Unavailable(_) => None,
+    }
+}
+
+/// The sandbox a refusal belongs to, even when the runtime cannot answer.
+///
+/// Ingest uses this to attribute a 403/503 that arrived without a sandbox. An
+/// expired copy is good enough here because the request is already refused; it
+/// is never used to allow one.
+pub async fn sandbox_name_for_attribution(
+    ctx: &ServiceContext,
+    node_id: Uuid,
+    address: &str,
+) -> Option<String> {
+    let address = address.trim();
+    if address.is_empty() {
+        return None;
+    }
+    match lookup_address(ctx, node_id, address).await {
+        AddressLookup::Answered(name) | AddressLookup::Unavailable(name) => name,
+    }
+}
+
+/// What the check learned about the sandbox that holds an address.
+///
+/// Three answers, because "nobody holds it" and "the runtime did not answer"
+/// are different facts: the first is a rule-level deny, the second is a refusal
+/// the operator must be told about (`decider_unreachable`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddressAnswer {
+    /// The runtime named this sandbox.
+    Sandbox(Uuid),
+    /// The runtime answered and does not know the address.
+    Unknown,
+    /// The runtime did not answer in time. The sandbox is named when a recent
+    /// copy still knew it, so the refusal can still be attributed.
+    Unreachable(Option<Uuid>),
+}
+
+/// The sandbox id that holds `address` on this node, with the reason it is
+/// missing when it is.
+pub async fn sandbox_id_for_address(
+    ctx: &ServiceContext,
+    node_id: Uuid,
+    address: &str,
+) -> AddressAnswer {
+    let address = address.trim();
+    if address.is_empty() {
+        return AddressAnswer::Unknown;
+    }
+    match lookup_address(ctx, node_id, address).await {
+        AddressLookup::Answered(Some(name)) => match sandbox_id_of(ctx, &name).await {
+            Some(id) => AddressAnswer::Sandbox(id),
+            // The runtime still lists a container the store does not have; the
+            // honest answer is "unknown", not a deny with a stale identity.
+            None => AddressAnswer::Unknown,
+        },
+        AddressLookup::Answered(None) => AddressAnswer::Unknown,
+        AddressLookup::Unavailable(name) => {
+            let id = match name {
+                Some(name) => sandbox_id_of(ctx, &name).await,
+                None => None,
+            };
+            AddressAnswer::Unreachable(id)
+        }
+    }
+}
+
+/// The store's id for a sandbox name, or `None` when the store does not have it.
+async fn sandbox_id_of(ctx: &ServiceContext, name: &str) -> Option<Uuid> {
+    egress_store::sandbox_id_by_name(&ctx.pool, name)
+        .await
+        .ok()
+        .flatten()
+}
+
 /// Decide one egress request and record the decision.
 ///
 /// The order is the rule (see `domain::egress`): an open window allows, then the
@@ -2482,3 +2803,116 @@ mod site_pattern_tests {
         assert_eq!(site_patterns("localhost"), vec!["localhost".to_string()]);
     }
 }
+
+#[cfg(test)]
+mod address_cache_tests {
+    use super::*;
+    use crate::domain::runtime::NetworkInterface;
+
+    fn facts(name: &str, ip: &str, interfaces: &[&str]) -> RuntimeFacts {
+        RuntimeFacts {
+            name: name.to_string(),
+            ip: ip.to_string(),
+            network: interfaces
+                .iter()
+                .map(|address| NetworkInterface {
+                    name: "eth0".to_string(),
+                    ip: (*address).to_string(),
+                    gateway: String::new(),
+                })
+                .collect(),
+            ..RuntimeFacts::default()
+        }
+    }
+
+    #[test]
+    fn a_copy_is_fresh_only_for_five_seconds() {
+        let fetched = Instant::now();
+        let copy = NodeAddresses {
+            fetched,
+            by_address: HashMap::new(),
+        };
+        assert!(copy.is_fresh(fetched));
+        assert!(copy.is_fresh(fetched + Duration::from_secs(4)));
+        // The boundary is exclusive: a copy is not reused at the TTL itself.
+        assert!(!copy.is_fresh(fetched + Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn a_miss_is_never_an_answer() {
+        // The listing names one sandbox; the other address stays absent, so a
+        // later lookup asks the runtime again rather than remembering "no".
+        let by_address = addresses_by_name(&[facts("alpha", "10.0.0.2", &[])]);
+        let copy = NodeAddresses {
+            fetched: Instant::now(),
+            by_address,
+        };
+        assert_eq!(copy.name_of("10.0.0.2"), Some("alpha"));
+        assert_eq!(copy.name_of("10.0.0.3"), None);
+    }
+
+    #[test]
+    fn every_interface_is_one_of_the_sandbox_addresses() {
+        let by_address = addresses_by_name(&[facts("alpha", "10.0.0.2", &["172.18.0.4", ""])]);
+        assert_eq!(by_address.get("10.0.0.2").map(String::as_str), Some("alpha"));
+        assert_eq!(by_address.get("172.18.0.4").map(String::as_str), Some("alpha"));
+        assert!(!by_address.contains_key(""));
+    }
+
+    #[test]
+    fn a_new_listing_replaces_the_old_one_instead_of_merging() {
+        // A container that is gone must not keep answering: the fresh listing is
+        // the whole truth, so its address disappears with it.
+        let mut copy = NodeAddresses {
+            fetched: Instant::now(),
+            by_address: addresses_by_name(&[facts("alpha", "10.0.0.2", &[])]),
+        };
+        copy.by_address = addresses_by_name(&[facts("beta", "10.0.0.3", &[])]);
+        copy.fetched = Instant::now();
+        assert_eq!(copy.name_of("10.0.0.2"), None);
+        assert_eq!(copy.name_of("10.0.0.3"), Some("beta"));
+    }
+
+    #[test]
+    fn a_slot_replaces_its_copy_and_bumps_the_generation() {
+        let slot = NodeSlot {
+            snapshot: std::sync::RwLock::new(None),
+            refresh: AsyncMutex::new(()),
+            generation: std::sync::atomic::AtomicU64::new(0),
+        };
+        assert!(slot.fresh("10.0.0.2").is_none());
+        slot.replace(addresses_by_name(&[facts("alpha", "10.0.0.2", &[])]));
+        assert_eq!(slot.fresh("10.0.0.2"), Some(Some("alpha".to_string())));
+        // A fresh miss is `Some(None)`, not a hit: the caller lists again.
+        assert_eq!(slot.fresh("10.0.0.9"), Some(None));
+        assert_eq!(slot.generation(), 1);
+        slot.replace(addresses_by_name(&[facts("beta", "10.0.0.3", &[])]));
+        assert_eq!(slot.fresh("10.0.0.2"), Some(None));
+        assert_eq!(slot.generation(), 2);
+    }
+
+    #[test]
+    fn an_expired_copy_may_still_attribute_a_refusal_but_not_for_long() {
+        // A paused runner is exactly this case: the copy is too old to decide
+        // with, but recent enough to say which sandbox the refusal belongs to.
+        let fetched = Instant::now();
+        let copy = NodeAddresses {
+            fetched,
+            by_address: addresses_by_name(&[facts("alpha", "10.0.0.2", &[])]),
+        };
+        assert_eq!(
+            copy.attribution_name("10.0.0.2", fetched + Duration::from_secs(60)),
+            Some("alpha")
+        );
+        assert_eq!(
+            copy.attribution_name(
+                "10.0.0.2",
+                fetched + ADDRESS_STALE_ATTRIBUTION + Duration::from_secs(1)
+            ),
+            None
+        );
+        // A miss is never an answer, however fresh the copy is.
+        assert_eq!(copy.attribution_name("10.0.0.9", fetched), None);
+    }
+}
+

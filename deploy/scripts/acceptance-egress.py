@@ -7,7 +7,7 @@
         --sandbox desktop-01 \\
         --docker "ssh -i ~/.ssh/nestbox_builder nestbox@192.168.55.50 sudo -n docker"
 
-The nine steps are the chain in ``docs/brain/egress-decision.md`` (ADR 0069), in
+The eleven steps are the chain in ``docs/brain/egress-decision.md`` (ADR 0069), in
 the order it fails: (1) the proxy address agrees in ``~/.nestbox/env.sh``, in the
 container and in the running Chrome, and it resolves; (2) Chrome was started with
 ``--proxy-server``; (3) ``~/.nestbox/ca-state`` is ``trusted``; (4) an unrouted
@@ -19,7 +19,9 @@ the runtime really has: a lookup that worked before the rule and fails after it,
 with the event on channel ``dns``, where the sandbox resolves names, and a proxy
 request refused with ``reason: rule`` on channel ``tunnel`` where it does not;
 (9) Chrome loads the page through its debugging port without ``net::ERR_*``;
-(10) the accounting proxy refuses a relay it was not configured for, and the refusal is an
+(10) no refusal of that page's span is silent: every 403/503 carries a decision
+and a sandbox, so the operator can answer it; (11) the accounting proxy refuses a
+relay it was not configured for, and the refusal is an
 alert on channel ``accounting`` (ADR 0073).
 
 How a command reaches the inside of the sandbox follows the sandbox's runtime,
@@ -82,6 +84,10 @@ DNS_HOST = "www.example.com"
 PAGE_HOST = "www.speedtest.net"
 ALERT_WINDOW = "5m"
 RUN_START = ""
+# The span of the page load `chrome-page` drove, so the next step can look at
+# exactly the lines that page produced. Set by that step; never by a caller.
+PAGE_STARTED: datetime | None = None
+PAGE_ENDED: datetime | None = None
 
 FAILURES: list[str] = []
 WARNINGS: list[str] = []
@@ -1178,6 +1184,7 @@ def proxy_decisions(host: str, minutes: int = 10) -> list[dict]:
 
 def check_page() -> str:
     """Step 9: Chrome loads the page through the debugging port and the proxy sees it."""
+    global PAGE_STARTED, PAGE_ENDED
     # The user's own flow: the page is refused, and "allow 15 min" is what makes it load.
     # Open that window here (teardown closes it), then drive the real browser at it.
     channel = str((alert_rows(PAGE_HOST) or [{}])[0].get("channel") or "proxy")
@@ -1197,6 +1204,7 @@ def check_page() -> str:
     window_id = str((window or {}).get("id") or "")
     assert window_id, f"the window answer has no id: {short(window)}"
     WINDOWS.append(window_id)
+    PAGE_STARTED = datetime.now(timezone.utc)
     code, out, err = exec_py(CDP_PAGE, f"https://{PAGE_HOST}/", timeout=120)
     assert code == 0, (
         f"the DevTools client did not run: {(err.strip().splitlines() or ['no output'])[-1][:160]}"
@@ -1210,6 +1218,7 @@ def check_page() -> str:
     assert not error_text, f"Page.navigate ended with {error_text} for https://{PAGE_HOST}/"
     assert not result.get("failures"), f"the page failed to load: {result['failures']}"
     assert result.get("loaded"), f"no load event for https://{PAGE_HOST}/ within 45 s"
+    PAGE_ENDED = datetime.now(timezone.utc)
 
     decisions = proxy_decisions(PAGE_HOST)
     assert decisions, (
@@ -1222,6 +1231,83 @@ def check_page() -> str:
     return (
         f"https://{PAGE_HOST}/ loaded ({result.get('title') or 'no title'}) with no net::ERR_*; "
         f"the proxy logged {len(decisions)} decision(s) for it ({', '.join(sorted(kinds))}), allow among them"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Step 10: no refusal of the page is silent
+# ---------------------------------------------------------------------------
+
+def _log_stamp(value: object) -> datetime | None:
+    """An Envoy access-log `ts` as a timezone-aware datetime, or None."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        stamp = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
+
+
+def check_no_silent_refusal() -> str:
+    """Step 10: every refusal the page produced carried a decision and a sandbox.
+
+    A refusal is silent when the proxy sent 403 or 503 without a decision, or
+    when the line names no sandbox: the operator then sees "refused" with no
+    answer and no alert. Client resets (`status` 0) are not refusals — no
+    response was sent at all — and `docs/brain/egress-decision.md` says what
+    they are. Only lines whose start time lies inside the page's span count, so
+    unrelated traffic of the same node cannot make this step fail.
+    """
+    assert PAGE_STARTED is not None and PAGE_ENDED is not None, (
+        "chrome-page did not record the page's time span; run it before this step"
+    )
+    # A node posts its batch a moment after the page settles; the proxy logs
+    # itself are written immediately, so a short wait is enough.
+    time.sleep(2)
+    code, out, err = docker(["logs", "--since", "300s", PROXY_CONTAINER], timeout=60)
+    assert code == 0, (
+        f"the proxy log of {PROXY_CONTAINER} could not be read: "
+        f"{(err.strip().splitlines() or ['no output'])[-1][:120]}"
+    )
+    refusals = 0
+    silent: list[str] = []
+    for line in out.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        stamp = _log_stamp(row.get("ts"))
+        if stamp is None or stamp < PAGE_STARTED or stamp > PAGE_ENDED:
+            continue
+        try:
+            status = int(str(row.get("status") or "0"))
+        except ValueError:
+            continue
+        if status not in {403, 503}:
+            continue
+        sandbox = str(row.get("sandbox") or "").strip()
+        decision = str(row.get("decision") or "").strip()
+        # A refusal of another sandbox is that sandbox's business; a line with
+        # no sandbox is everyone's, because nobody can answer it.
+        if sandbox and sandbox != SANDBOX_ID:
+            continue
+        refusals += 1
+        if not decision or not sandbox:
+            silent.append(
+                f"{row.get('target_host') or row.get('host')} {status} "
+                f"decision={decision or 'null'} sandbox={sandbox or 'null'}"
+            )
+    assert not silent, (
+        f"{len(silent)} of {refusals} refusal(s) in the page's span had no decision or no "
+        f"sandbox: {'; '.join(silent[:3])}"
+    )
+    return (
+        f"{refusals} refusal(s) in the page's span, every one carried a decision and a sandbox"
     )
 
 
@@ -1505,6 +1591,7 @@ def main() -> int:
         ("allow-all", check_allow_all),
         ("dns-deny", check_dns_deny),
         ("chrome-page", check_page),
+        ("no-silent-refusal", check_no_silent_refusal),
         ("accounting-bypass", check_accounting_bypass),
     ]
     try:

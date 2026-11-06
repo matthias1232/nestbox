@@ -209,6 +209,7 @@ One JSON line per stream, from two listeners with different `sni` sources:
 | Field | Source | Meaning |
 |---|---|---|
 | `listener` | literal | `proxy` for what the sandbox sent, `terminated` for what was decrypted |
+| `source_ip` | `%DOWNSTREAM_REMOTE_ADDRESS_WITHOUT_PORT%` | the sandbox's own address (the broker restores it in the PROXY header on the terminated hop). Ingest uses it to attribute a refusal whose check never answered — such a line has no `sandbox` |
 | `host` | `:authority` | `example.com:443` for a CONNECT, `example.com` for a request |
 | `target_host` / `target_port` | Lua, split authority | the same value, split; port defaults from the scheme when absent |
 | `path` | `:path` | null for a CONNECT — a tunnel has no path this listener can see |
@@ -302,7 +303,10 @@ before the request reaches this port; the port is loopback only.
 | `mitm/livetap.go` | Report a streamed answer live, without changing a byte of it |
 | `mitm/meta.go` | Record the upstream address and the router's own headers |
 
-- `ext_authz` waits **3 s** for the policy check. 1 s was too tight on a loaded appliance: the
-  call timed out, Envoy answered 403 and the access log carried `decision: null`, so no alert was
-  raised for a refusal the user saw. A timeout still refuses; the longer wait only stops a slow
-  database read from turning a decision into an invisible refusal.
+- `ext_authz` waits **4 s** for the policy check; the tunnel check in `mcp.lua` waits 4 s too, and
+  the API's own runner lookup gives up after 1.5 s so the inner timer always fires first. 1 s was
+  too tight on a loaded appliance: the call timed out, Envoy answered 403 and the access log
+  carried `decision: null`, so no alert was raised for a refusal the user saw. A timeout still
+  refuses; a non-200 **without** `x-nestbox-decision` is now answered 503 with
+  `decider_unreachable` instead of a bare 403, and ingest names a decision-less 403/503 the same
+  way. The longer wait only stops a slow read from turning a decision into an invisible refusal.
