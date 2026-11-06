@@ -50,3 +50,16 @@ export function createPeer(id, name, days = 30) {
 export function revokePeer(id, peerId) {
   return request(`network-gateways/${id}/peers/${peerId}`, { method: 'DELETE' });
 }
+
+/**
+ * Move a joined node to another gateway; `gatewayId` null means back to the hub.
+ *
+ * The answer is the job, not the move: the node's sync timer applies the new tunnel and the
+ * job commits only after the target gateway answers.
+ */
+export function moveNode(nodeId, gatewayId) {
+  return request(`nodes/${nodeId}/gateway`, {
+    method: 'POST',
+    body: { gateway_id: gatewayId },
+  });
+}

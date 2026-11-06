@@ -228,6 +228,71 @@ pub async fn gateway_status(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// A node's move to another gateway: `gateway_id` absent means back to the hub.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct MoveNodeRequest {
+    #[serde(default)]
+    pub gateway_id: Option<Uuid>,
+}
+
+/// Move a joined node to another network gateway (ADR 0072, section 3).
+///
+/// Returns at once with the job id. The node's sync timer applies the new tunnel, and the job
+/// commits only after the target gateway reports the handshake; a move that does not answer
+/// within two minutes rolls back.
+pub async fn move_node(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(node_id): Path<Uuid>,
+    Json(body): Json<MoveNodeRequest>,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    let answer = network_gateway_service::start_move(
+        &state.services,
+        &state.config,
+        &auth.principal,
+        node_id,
+        body.gateway_id,
+    )
+    .await?;
+    Ok((StatusCode::ACCEPTED, Json(answer)))
+}
+
+/// The gateway facts a node's sync timer applies, plus a staged move when one exists.
+pub async fn node_attachment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (node_id, token) = node_credentials(&headers)?;
+    Ok(Json(
+        network_gateway_service::attachment_for_node(
+            &state.services,
+            &state.config,
+            node_id,
+            &token,
+        )
+        .await?,
+    ))
+}
+
+/// What the node's sync timer made of a staged move: the new key, applied, or failed.
+pub async fn report_attachment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<network_gateway_service::AttachmentReport>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (node_id, token) = node_credentials(&headers)?;
+    Ok(Json(
+        network_gateway_service::report_attachment(
+            &state.services,
+            &state.config,
+            node_id,
+            &token,
+            body,
+        )
+        .await?,
+    ))
+}
+
 /// The node id and token a node presents. Missing either is one refusal, and it says nothing
 /// about whether the node exists.
 fn node_credentials(headers: &HeaderMap) -> Result<(Uuid, String), ApiError> {

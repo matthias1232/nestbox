@@ -14,28 +14,32 @@
 //! no node, so `name = 'hub'` — not `node_id IS NULL` — is what tells the two apart, here and
 //! in every index and check in the schema.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use chrono::{DateTime, Duration, Utc};
 use curve25519_dalek::montgomery::MontgomeryPoint;
 use rand::RngCore;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{node_join_service, require, ServiceContext};
+use super::{access_service, node_join_service, require, ServiceContext};
 use crate::config::Config;
-use crate::domain::auth::{Permission, Principal};
+use crate::domain::auth::{CredentialSource, Permission, Principal, Role};
+use crate::domain::job::{Job, JobKind, NodeMoveState, TargetState};
 use crate::domain::network_gateway::{
     self, ClientPeer, NetworkGateway, NetworkGatewayStatus, NewNetworkGateway, PortMap,
     PORT_MAP_FIRST, PORT_MAP_LAST,
 };
-use crate::domain::node_tunnel::{parse_wg_dump, state_of};
+use crate::domain::node_tunnel::{parse_wg_dump, state_of, WgPeer};
 use crate::domain::telemetry::LiveEvent;
 use crate::error::{ApiError, ErrorCode, StoreError};
 use crate::security::node_token;
 use crate::store::TenantScope;
+use crate::store::postgres::jobs as job_store;
 use crate::store::postgres::network_gateways as store;
+use crate::store::postgres::sandboxes as sandbox_store;
 
 /// How long a gateway's last status push counts as online, and how long as degraded.
 const ONLINE_SECONDS: i64 = 60;
@@ -43,6 +47,18 @@ const DEGRADED_SECONDS: i64 = 600;
 
 /// The largest `wg show dump` a gateway may push: a /24 has at most 254 peers.
 const STATUS_LIMIT_BYTES: usize = 256 * 1024;
+
+/// How long the control plane waits for the node to pick a staged move up.
+///
+/// The node's sync timer runs every five minutes, so a move that starts while the machine is
+/// asleep must still have a chance to happen. Twenty minutes covers three ticks.
+const MOVE_STAGING_SECONDS: i64 = 20 * 60;
+
+/// How long the new tunnel has to produce a handshake once the node has made its key.
+const MOVE_HANDSHAKE_SECONDS: i64 = 120;
+
+/// How often the move job looks at the target gateway's latest handshake.
+const MOVE_POLL: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// What an operator asks for when creating a gateway.
 ///
@@ -312,6 +328,1205 @@ pub async fn delete(ctx: &ServiceContext, principal: &Principal, id: Uuid) -> Re
     Ok(())
 }
 
+/// The durable state of one node move, kept in the job's payload.
+///
+/// The private half of the new tunnel key never appears here: the node makes it and only the
+/// public half travels back. The record is what lets a restarted control plane, the node's
+/// sync timer and the operator's job view agree about where the move stands.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct MoveRecord {
+    node_id: Uuid,
+    node_name: String,
+    node_display_name: String,
+    from_gateway_id: Option<Uuid>,
+    from_gateway_name: String,
+    from_overlay_ip: String,
+    from_public_key: String,
+    to_gateway_id: Option<Uuid>,
+    to_gateway_name: String,
+    to_overlay_ip: String,
+    #[serde(default)]
+    to_public_key: Option<String>,
+    dial_direction: String,
+    #[serde(default)]
+    node_public_endpoint: Option<String>,
+    #[serde(default)]
+    node_listen_port: Option<i32>,
+    state: NodeMoveState,
+    started_at: DateTime<Utc>,
+    deadline: DateTime<Utc>,
+    #[serde(default)]
+    last_error: Option<String>,
+}
+
+/// The node columns a move reads before it stages anything.
+struct MoveNode {
+    id: Uuid,
+    name: String,
+    display_name: String,
+    site_id: Option<Uuid>,
+    role: String,
+    attach: String,
+    dial_direction: String,
+    overlay_ip: Option<String>,
+    wg_public_key: Option<String>,
+    public_endpoint: Option<String>,
+    wg_listen_port: Option<i32>,
+    network_gateway_id: Option<Uuid>,
+    is_local: bool,
+}
+
+/// What a node's sync timer reports about a staged move.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttachmentReport {
+    /// The job whose move this report is about.
+    pub move_id: Uuid,
+    /// `key` (the node made one), `applied` (the tunnel answers) or `failed`.
+    pub state: String,
+    /// The public half of the key the node just made; required for `key` and `applied`.
+    #[serde(default)]
+    pub public_key: Option<String>,
+    /// Why the node could not apply it; shown in the job log.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// What the control plane decided to do with one move on this tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MoveStep {
+    Wait,
+    Commit,
+    Rollback,
+}
+
+/// Move a joined node to another gateway, or back to the hub (`target` is `None`).
+///
+/// Staging writes nothing on the node: it records where the node is going, allocates the new
+/// address in the target's `/24` and leaves a job whose payload the node's sync timer reads.
+/// The old gateway keeps its peer until the new one reports the handshake, so a move that
+/// fails never takes the node off the network it had.
+pub async fn start_move(
+    ctx: &ServiceContext,
+    config: &Config,
+    principal: &Principal,
+    node_id: Uuid,
+    target: Option<Uuid>,
+) -> Result<Value, ApiError> {
+    require(principal, Permission::NodeManage)?;
+    let mut scope = TenantScope::begin_for(&ctx.pool, principal)
+        .await
+        .map_err(ApiError::from)?;
+    // One move at a time per node: the row lock makes two operators who click at the same
+    // moment take turns instead of staging two moves the node would apply one after the other.
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM nodes WHERE environment_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(scope.environment_id())
+    .bind(node_id)
+    .fetch_optional(scope.connection())
+    .await
+    .map_err(db)?;
+    let node = load_move_node(&mut scope, node_id).await?;
+    if node.is_local {
+        return Err(ApiError::conflict(
+            ErrorCode::CONFLICT,
+            "The control plane's own machine is not a node that is attached to a gateway.",
+        ));
+    }
+    if node.role == "gateway" {
+        return Err(ApiError::conflict(
+            ErrorCode::CONFLICT,
+            "A gateway's own machine cannot move: its network belongs to the gateway. Move its nodes instead.",
+        ));
+    }
+    if node.attach != "wireguard" {
+        return Err(ApiError::conflict(
+            ErrorCode::CONFLICT,
+            "This node is attached to its LAN, not by a tunnel, so there is no tunnel to move. Join it to the new gateway instead.",
+        ));
+    }
+    if node.network_gateway_id == target {
+        return Err(ApiError::conflict(
+            ErrorCode::CONFLICT,
+            "This node already belongs to that gateway.",
+        ));
+    }
+    let Some(from_overlay_ip) = node.overlay_ip.clone() else {
+        return Err(ApiError::conflict(
+            ErrorCode::CONFLICT,
+            "This node has no overlay address yet, so there is nothing to move.",
+        ));
+    };
+    let Some(from_public_key) = node.wg_public_key.clone() else {
+        return Err(ApiError::conflict(
+            ErrorCode::CONFLICT,
+            "This node has not reported a WireGuard key yet, so its tunnel cannot be moved.",
+        ));
+    };
+    if live_move_for_node(&mut scope, node_id).await?.is_some() {
+        return Err(ApiError::conflict(
+            ErrorCode::CONFLICT,
+            "A move of this node is already running. Wait for it to finish or roll back.",
+        ));
+    }
+
+    let target_gateway = match target {
+        Some(id) => store::get(&mut scope, id)
+            .await
+            .map_err(|error| not_found(error, id))?,
+        None => store::hub(&mut scope).await.map_err(|error| match error {
+            StoreError::NotFound => ApiError::conflict(
+                ErrorCode::CONFLICT,
+                "This installation has no hub row yet, so a node cannot move back to it.",
+            ),
+            other => ApiError::from(other),
+        })?,
+    };
+    let is_hub = target_gateway.name == "hub";
+    let target_id = (!is_hub).then_some(target_gateway.id);
+    let Some(_target_key) = gateway_public_key(config, &target_gateway) else {        return Err(ApiError::conflict(
+            ErrorCode::CONFLICT,
+            "The target gateway has not reported its WireGuard key yet. Wait for its first status push.",
+        ));
+    };
+    let target_endpoint = client_endpoint(config, &target_gateway);
+    if node.dial_direction == "node_dials" && target_endpoint.is_none() {
+        return Err(ApiError::conflict(
+            ErrorCode::CONFLICT,
+            "The target gateway has no public endpoint for a node to dial. Set one, or join the node with the gateway dialling it.",
+        ));
+    }
+    if node.dial_direction == "gateway_dials"
+        && (node.public_endpoint.is_none() || node.wg_listen_port.is_none())
+    {
+        return Err(ApiError::conflict(
+            ErrorCode::CONFLICT,
+            "This node is dialled by its gateway but has no public endpoint or UDP port, so another gateway could not dial it.",
+        ));
+    }
+    let to_overlay_ip = match target_id {
+        Some(_) => next_address_in(&mut scope, &target_gateway.overlay_cidr).await?,
+        None => next_hub_address(&mut scope, node.site_id).await?,
+    };
+
+    let now = Utc::now();
+    let record = MoveRecord {
+        node_id: node.id,
+        node_name: node.name.clone(),
+        node_display_name: node.display_name.clone(),
+        from_gateway_id: node.network_gateway_id,
+        from_gateway_name: from_name(&mut scope, node.network_gateway_id).await?,
+        from_overlay_ip,
+        from_public_key,
+        to_gateway_id: target_id,
+        to_gateway_name: target_gateway.name.clone(),
+        to_overlay_ip: to_overlay_ip.clone(),
+        to_public_key: None,
+        dial_direction: node.dial_direction.clone(),
+        node_public_endpoint: node.public_endpoint.clone(),
+        node_listen_port: node.wg_listen_port,
+        state: NodeMoveState::Staged,
+        started_at: now,
+        deadline: now + Duration::seconds(MOVE_STAGING_SECONDS),
+        last_error: None,
+    };
+    let payload = serde_json::to_value(&record)
+        .map_err(|error| ApiError::internal(format!("a node move cannot be stored: {error}")))?;
+    let job = job_store::create(
+        &mut scope,
+        JobKind::NodeGatewayMove,
+        &[node.id],
+        &payload,
+        None,
+        Some(principal.user_id),
+    )
+    .await
+    .map_err(ApiError::from)?;
+    crate::store::postgres::audit::record(
+        &mut scope,
+        crate::store::postgres::audit::NewAuditEvent {
+            actor_id: Some(principal.user_id),
+            actor_label: &principal.display_name,
+            kind: "node.gateway_move_started",
+            subject_type: Some("node"),
+            subject_id: Some(node.id),
+            detail: &json!({
+                "job_id": job.id,
+                "from": record.from_gateway_name,
+                "to": record.to_gateway_name,
+                "to_overlay_ip": record.to_overlay_ip,
+            }),
+            request_id: None,
+        },
+    )
+    .await
+    .map_err(ApiError::from)?;
+    let environment_id = scope.environment_id();
+    scope.commit().await.map_err(ApiError::from)?;
+
+    let task_ctx = ctx.clone();
+    let task_config = config.clone();
+    let job_id = job.id;
+    tokio::spawn(async move {
+        run_move(task_ctx, task_config, environment_id, job_id, node.id).await;
+    });
+    Ok(json!({
+        "job_id": job.id,
+        "node_id": node.id,
+        "node_name": node.name,
+        "from_gateway": record.from_gateway_name,
+        "to_gateway": record.to_gateway_name,
+        "to_overlay_ip": to_overlay_ip,
+        "state": NodeMoveState::Staged.as_str(),
+        "deadline": record.deadline,
+    }))
+}
+
+/// What a node's sync timer needs: its current gateway and, if one is staged, the move.
+///
+/// A node proves itself with its token; the answer is scoped to that node and names no
+/// machine but itself. It is the only place the new gateway's key and the new address travel,
+/// because the node makes the private half of the key itself.
+pub async fn attachment_for_node(
+    ctx: &ServiceContext,
+    config: &Config,
+    node_id: Uuid,
+    presented: &str,
+) -> Result<Value, ApiError> {
+    let environment_id = authenticate_node(ctx, node_id, presented).await?;
+    let mut scope = TenantScope::begin(&ctx.pool, environment_id)
+        .await
+        .map_err(ApiError::from)?;
+    let node = load_move_node(&mut scope, node_id).await?;
+    let current = match node.network_gateway_id {
+        Some(id) => store::get(&mut scope, id)
+            .await
+            .map_err(|error| not_found(error, id))?,
+        None => store::hub(&mut scope).await.map_err(|error| match error {
+            StoreError::NotFound => ApiError::conflict(
+                ErrorCode::CONFLICT,
+                "This installation has no hub row yet.",
+            ),
+            other => ApiError::from(other),
+        })?,
+    };
+    let live = live_move_for_node(&mut scope, node_id).await?;
+    let latest = latest_move_for_node(&mut scope, node_id).await?;
+    let move_block = match &live {
+        Some((job, record)) => match target_gateway(&mut scope, record.to_gateway_id).await {
+            Ok(target) => Some(json!({
+                "id": job.id,
+                "state": record.state.as_str(),
+                "expired": Utc::now() > record.deadline,
+                "deadline": record.deadline,
+                "overlay_ip": record.to_overlay_ip,
+                "dial_direction": record.dial_direction,
+                "listen_port": record.node_listen_port,
+                "gateway": gateway_block(config, &target),
+            })),
+            // A target that has been deleted while the move was staged is a move that cannot
+            // happen; the node is told so and restores what it had.
+            Err(_) => Some(json!({
+                "id": job.id,
+                "state": "failed",
+                "expired": true,
+                "reason": "the target gateway no longer exists",
+            })),
+        },
+        None => None,
+    };
+    let last_block = latest.as_ref().map(|(job, record)| {
+        json!({ "id": job.id, "state": record.state.as_str() })
+    });
+    let answer = json!({
+        "node_id": node.id,
+        "node_name": node.name,
+        "display_name": node.display_name,
+        "role": node.role,
+        "attach": node.attach,
+        "dial_direction": node.dial_direction,
+        "overlay_ip": node.overlay_ip,
+        "gateway": gateway_block(config, &current),
+        "control_ip": config.overlay.hub_ip,
+        "move": move_block,
+        "last_move": last_block,
+    });
+    scope.commit().await.map_err(ApiError::from)?;
+    Ok(answer)
+}
+
+/// Take what a node's sync timer did with a staged move.
+///
+/// `key` comes before the tunnel goes up, so the target gateway can add the peer; `applied`
+/// follows a successful handshake, and `failed` brings the move to its rollback. The call is
+/// idempotent: a retried sync reports the same state again without changing anything.
+pub async fn report_attachment(
+    ctx: &ServiceContext,
+    config: &Config,
+    node_id: Uuid,
+    presented: &str,
+    report: AttachmentReport,
+) -> Result<Value, ApiError> {
+    let environment_id = authenticate_node(ctx, node_id, presented).await?;
+    let mut scope = TenantScope::begin(&ctx.pool, environment_id)
+        .await
+        .map_err(ApiError::from)?;
+    let job = job_store::get(&mut scope, report.move_id)
+        .await
+        .map_err(|error| match error {
+            StoreError::NotFound => ApiError::not_found(
+                ErrorCode::JOB_NOT_FOUND,
+                "No such move for this node.",
+            ),
+            other => ApiError::from(other),
+        })?;
+    let current: MoveRecord = serde_json::from_value(job.payload.clone())
+        .map_err(|error| ApiError::internal(format!("a node move job is unreadable: {error}")))?;
+    if current.node_id != node_id {
+        return Err(ApiError::not_found(
+            ErrorCode::JOB_NOT_FOUND,
+            "No such move for this node.",
+        ));
+    }
+    let mut record = current;
+    let mut apply_to_hub = false;
+    let mut node_failed: Option<String> = None;
+    match report.state.as_str() {
+        "key" | "applied" => {
+            let key = report
+                .public_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| ApiError::validation("A move report carries the new public key."))?;
+            if !node_join_service::valid_wg_key(key) {
+                return Err(ApiError::validation("That is not a WireGuard public key."));
+            }
+            if record.state.is_terminal() {
+                return Err(ApiError::conflict(
+                    ErrorCode::CONFLICT,
+                    "This move has already been settled.",
+                ));
+            }
+            // The first key report starts the two-minute clock: until then the node has not
+            // touched its tunnel, and a machine that is asleep must not burn the deadline.
+            if record.to_public_key.is_none() {
+                record.deadline = Utc::now() + Duration::seconds(MOVE_HANDSHAKE_SECONDS);
+            }
+            record.to_public_key = Some(key.to_string());
+            if report.state == "applied" {
+                record.state = NodeMoveState::Applied;
+            }
+            apply_to_hub = record.to_gateway_id.is_none();
+        }
+        "failed" => {
+            if record.state == NodeMoveState::Committed {
+                return Err(ApiError::conflict(
+                    ErrorCode::CONFLICT,
+                    "This move has already committed.",
+                ));
+            }
+            record.state = NodeMoveState::Failed;
+            record.last_error = report
+                .reason
+                .as_deref()
+                .map(|value| crate::security::redaction::redact(value))
+                .map(|value| value.chars().take(400).collect());
+            node_failed = Some(
+                record
+                    .last_error
+                    .clone()
+                    .unwrap_or_else(|| "the node could not apply the move".to_string()),
+            );
+        }
+        other => {
+            return Err(ApiError::validation(format!(
+                "A move report is 'key', 'applied' or 'failed', not '{other}'."
+            )));
+        }
+    }
+    save_move(&mut scope, job.id, &record).await?;
+    crate::store::postgres::audit::record(
+        &mut scope,
+        crate::store::postgres::audit::NewAuditEvent {
+            actor_id: None,
+            actor_label: &record.node_name,
+            kind: "node.gateway_move_reported",
+            subject_type: Some("node"),
+            subject_id: Some(node_id),
+            detail: &json!({ "job_id": job.id, "state": report.state }),
+            request_id: None,
+        },
+    )
+    .await
+    .map_err(ApiError::from)?;
+    scope.commit().await.map_err(ApiError::from)?;
+    if apply_to_hub {
+        refresh_hub_clients(ctx, config, environment_id).await;
+    }
+    // A node that says it failed settles the move itself: the detached job may be gone after a
+    // restart, and an operator should not see a failed move still running.
+    if let Some(reason) = node_failed {
+        rollback_move(ctx, config, environment_id, job.id, node_id, &reason).await;
+    }
+    Ok(json!({
+        "move_id": job.id,
+        "state": record.state.as_str(),
+        "deadline": record.deadline,
+    }))
+}
+
+/// The detached move job: wait for the target gateway to see the handshake, then commit.
+///
+/// Nothing here changes the node row before the handshake, which is exactly why a move that
+/// does not answer leaves the old peer in place. A failure or a deadline settles the job and
+/// tells the node, through `last_move`, to restore the configuration it had.
+async fn run_move(
+    ctx: ServiceContext,
+    config: Config,
+    environment_id: Uuid,
+    job_id: Uuid,
+    node_id: Uuid,
+) {
+    if let Err(error) = begin_move(&ctx, environment_id, job_id, node_id).await {
+        tracing::warn!(job = %job_id, code = error.code.0, "a node move could not be started");
+        return;
+    }
+    loop {
+        let Some((record, state)) = load_move_any(&ctx, environment_id, job_id).await else {
+            return;
+        };
+        if !state.is_terminal() {
+            let target_missing = match record.to_gateway_id {
+                Some(id) => target_gateway_missing(&ctx, environment_id, id).await,
+                None => false,
+            };
+            let handshake = !target_missing && handshake_seen(&config, &record);
+            let expired = Utc::now() > record.deadline;
+            match move_step(record.state, handshake, expired) {
+                MoveStep::Commit => {
+                    commit_move(&ctx, &config, environment_id, job_id, node_id).await;
+                    return;
+                }
+                MoveStep::Rollback => {
+                    let reason = rollback_reason(target_missing, record.state, handshake, expired);
+                    rollback_move(&ctx, &config, environment_id, job_id, node_id, reason).await;
+                    return;
+                }
+                MoveStep::Wait => {}
+            }
+        } else if matches!(record.state, NodeMoveState::Failed | NodeMoveState::RolledBack) {
+            rollback_move(
+                &ctx,
+                &config,
+                environment_id,
+                job_id,
+                node_id,
+                record.last_error.as_deref().unwrap_or("the move was undone"),
+            )
+            .await;
+            return;
+        } else {
+            return;
+        }
+        tokio::time::sleep(MOVE_POLL).await;
+    }
+}
+
+/// Which step a move is at, as a pure function so the order is testable without a database.
+fn move_step(state: NodeMoveState, handshake: bool, expired: bool) -> MoveStep {
+    match state {
+        NodeMoveState::Committed | NodeMoveState::RolledBack => MoveStep::Wait,
+        NodeMoveState::Failed => MoveStep::Rollback,
+        // The handshake is the proof the design asks for. `applied` is the node's own account
+        // of it, useful in the log but not the thing that decides.
+        NodeMoveState::Staged | NodeMoveState::Applied if handshake => MoveStep::Commit,
+        NodeMoveState::Staged | NodeMoveState::Applied if expired => MoveStep::Rollback,
+        NodeMoveState::Staged | NodeMoveState::Applied => MoveStep::Wait,
+    }
+}
+
+/// The sentence a rollback is logged with, naming the fact that stopped the move.
+fn rollback_reason(target_missing: bool, state: NodeMoveState, handshake: bool, expired: bool) -> &'static str {
+    if target_missing {
+        return "the target gateway no longer exists";
+    }
+    if state == NodeMoveState::Failed {
+        return "the node could not apply the move";
+    }
+    if !handshake && expired {
+        if state == NodeMoveState::Staged {
+            return "the node did not pick the move up before the staging deadline";
+        }
+        return "the new gateway did not report a handshake within two minutes";
+    }
+    "the move was undone"
+}
+
+/// Where the node belongs while a move stands: the target only once it is committed.
+fn node_gateway_after(state: NodeMoveState, from: Option<Uuid>, to: Option<Uuid>) -> Option<Uuid> {
+    if state == NodeMoveState::Committed {
+        to
+    } else {
+        from
+    }
+}
+
+/// The peer a target gateway adds for a node that is still moving to it.
+///
+/// It is not a node of that gateway yet, so it cannot come from `nodes_of`; the job payload is
+/// the second source, and only for a live move whose key has arrived. Once the move is settled
+/// the node row is the one source again, which is what removes the duplicate.
+fn staging_peer(record: &MoveRecord) -> Option<(String, String, String, Option<String>)> {
+    if !record.state.is_live() {
+        return None;
+    }
+    let key = record.to_public_key.as_ref()?;
+    let endpoint = if record.dial_direction == "gateway_dials" {
+        match (record.node_public_endpoint.as_ref(), record.node_listen_port) {
+            (Some(host), Some(port)) => Some(format!("{host}:{port}")),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    Some((
+        record.node_display_name.clone(),
+        key.clone(),
+        record.to_overlay_ip.clone(),
+        endpoint,
+    ))
+}
+
+/// Whether the target's latest dump names the new key with a handshake after the move started.
+fn handshake_seen(config: &Config, record: &MoveRecord) -> bool {
+    let Some(key) = record.to_public_key.as_deref() else {
+        return false;
+    };
+    let Some(path) = target_dump_path(config, record) else {
+        return false;
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    handshake_since(&text, key, record.started_at.timestamp() - 5)
+}
+
+/// Whether one dump carries a handshake for `key` no older than `since` (unix seconds).
+fn handshake_since(dump: &str, key: &str, since: i64) -> bool {
+    parse_wg_dump(dump)
+        .iter()
+        .any(|peer: &WgPeer| {
+            peer.public_key == key && peer.latest_handshake > 0 && peer.latest_handshake >= since
+        })
+}
+
+/// The file a target writes its `wg show` dump to: the hub's own, or one gateway's pushed copy.
+fn target_dump_path(config: &Config, record: &MoveRecord) -> Option<PathBuf> {
+    if config.overlay.dir.as_os_str().is_empty() {
+        return None;
+    }
+    match record.to_gateway_id {
+        Some(id) => Some(config.overlay.dir.join("gateways").join(format!("{id}.tsv"))),
+        None => Some(config.overlay.dir.join("status.tsv")),
+    }
+}
+
+/// The JSON one gateway is described with inside an attachment answer.
+fn gateway_block(config: &Config, gateway: &NetworkGateway) -> Value {
+    json!({
+        "id": (gateway.name != "hub").then_some(gateway.id),
+        "name": gateway.name,
+        "overlay_ip": gateway.overlay_ip,
+        "public_key": gateway_public_key(config, gateway),
+        "endpoint": client_endpoint(config, gateway),
+    })
+}
+
+/// Load one node's move-relevant columns inside a tenant scope.
+async fn load_move_node(scope: &mut TenantScope<'_>, node_id: Uuid) -> Result<MoveNode, ApiError> {
+    let row: Option<(
+        Uuid,
+        String,
+        String,
+        Option<Uuid>,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<i32>,
+        Option<Uuid>,
+        bool,
+    )> = sqlx::query_as(
+        "SELECT id, name, display_name, site_id, role, attach, dial_direction, overlay_ip,
+                wg_public_key, public_endpoint, wg_listen_port, network_gateway_id, is_local
+           FROM nodes
+          WHERE environment_id = $1 AND id = $2",
+    )
+    .bind(scope.environment_id())
+    .bind(node_id)
+    .fetch_optional(scope.connection())
+    .await
+    .map_err(db)?;
+    let Some((
+        id,
+        name,
+        display_name,
+        site_id,
+        role,
+        attach,
+        dial_direction,
+        overlay_ip,
+        wg_public_key,
+        public_endpoint,
+        wg_listen_port,
+        network_gateway_id,
+        is_local,
+    )) = row
+    else {
+        return Err(ApiError::not_found(ErrorCode::NODE_NOT_FOUND, "No such node."));
+    };
+    Ok(MoveNode {
+        id,
+        name,
+        display_name,
+        site_id,
+        role,
+        attach,
+        dial_direction,
+        overlay_ip,
+        wg_public_key,
+        public_endpoint,
+        wg_listen_port,
+        network_gateway_id,
+        is_local,
+    })
+}
+
+/// The name of a gateway by id inside a scope, for the sentence a job shows.
+async fn from_name(scope: &mut TenantScope<'_>, id: Option<Uuid>) -> Result<String, ApiError> {
+    match id {
+        None => Ok("hub".to_string()),
+        Some(id) => store::get(scope, id).await.map(|gateway| gateway.name).map_err(|error| {
+            if matches!(error, StoreError::NotFound) {
+                ApiError::internal("the node's gateway row disappeared during a move")
+            } else {
+                ApiError::from(error)
+            }
+        }),
+    }
+}
+
+/// The next free host address in a gateway's `/24`.
+async fn next_address_in(scope: &mut TenantScope<'_>, cidr: &str) -> Result<String, ApiError> {
+    let prefix = node_join_service::prefix_of(cidr)
+        .ok_or_else(|| ApiError::internal("a gateway network is malformed"))?;
+    let used: Vec<String> = sqlx::query_scalar(
+        "SELECT overlay_ip FROM nodes WHERE environment_id = $1 AND overlay_ip LIKE $2",
+    )
+    .bind(scope.environment_id())
+    .bind(format!("{prefix}.%"))
+    .fetch_all(scope.connection())
+    .await
+    .map_err(db)?;
+    node_join_service::next_free_host(&prefix, &used).ok_or_else(|| {
+        ApiError::conflict(
+            ErrorCode::CONFLICT,
+            "The target gateway has no free address left.",
+        )
+    })
+}
+
+/// The next free host address in the node's site network, for a move back to the hub.
+///
+/// A gateway network is not a site network, so a node coming back cannot keep its address; a
+/// site that has never had a node gets its `/24` made here, exactly as a join would.
+async fn next_hub_address(scope: &mut TenantScope<'_>, site_id: Option<Uuid>) -> Result<String, ApiError> {
+    let Some(site_id) = site_id else {
+        return Err(ApiError::conflict(
+            ErrorCode::CONFLICT,
+            "This node has no site, so it has no hub network to return to.",
+        ));
+    };
+    let cidr: Option<String> = sqlx::query_scalar(
+        "SELECT overlay_cidr FROM sites WHERE environment_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(scope.environment_id())
+    .bind(site_id)
+    .fetch_optional(scope.connection())
+    .await
+    .map_err(db)?;
+    let cidr = match cidr {
+        Some(cidr) => cidr,
+        None => {
+            let number: i64 = sqlx::query_scalar("SELECT nextval('overlay_site_seq')")
+                .fetch_one(scope.connection())
+                .await
+                .map_err(db)?;
+            if !(1..=254).contains(&number) {
+                return Err(ApiError::unavailable(
+                    ErrorCode::NODE_RUNTIME_UNAVAILABLE,
+                    "This installation has used all its site networks.",
+                ));
+            }
+            let cidr = format!("10.77.{number}.0/24");
+            sqlx::query("UPDATE sites SET overlay_cidr = $3 WHERE environment_id = $1 AND id = $2")
+                .bind(scope.environment_id())
+                .bind(site_id)
+                .bind(&cidr)
+                .execute(scope.connection())
+                .await
+                .map_err(db)?;
+            cidr
+        }
+    };
+    next_address_in(scope, &cidr).await
+}
+
+/// The gateway a move targets, or the hub when the record names none.
+async fn target_gateway(
+    scope: &mut TenantScope<'_>,
+    id: Option<Uuid>,
+) -> Result<NetworkGateway, ApiError> {
+    match id {
+        Some(id) => store::get(scope, id).await.map_err(|error| not_found(error, id)),
+        None => store::hub(scope).await.map_err(ApiError::from),
+    }
+}
+
+/// The live move of one node, if one exists.
+async fn live_move_for_node(
+    scope: &mut TenantScope<'_>,
+    node_id: Uuid,
+) -> Result<Option<(Job, MoveRecord)>, ApiError> {
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM jobs
+          WHERE environment_id = $1 AND kind = 'node_gateway_move'
+            AND status IN ('pending', 'running')
+            AND payload->>'node_id' = $2
+          ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(scope.environment_id())
+    .bind(node_id.to_string())
+    .fetch_optional(scope.connection())
+    .await
+    .map_err(db)?;
+    match id {
+        Some(id) => load_move(scope, id).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+/// The newest move of one node in any state, so the node can learn how the last one ended.
+async fn latest_move_for_node(
+    scope: &mut TenantScope<'_>,
+    node_id: Uuid,
+) -> Result<Option<(Job, MoveRecord)>, ApiError> {
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM jobs
+          WHERE environment_id = $1 AND kind = 'node_gateway_move'
+            AND payload->>'node_id' = $2
+          ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(scope.environment_id())
+    .bind(node_id.to_string())
+    .fetch_optional(scope.connection())
+    .await
+    .map_err(db)?;
+    match id {
+        Some(id) => load_move(scope, id).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+/// The peers a gateway must add for nodes that are still moving to it.
+async fn pending_gateway_peers(
+    scope: &mut TenantScope<'_>,
+    gateway_id: Uuid,
+) -> Result<Vec<(String, String, String, Option<String>)>, ApiError> {
+    let rows: Vec<(Uuid, Value)> = sqlx::query_as(
+        "SELECT id, payload FROM jobs
+          WHERE environment_id = $1 AND kind = 'node_gateway_move'
+            AND status IN ('pending', 'running')
+            AND payload->>'to_gateway_id' = $2",
+    )
+    .bind(scope.environment_id())
+    .bind(gateway_id.to_string())
+    .fetch_all(scope.connection())
+    .await
+    .map_err(db)?;
+    let mut out = Vec::new();
+    for (_id, payload) in rows {
+        if let Ok(record) = serde_json::from_value::<MoveRecord>(payload) {
+            if let Some(peer) = staging_peer(&record) {
+                out.push(peer);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The peers the hub must add for nodes that are still moving back to it.
+async fn pending_hub_peers(
+    scope: &mut TenantScope<'_>,
+) -> Result<Vec<(String, String, String, Option<String>)>, ApiError> {
+    let rows: Vec<(Uuid, Value)> = sqlx::query_as(
+        "SELECT id, payload FROM jobs
+          WHERE environment_id = $1 AND kind = 'node_gateway_move'
+            AND status IN ('pending', 'running')
+            AND payload->>'to_gateway_id' IS NULL",
+    )
+    .bind(scope.environment_id())
+    .fetch_all(scope.connection())
+    .await
+    .map_err(db)?;
+    let mut out = Vec::new();
+    for (_id, payload) in rows {
+        if let Ok(record) = serde_json::from_value::<MoveRecord>(payload) {
+            if let Some(peer) = staging_peer(&record) {
+                out.push(peer);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Read one move job and its record inside a scope.
+async fn load_move(scope: &mut TenantScope<'_>, job_id: Uuid) -> Result<(Job, MoveRecord), ApiError> {
+    let job = job_store::get(scope, job_id).await.map_err(ApiError::from)?;
+    let record: MoveRecord = serde_json::from_value(job.payload.clone())
+        .map_err(|error| ApiError::internal(format!("a node move job is unreadable: {error}")))?;
+    Ok((job, record))
+}
+
+/// Read a move job without a tenant scope, for the detached job.
+async fn load_move_any(
+    ctx: &ServiceContext,
+    environment_id: Uuid,
+    job_id: Uuid,
+) -> Option<(MoveRecord, NodeMoveState)> {
+    let mut scope = TenantScope::begin(&ctx.pool, environment_id).await.ok()?;
+    let (job, record) = load_move(&mut scope, job_id).await.ok()?;
+    let _ = scope.commit().await;
+    let state = record.state;
+    let _ = job;
+    Some((record, state))
+}
+
+/// Store a move record in its job.
+async fn save_move(
+    scope: &mut TenantScope<'_>,
+    job_id: Uuid,
+    record: &MoveRecord,
+) -> Result<(), ApiError> {
+    let payload = serde_json::to_value(record)
+        .map_err(|error| ApiError::internal(format!("a node move cannot be stored: {error}")))?;
+    sqlx::query("UPDATE jobs SET payload = $3, updated_at = now() WHERE environment_id = $1 AND id = $2")
+        .bind(scope.environment_id())
+        .bind(job_id)
+        .bind(payload)
+        .execute(scope.connection())
+        .await
+        .map_err(db)?;
+    Ok(())
+}
+
+/// Mark the job running and its only target in flight.
+async fn begin_move(
+    ctx: &ServiceContext,
+    environment_id: Uuid,
+    job_id: Uuid,
+    node_id: Uuid,
+) -> Result<(), ApiError> {
+    let mut scope = TenantScope::begin(&ctx.pool, environment_id)
+        .await
+        .map_err(ApiError::from)?;
+    job_store::start(&mut scope, job_id).await.map_err(ApiError::from)?;
+    job_store::record_target(&mut scope, job_id, node_id, TargetState::Running, None)
+        .await
+        .map_err(ApiError::from)?;
+    job_store::log(&mut scope, job_id, "info", "waiting for the node's sync timer")
+        .await
+        .map_err(ApiError::from)?;
+    scope.commit().await.map_err(ApiError::from)?;
+    Ok(())
+}
+
+/// Whether the gateway a move names has been deleted while the move was staged.
+async fn target_gateway_missing(ctx: &ServiceContext, environment_id: Uuid, gateway_id: Uuid) -> bool {
+    let Ok(mut scope) = TenantScope::begin(&ctx.pool, environment_id).await else {
+        return false;
+    };
+    let missing = matches!(store::get(&mut scope, gateway_id).await, Err(StoreError::NotFound));
+    let _ = scope.commit().await;
+    missing
+}
+
+/// Commit a move whose new tunnel has answered: the node row becomes the target's, and only now.
+async fn commit_move(
+    ctx: &ServiceContext,
+    config: &Config,
+    environment_id: Uuid,
+    job_id: Uuid,
+    node_id: Uuid,
+) {
+    let Some(mut scope) = TenantScope::begin(&ctx.pool, environment_id).await.ok() else {
+        return;
+    };
+    let payload: Option<Value> = sqlx::query_scalar(
+        "SELECT payload FROM jobs
+          WHERE environment_id = $1 AND id = $2 AND status IN ('pending', 'running')
+          FOR UPDATE",
+    )
+    .bind(environment_id)
+    .bind(job_id)
+    .fetch_optional(scope.connection())
+    .await
+    .ok()
+    .flatten();
+    let Some(payload) = payload else {
+        let _ = scope.commit().await;
+        return;
+    };
+    let Ok(mut record) = serde_json::from_value::<MoveRecord>(payload) else {
+        let _ = scope.commit().await;
+        return;
+    };
+    if !record.state.is_live() {
+        let _ = scope.commit().await;
+        return;
+    }
+    let Some(key) = record.to_public_key.clone() else {
+        let _ = scope.commit().await;
+        return;
+    };
+    let runner_url = format!("http://{}:9000", record.to_overlay_ip);
+    // The row names the target only now; while the move was live it still named the source,
+    // which is what kept the old gateway's peer in place.
+    let new_gateway = node_gateway_after(NodeMoveState::Committed, record.from_gateway_id, record.to_gateway_id);
+    let updated = sqlx::query(
+        "UPDATE nodes
+            SET network_gateway_id = $3, overlay_ip = $4, wg_public_key = $5,
+                runner_url = $6, tunnel_state = 'unknown', tunnel_handshake_at = NULL,
+                tunnel_rx_bytes = 0, tunnel_tx_bytes = 0, updated_at = now()
+          WHERE environment_id = $1 AND id = $2
+            AND network_gateway_id IS NOT DISTINCT FROM $7
+            AND wg_public_key = $8",
+    )
+    .bind(environment_id)
+    .bind(node_id)
+    .bind(new_gateway)
+    .bind(&record.to_overlay_ip)
+    .bind(&key)
+    .bind(&runner_url)
+    .bind(record.from_gateway_id)
+    .bind(&record.from_public_key)
+    .execute(scope.connection())
+    .await;
+    if !matches!(updated, Ok(result) if result.rows_affected() == 1) {
+        tracing::warn!(job = %job_id, "a move's node row changed under it; not committing");
+        let _ = scope.commit().await;
+        return;
+    }
+    // The row and the record settle together: a gateway that pulls between the two would
+    // otherwise see the new key twice, once from the row and once from the staging peer.
+    record.state = NodeMoveState::Committed;
+    if let Err(error) = save_move(&mut scope, job_id, &record).await {
+        tracing::warn!(job = %job_id, code = error.code.0, "a move could not record its commit");
+        return;
+    }
+    let _ = job_store::record_target(&mut scope, job_id, node_id, TargetState::Succeeded, None).await;
+    let result = json!({
+        "from_gateway": record.from_gateway_name,
+        "to_gateway": record.to_gateway_name,
+        "to_overlay_ip": record.to_overlay_ip,
+        "handshake": true,
+    });
+    let _ = job_store::finish(&mut scope, job_id, Some(&result)).await;
+    let _ = job_store::log(
+        &mut scope,
+        job_id,
+        "info",
+        &format!(
+            "the new gateway answered; the node now belongs to '{}' at {}",
+            record.to_gateway_name, record.to_overlay_ip
+        ),
+    )
+    .await;
+    let _ = crate::store::postgres::audit::record(
+        &mut scope,
+        crate::store::postgres::audit::NewAuditEvent {
+            actor_id: None,
+            actor_label: &record.node_name,
+            kind: "node.gateway_moved",
+            subject_type: Some("node"),
+            subject_id: Some(node_id),
+            detail: &json!({
+                "job_id": job_id,
+                "from": record.from_gateway_name,
+                "to": record.to_gateway_name,
+                "overlay_ip": record.to_overlay_ip,
+            }),
+            request_id: None,
+        },
+    )
+    .await;
+    if scope.commit().await.is_err() {
+        return;
+    }
+
+    // The hub's peer list is written from the node row; a gateway pulls its own on its next
+    // tick, which is where the old peer disappears now that the row no longer names it.
+    if let Err(error) = node_join_service::write_peers(&ctx.pool, &config.overlay.dir).await {
+        tracing::warn!(code = error.code.0, "the hub peer list could not be rewritten after a move");
+    }
+    refresh_hub_clients(ctx, config, environment_id).await;
+    if let Some(router) = &ctx.router {
+        if let Err(error) = node_join_service::sync(ctx, router).await {
+            tracing::warn!(code = error.code.0, "the router could not be reloaded after a move");
+        }
+    }
+    // Running sandboxes did not stop, but their address did: their published ports are bound
+    // to the node's address, so they are handed to the runner again.
+    reapply_forwards(ctx, environment_id, node_id).await;
+    ctx.bus.publish(LiveEvent::NodeTunnelChanged {
+        node_id,
+        environment_id,
+        state: "unknown".to_string(),
+    });
+}
+
+/// Undo a move: the node row is untouched, so the old gateway keeps its peer untouched too.
+async fn rollback_move(
+    ctx: &ServiceContext,
+    config: &Config,
+    environment_id: Uuid,
+    job_id: Uuid,
+    node_id: Uuid,
+    reason: &str,
+) {
+    let Some(mut scope) = TenantScope::begin(&ctx.pool, environment_id).await.ok() else {
+        return;
+    };
+    let payload: Option<Value> = sqlx::query_scalar(
+        "SELECT payload FROM jobs
+          WHERE environment_id = $1 AND id = $2 AND status IN ('pending', 'running')
+          FOR UPDATE",
+    )
+    .bind(environment_id)
+    .bind(job_id)
+    .fetch_optional(scope.connection())
+    .await
+    .ok()
+    .flatten();
+    let Some(payload) = payload else {
+        let _ = scope.commit().await;
+        return;
+    };
+    let Ok(mut record) = serde_json::from_value::<MoveRecord>(payload) else {
+        let _ = scope.commit().await;
+        return;
+    };
+    if record.state == NodeMoveState::Committed {
+        let _ = scope.commit().await;
+        return;
+    }
+    record.state = NodeMoveState::RolledBack;
+    record.last_error = Some(reason.to_string());
+    let _ = save_move(&mut scope, job_id, &record).await;
+    let _ = job_store::record_target(&mut scope, job_id, node_id, TargetState::Failed, Some(reason)).await;
+    let _ = job_store::finish(&mut scope, job_id, Some(&json!({
+        "rolled_back": true,
+        "from_gateway": record.from_gateway_name,
+        "reason": reason,
+    }))).await;
+    let _ = job_store::log(&mut scope, job_id, "warn", reason).await;
+    let _ = crate::store::postgres::audit::record(
+        &mut scope,
+        crate::store::postgres::audit::NewAuditEvent {
+            actor_id: None,
+            actor_label: &record.node_name,
+            kind: "node.gateway_move_rolled_back",
+            subject_type: Some("node"),
+            subject_id: Some(node_id),
+            detail: &json!({ "job_id": job_id, "reason": reason }),
+            request_id: None,
+        },
+    )
+    .await;
+    if scope.commit().await.is_err() {
+        return;
+    }
+    if record.to_gateway_id.is_none() {
+        refresh_hub_clients(ctx, config, environment_id).await;
+    }
+    ctx.bus.publish(LiveEvent::NodeTunnelChanged {
+        node_id,
+        environment_id,
+        state: "unknown".to_string(),
+    });
+}
+
+/// Rewrite the hub's client/peer file after a move touched what the hub should apply.
+async fn refresh_hub_clients(ctx: &ServiceContext, config: &Config, environment_id: Uuid) {
+    if config.overlay.dir.as_os_str().is_empty() {
+        return;
+    }
+    let Ok(mut scope) = TenantScope::begin(&ctx.pool, environment_id).await else {
+        return;
+    };
+    let gateway_id = match store::hub(&mut scope).await {
+        Ok(gateway) => gateway.id,
+        Err(_) => {
+            let _ = scope.commit().await;
+            return;
+        }
+    };
+    let _ = scope.commit().await;
+    if let Err(error) = write_hub_clients(ctx, config, environment_id, gateway_id).await {
+        tracing::warn!(code = error.code.0, "the hub's client file could not be refreshed after a move");
+    }
+}
+
+/// Hand a node's running sandboxes' published ports to the runner again, on the new address.
+///
+/// Best effort: a sandbox that keeps running but whose forward is not re-bound is still better
+/// than a move that reports failure after it committed. The next Access read pushes them again.
+async fn reapply_forwards(ctx: &ServiceContext, environment_id: Uuid, node_id: Uuid) {
+    let ids: Vec<Uuid> = match sqlx::query_scalar(
+        "SELECT id FROM sandboxes
+          WHERE environment_id = $1 AND node_id = $2 AND status = 'running'",
+    )
+    .bind(environment_id)
+    .bind(node_id)
+    .fetch_all(&ctx.pool)
+    .await
+    {
+        Ok(ids) => ids,
+        Err(_) => return,
+    };
+    let system = Principal {
+        user_id: Uuid::nil(),
+        environment_id,
+        role: Role::Admin,
+        display_name: "node gateway move".to_string(),
+        via: CredentialSource::Token,
+    };
+    for sandbox_id in ids {
+        let Ok(mut scope) = TenantScope::begin(&ctx.pool, environment_id).await else {
+            continue;
+        };
+        let Ok(sandbox) = sandbox_store::get(&mut scope, sandbox_id).await else {
+            let _ = scope.commit().await;
+            continue;
+        };
+        let _ = scope.commit().await;
+        access_service::push_forwards_logged(ctx, &system, &sandbox).await;
+    }
+}
+
 /// The peer list of the gateway this node runs, in the hub's `peers.conf` format.
 ///
 /// The node proves itself with its token; the answer carries only the nodes behind *that*
@@ -339,8 +1554,12 @@ pub async fn peers_for_node(
     let maps = store::port_maps(&mut scope, gateway.id)
         .await
         .map_err(ApiError::from)?;
+    // A node that is still moving here is not one of this gateway's nodes yet, but the peer
+    // must be here before the node's new tunnel can answer. The job payload is that second
+    // source, and it disappears from this list the moment the move is settled.
+    let pending = pending_gateway_peers(&mut scope, gateway.id).await?;
     scope.commit().await.map_err(ApiError::from)?;
-    Ok(render_gateway_peers(&nodes, &clients, &maps))
+    Ok(render_gateway_peers(&nodes, &pending, &clients, &maps))
 }
 
 /// Take one `wg show <if> dump` from a gateway, store it and apply it to the nodes behind it.
@@ -580,10 +1799,13 @@ fn gateway_target(gateway: &NetworkGateway) -> Option<Uuid> {
 /// second format to keep in step.
 fn render_gateway_peers(
     nodes: &[store::GatewayNode],
+    pending: &[(String, String, String, Option<String>)],
     clients: &[ClientPeer],
     maps: &[PortMap],
 ) -> String {
-    let mut out = node_join_service::render_peers(&peer_rows(nodes));
+    let mut rows = peer_rows(nodes);
+    rows.extend_from_slice(pending);
+    let mut out = node_join_service::render_peers(&rows);
     push_client_rules(&mut out, nodes, clients);
     push_map_rules(&mut out, nodes, maps);
     out
@@ -592,6 +1814,7 @@ fn render_gateway_peers(
 /// The hub's own client file: no node peers, because `peers.conf` already carries them.
 fn render_client_file(
     nodes: &[store::GatewayNode],
+    pending: &[(String, String, String, Option<String>)],
     clients: &[ClientPeer],
     maps: &[PortMap],
 ) -> String {
@@ -600,6 +1823,16 @@ fn render_client_file(
     );
     push_client_rules(&mut out, nodes, clients);
     push_map_rules(&mut out, nodes, maps);
+    // A node moving back to the hub is not a node of the hub yet; its peer lives here until
+    // the move commits, because `peers.conf` is written from the node rows alone.
+    for (name, key, ip, endpoint) in pending {
+        out.push_str(&format!(
+            "\n# {name} (moving)\n[Peer]\nPublicKey = {key}\nAllowedIPs = {ip}/32\n"
+        ));
+        if let Some(endpoint) = endpoint {
+            out.push_str(&format!("Endpoint = {endpoint}\nPersistentKeepalive = 25\n"));
+        }
+    }
     out
 }
 
@@ -785,8 +2018,9 @@ async fn write_hub_clients(
     let maps = store::port_maps(&mut scope, gateway_id)
         .await
         .map_err(ApiError::from)?;
+    let pending = pending_hub_peers(&mut scope).await?;
     scope.commit().await.map_err(ApiError::from)?;
-    let text = render_client_file(&nodes, &clients, &maps);
+    let text = render_client_file(&nodes, &pending, &clients, &maps);
     let dir = &config.overlay.dir;
     let temp = dir.join("clients.conf.tmp");
     std::fs::write(&temp, text)
@@ -1305,10 +2539,15 @@ pub async fn ensure_port_map(
     Ok(map)
 }
 
+/// Map a raw SQLx failure the way the store layer does, for the few queries this service runs
+/// itself: a node's move has no store module of its own, because its state is the job payload.
+fn db(error: sqlx::Error) -> ApiError {
+    ApiError::from(crate::store::map_sqlx_error(error))
+}
+
 /// Map a store miss to a 404. Another data center's gateway is such a miss, which is the point:
 /// the caller must not learn that it exists.
-fn not_found(error: StoreError, id: Uuid) -> ApiError {
-    match error {
+fn not_found(error: StoreError, id: Uuid) -> ApiError {    match error {
         StoreError::NotFound => ApiError::not_found(
             ErrorCode::GATEWAY_NOT_FOUND,
             format!("No network gateway {id} in this data center."),
@@ -1458,7 +2697,7 @@ mod tests {
             label: None,
             created_at: Utc::now(),
         };
-        let text = render_gateway_peers(&nodes, &profiles, std::slice::from_ref(&map));
+        let text = render_gateway_peers(&nodes, &[], &profiles, std::slice::from_ref(&map));
         assert!(text.contains("AllowedIPs = 10.77.7.9/32"), "{text}");
         let prefix = "# NB-CLIENT 10.77.7.9 10.77.7.2/32 ";
         assert!(
@@ -1481,7 +2720,7 @@ mod tests {
         let applied = live_profiles(&[live, expired, revoked], now);
         assert_eq!(applied.len(), 1);
         assert_eq!(applied[0].name, "live");
-        let text = render_gateway_peers(&nodes, &applied, &[]);
+        let text = render_gateway_peers(&nodes, &[], &applied, &[]);
         assert!(text.contains("10.77.7.9/32"), "{text}");
         assert!(!text.contains("10.77.7.10"), "{text}");
         assert!(!text.contains("10.77.7.11"), "{text}");
@@ -1490,7 +2729,7 @@ mod tests {
     #[test]
     fn the_hub_client_file_carries_no_node_peer_sections() {
         let nodes = vec![node("a", "node_dials", None)];
-        let text = render_client_file(&nodes, &[client("laptop", "10.77.7.9", 30)], &[]);
+        let text = render_client_file(&nodes, &[], &[client("laptop", "10.77.7.9", 30)], &[]);
         assert!(text.contains("[Peer]"));
         assert!(text.contains("10.77.7.9/32"));
         assert!(
@@ -1535,5 +2774,174 @@ mod tests {
         assert!(text.contains("Endpoint = gw.example.com:51821"));
         assert!(text.contains("PersistentKeepalive = 25"));
         assert!(!text.contains("0.0.0.0/0"), "a profile is not a full tunnel");
+    }
+
+    fn move_record(state: NodeMoveState) -> MoveRecord {
+        let now = Utc::now();
+        MoveRecord {
+            node_id: Uuid::nil(),
+            node_name: "box".into(),
+            node_display_name: "box".into(),
+            from_gateway_id: None,
+            from_gateway_name: "hub".into(),
+            from_overlay_ip: "10.77.1.2".into(),
+            from_public_key: "OLDKEY".into(),
+            to_gateway_id: Some(Uuid::new_v4()),
+            to_gateway_name: "berlin".into(),
+            to_overlay_ip: "10.77.7.2".into(),
+            to_public_key: Some("NEWKEY".into()),
+            dial_direction: "node_dials".into(),
+            node_public_endpoint: None,
+            node_listen_port: None,
+            state,
+            started_at: now,
+            deadline: now + Duration::seconds(MOVE_HANDSHAKE_SECONDS),
+            last_error: None,
+        }
+    }
+
+    #[test]
+    fn a_move_keeps_the_old_gateway_until_the_new_one_answers() {
+        let from = Some(Uuid::nil());
+        let to = Some(Uuid::new_v4());
+        assert_eq!(node_gateway_after(NodeMoveState::Staged, from, to), from);
+        assert_eq!(node_gateway_after(NodeMoveState::Applied, from, to), from);
+        assert_eq!(
+            node_gateway_after(NodeMoveState::RolledBack, from, to),
+            from,
+            "a rollback leaves the node where it was"
+        );
+        assert_eq!(
+            node_gateway_after(NodeMoveState::Committed, from, to),
+            to,
+            "the node row changes only at commit"
+        );
+    }
+
+    #[test]
+    fn no_handshake_within_two_minutes_rolls_back() {
+        assert_eq!(move_step(NodeMoveState::Staged, false, false), MoveStep::Wait);
+        assert_eq!(move_step(NodeMoveState::Applied, false, false), MoveStep::Wait);
+        assert_eq!(
+            move_step(NodeMoveState::Applied, false, true),
+            MoveStep::Rollback,
+            "the deadline with no handshake is the failure the design names"
+        );
+        assert_eq!(
+            move_step(NodeMoveState::Staged, false, true),
+            MoveStep::Rollback,
+            "a node that never picked the move up rolls back too"
+        );
+        assert_eq!(
+            move_step(NodeMoveState::Applied, true, true),
+            MoveStep::Commit,
+            "a handshake before the deadline wins even if the tick is late"
+        );
+        assert_eq!(
+            move_step(NodeMoveState::Staged, true, false),
+            MoveStep::Commit,
+            "the handshake, not the node's own report, is the proof"
+        );
+        assert_eq!(move_step(NodeMoveState::Failed, false, false), MoveStep::Rollback);
+        assert_eq!(move_step(NodeMoveState::Committed, true, true), MoveStep::Wait);
+        assert_eq!(move_step(NodeMoveState::RolledBack, true, true), MoveStep::Wait);
+    }
+
+    #[test]
+    fn the_handshake_that_commits_is_the_new_keys_and_not_the_old_one() {
+        let dump = "iface\tprivate\t51820\toff\n\
+                    NEWKEY\t(none)\t10.77.7.2:51820\t10.77.7.2/32\t1700000200\t10\t20\toff\n\
+                    OLDKEY\t(none)\t(none)\t10.77.1.2/32\t1700000100\t1\t2\toff\n";
+        assert!(handshake_since(dump, "NEWKEY", 1_700_000_000));
+        assert!(
+            !handshake_since(dump, "OLDKEY", 1_700_000_150),
+            "the old peer's older handshake must not commit the move"
+        );
+        assert!(!handshake_since(dump, "MISSING", 0));
+        let down = "iface\tprivate\t51820\toff\nNEWKEY\t(none)\t(none)\t10.77.7.2/32\t0\t0\t0\toff\n";
+        assert!(!handshake_since(down, "NEWKEY", 0), "a peer that never handshook is not up");
+    }
+
+    #[test]
+    fn the_target_lists_the_moving_node_only_while_the_move_is_live() {
+        let peer = staging_peer(&move_record(NodeMoveState::Applied)).expect("a live move has a peer");
+        assert_eq!(peer.0, "box");
+        assert_eq!(peer.1, "NEWKEY");
+        assert_eq!(peer.2, "10.77.7.2");
+        assert_eq!(peer.3, None, "a node that dials is not dialled back");
+        for state in [
+            NodeMoveState::Committed,
+            NodeMoveState::RolledBack,
+            NodeMoveState::Failed,
+        ] {
+            assert!(
+                staging_peer(&move_record(state)).is_none(),
+                "{state:?} must not leave a duplicate peer beside the node row"
+            );
+        }
+        let mut no_key = move_record(NodeMoveState::Staged);
+        no_key.to_public_key = None;
+        assert!(staging_peer(&no_key).is_none(), "nothing is added before the node's key arrives");
+    }
+
+    #[test]
+    fn a_gateway_dialled_moving_node_carries_its_endpoint() {
+        let mut record = move_record(NodeMoveState::Applied);
+        record.dial_direction = "gateway_dials".into();
+        record.node_public_endpoint = Some("203.0.113.9".into());
+        record.node_listen_port = Some(51820);
+        let peer = staging_peer(&record).expect("peer");
+        assert_eq!(peer.3.as_deref(), Some("203.0.113.9:51820"));
+    }
+
+    #[test]
+    fn the_target_peer_list_carries_the_moving_node_and_nothing_after_commit() {
+        let nodes = vec![node("a", "node_dials", None)];
+        let live = staging_peer(&move_record(NodeMoveState::Applied)).expect("peer");
+        let text = render_gateway_peers(&nodes, std::slice::from_ref(&live), &[], &[]);
+        assert!(text.contains("NEWKEY"), "{text}");
+        assert!(text.contains("10.77.7.2/32"), "{text}");
+        let committed = render_gateway_peers(&nodes, &[], &[], &[]);
+        assert!(!committed.contains("NEWKEY"), "{committed}");
+    }
+
+    #[test]
+    fn the_hub_client_file_carries_a_node_moving_back_to_it() {
+        let live = staging_peer(&move_record(NodeMoveState::Staged)).expect("peer");
+        let text = render_client_file(&[], std::slice::from_ref(&live), &[], &[]);
+        assert!(text.contains("PublicKey = NEWKEY"), "{text}");
+        assert!(text.contains("AllowedIPs = 10.77.7.2/32"), "{text}");
+    }
+
+    #[test]
+    fn a_move_record_round_trips_without_a_private_key() {
+        let record = move_record(NodeMoveState::Applied);
+        let value = serde_json::to_value(&record).expect("json");
+        let text = value.to_string();
+        assert!(!text.to_lowercase().contains("private"), "{text}");
+        let back: MoveRecord = serde_json::from_value(value).expect("back");
+        assert_eq!(back.state, record.state);
+        assert_eq!(back.to_public_key, record.to_public_key);
+        assert_eq!(back.to_overlay_ip, record.to_overlay_ip);
+    }
+
+    #[test]
+    fn a_rollback_says_which_fact_stopped_the_move() {
+        assert_eq!(
+            rollback_reason(true, NodeMoveState::Staged, false, false),
+            "the target gateway no longer exists"
+        );
+        assert_eq!(
+            rollback_reason(false, NodeMoveState::Failed, false, false),
+            "the node could not apply the move"
+        );
+        assert_eq!(
+            rollback_reason(false, NodeMoveState::Applied, false, true),
+            "the new gateway did not report a handshake within two minutes"
+        );
+        assert_eq!(
+            rollback_reason(false, NodeMoveState::Staged, false, true),
+            "the node did not pick the move up before the staging deadline"
+        );
     }
 }
