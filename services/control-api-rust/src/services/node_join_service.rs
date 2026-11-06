@@ -690,6 +690,16 @@ pub async fn script(ctx: &ServiceContext, config: &Config, token: &str) -> Resul
     // The admin key follows the apply half in the same script: by then the join answer exists,
     // and the fragment reads the public half out of it. One text serves both install paths (G05).
     let apply = format!("{}\n{}", without_shebang(apply_script), ADMIN_KEY_SCRIPT);
+    // The apply half brings the tunnel up, which changes this machine's default route and ends
+    // the SSH session that started it: the caller then waits on a connection that cannot answer
+    // (measured 2026-11-06, A12/G12). It runs detached instead, with its log in a file, and the
+    // line returns as soon as the work is handed over.
+    let apply = format!(
+        "cat > /tmp/nestbox-apply.sh <<'NESTBOX_APPLY_END'\n{apply}\nNESTBOX_APPLY_END\n\
+         chmod 700 /tmp/nestbox-apply.sh\n\
+         setsid sh /tmp/nestbox-apply.sh >/var/log/nestbox-join.log 2>&1 &\n\
+         echo \"==> the rest runs in the background; log: /var/log/nestbox-join.log\"\n"
+    );
     Ok(SCRIPT
         .replace("__CONTROL_URL__", &base)
         .replace("__TOKEN__", token)
