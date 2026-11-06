@@ -203,6 +203,12 @@ pub enum JobKind {
     /// Moving a persistent root to another data store (ADR 0073). The job id is
     /// the `root_moves` id, for the same reason as `SandboxMove`.
     RootMove,
+    /// Moving a joined node to another network gateway (ADR 0072, section 3).
+    ///
+    /// The node makes the new tunnel key, its sync timer applies it, and the job
+    /// waits for the new gateway to report the handshake. A move that does not
+    /// answer within two minutes is rolled back to the gateway it came from.
+    NodeGatewayMove,
 }
 
 impl JobKind {
@@ -235,7 +241,65 @@ impl JobKind {
             Self::Deployment => "deployment",
             Self::SandboxMove => "sandbox_move",
             Self::RootMove => "root_move",
+            Self::NodeGatewayMove => "node_gateway_move",
         }
+    }
+}
+
+/// Where a node's move to another network gateway stands.
+///
+/// It lives in the job's payload, not in a table: a move is one operation with a
+/// short life, and a restart must be able to tell a staged move (the node has not
+/// answered yet) from an applied one (the tunnel is up, the handshake is
+/// pending). The key material is made on the node, so no private key ever
+/// appears here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeMoveState {
+    /// The job exists; the node has not picked it up.
+    Staged,
+    /// The node has made its new key and the new tunnel is up.
+    Applied,
+    /// The new gateway reported the handshake; the node row now names it.
+    Committed,
+    /// The move was undone, either by the node or by the deadline.
+    RolledBack,
+    /// The node could not apply the move at all.
+    Failed,
+}
+
+impl NodeMoveState {
+    /// The database and JSON spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Staged => "staged",
+            Self::Applied => "applied",
+            Self::Committed => "committed",
+            Self::RolledBack => "rolled_back",
+            Self::Failed => "failed",
+        }
+    }
+
+    /// Parse the spelling back.
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "staged" => Self::Staged,
+            "applied" => Self::Applied,
+            "committed" => Self::Committed,
+            "rolled_back" => Self::RolledBack,
+            "failed" => Self::Failed,
+            _ => return None,
+        })
+    }
+
+    /// Whether the move is still in flight and may still change where the node lives.
+    pub fn is_live(self) -> bool {
+        matches!(self, Self::Staged | Self::Applied)
+    }
+
+    /// Whether a job with this state may still be settled.
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Committed | Self::RolledBack | Self::Failed)
     }
 }
 
@@ -271,6 +335,37 @@ mod tests {
         assert_eq!(JobKind::Deployment.as_str(), "deployment");
         assert_eq!(JobKind::SandboxMove.as_str(), "sandbox_move");
         assert_eq!(JobKind::RootMove.as_str(), "root_move");
+        assert_eq!(JobKind::NodeGatewayMove.as_str(), "node_gateway_move");
+    }
+
+    #[test]
+    fn a_move_is_live_until_it_is_settled() {
+        for state in [NodeMoveState::Staged, NodeMoveState::Applied] {
+            assert!(state.is_live(), "{state:?} is still in flight");
+            assert!(!state.is_terminal(), "{state:?} can still change");
+        }
+        for state in [
+            NodeMoveState::Committed,
+            NodeMoveState::RolledBack,
+            NodeMoveState::Failed,
+        ] {
+            assert!(!state.is_live(), "{state:?} is settled");
+            assert!(state.is_terminal(), "{state:?} is settled");
+        }
+    }
+
+    #[test]
+    fn a_move_state_round_trips_through_its_spelling() {
+        for state in [
+            NodeMoveState::Staged,
+            NodeMoveState::Applied,
+            NodeMoveState::Committed,
+            NodeMoveState::RolledBack,
+            NodeMoveState::Failed,
+        ] {
+            assert_eq!(NodeMoveState::parse(state.as_str()), Some(state));
+        }
+        assert_eq!(NodeMoveState::parse("halfway"), None);
     }
 
     #[test]

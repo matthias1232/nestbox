@@ -462,6 +462,279 @@ if [ -n "$WANT" ] && [ "$WANT" != "$CURRENT" ]; then
   nestbox-node-lock "$WANT" || echo "egress lock '$WANT' could not be applied" >&2
 fi
 
+# A staged move to another gateway (ADR 0072, section 3). The control plane hands out the
+# new gateway and the new address; this machine makes the new tunnel key, applies it and
+# reports what happened. A handshake that does not arrive restores the configuration this
+# node had, so a failed move never leaves it between two gateways.
+ATTACH=$(mktemp)
+if curl -fsS -m 20 -H "Authorization: Bearer $(cat secrets/node-token)" -H "x-nestbox-node: $NODE_ID" \
+     "$CONTROL_OVERLAY/api/v1/node/attachment" -o "$ATTACH" 2>/dev/null && [ -s "$ATTACH" ]; then
+  if ! python3 - "$ATTACH" "$DIR" "$CONTROL_OVERLAY" "$NODE_ID" <<'PY'
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+
+attachment_path, directory, control, node_id = sys.argv[1:5]
+conf = "/etc/wireguard/nb0.conf"
+keyfile = "/etc/wireguard/nb0.key"
+env_path = os.path.join(directory, ".env")
+hub_file = "/etc/nestbox/hub-ip"
+split_file = "/etc/nestbox/split-allowed"
+marker = "/etc/nestbox/move-id"
+failed_marker = "/etc/nestbox/move-failed"
+backup_dir = "/etc/nestbox/move-backup"
+files = {
+    "nb0.conf": conf,
+    "nb0.key": keyfile,
+    "env": env_path,
+    "hub-ip": hub_file,
+    "split-allowed": split_file,
+}
+
+
+def log(message):
+    print("gateway move: " + message)
+
+
+def read(path):
+    try:
+        with open(path) as handle:
+            return handle.read().strip()
+    except OSError:
+        return ""
+
+
+def run(*command, **kwargs):
+    result = subprocess.run(command, capture_output=True, text=True, **kwargs)
+    if result.returncode != 0:
+        raise RuntimeError((result.stderr or result.stdout).strip() or " ".join(command))
+    return result.stdout.strip()
+
+
+def try_run(*command):
+    try:
+        return subprocess.run(command, capture_output=True)
+    except OSError:
+        return None
+
+
+def env_value(name):
+    for line in read(env_path).splitlines():
+        if line.startswith(name + "="):
+            return line.split("=", 1)[1]
+    return ""
+
+
+def write_env(values):
+    lines = []
+    seen = set()
+    for line in read(env_path).splitlines():
+        key = line.split("=", 1)[0] if "=" in line else ""
+        if key in values:
+            lines.append(key + "=" + values[key])
+            seen.add(key)
+        else:
+            lines.append(line)
+    for key, value in values.items():
+        if key not in seen:
+            lines.append(key + "=" + value)
+    temp = env_path + ".move.tmp"
+    with open(temp, "w") as handle:
+        handle.write("\n".join(lines) + "\n")
+    os.replace(temp, env_path)
+
+
+def report(move_id, state, public_key=None, reason=None):
+    body = {"move_id": move_id, "state": state}
+    if public_key:
+        body["public_key"] = public_key
+    if reason:
+        body["reason"] = reason[:300]
+    token = read(os.path.join(directory, "secrets", "node-token"))
+    request = urllib.request.Request(
+        control + "/api/v1/node/attachment",
+        data=json.dumps(body).encode(),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + token,
+            "x-nestbox-node": node_id,
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            response.read()
+        return True
+    except Exception as error:
+        print("gateway move: the report did not reach the control plane: %s" % error, file=sys.stderr)
+        return False
+
+
+def backup():
+    if os.path.isdir(backup_dir):
+        return
+    os.makedirs(backup_dir, mode=0o700, exist_ok=True)
+    for name, source in files.items():
+        if os.path.exists(source):
+            shutil.copy2(source, os.path.join(backup_dir, name))
+
+
+def restore():
+    if not os.path.isdir(backup_dir):
+        return False
+    for name, target in files.items():
+        saved = os.path.join(backup_dir, name)
+        if os.path.exists(saved):
+            shutil.copy2(saved, target)
+    subprocess.run(["wg-quick", "down", "nb0"], capture_output=True)
+    if os.path.exists(conf):
+        subprocess.run(["wg-quick", "up", "nb0"], capture_output=True)
+    try_run(["nestbox-node-lock", read("/etc/nestbox/egress-lock") or "strict"])
+    shutil.rmtree(backup_dir, ignore_errors=True)
+    for path in (marker, failed_marker):
+        if os.path.exists(path):
+            os.remove(path)
+    return True
+
+
+def apply(move, move_id):
+    gateway = move.get("gateway") or {}
+    if not gateway.get("public_key"):
+        raise RuntimeError("the new gateway has no WireGuard key yet")
+    if move.get("dial_direction") == "node_dials" and not gateway.get("endpoint"):
+        raise RuntimeError("the new gateway has no endpoint to dial")
+    backup()
+    private = run("wg", "genkey")
+    public = run("wg", "pubkey", input=private + "\n")
+    with open(keyfile, "w") as handle:
+        handle.write(private + "\n")
+    os.chmod(keyfile, 0o600)
+    lines = [
+        "[Interface]",
+        "Address = %s/32" % move["overlay_ip"],
+        "PrivateKey = %s" % private,
+    ]
+    if move.get("listen_port"):
+        lines.append("ListenPort = %s" % move["listen_port"])
+    lines += ["", "[Peer]", "PublicKey = %s" % gateway["public_key"]]
+    if move.get("dial_direction") == "gateway_dials":
+        lines.append("AllowedIPs = %s/32" % gateway["overlay_ip"])
+    else:
+        lines += [
+            "Endpoint = %s" % gateway["endpoint"],
+            "AllowedIPs = %s/32" % gateway["overlay_ip"],
+            "PersistentKeepalive = 25",
+        ]
+    with open(conf, "w") as handle:
+        handle.write("\n".join(lines) + "\n")
+    os.chmod(conf, 0o600)
+    write_env({
+        "OVERLAY_IP": move["overlay_ip"],
+        "HUB_IP": gateway["overlay_ip"],
+        "GATEWAY_NAME": gateway["name"],
+        "GATEWAY_LAN_IP": "",
+        "NODE_ATTACH": "wireguard",
+        "NODE_DIAL_DIRECTION": move.get("dial_direction") or "node_dials",
+    })
+    with open(hub_file, "w") as handle:
+        handle.write(gateway["overlay_ip"] + "\n")
+    split = "%s/32, %s/32" % (gateway["overlay_ip"], answer.get("control_ip") or "10.77.0.1")
+    with open(split_file, "w") as handle:
+        handle.write(split + "\n")
+    # The target gateway can only add the peer after this report, so it goes before the
+    # tunnel changes: a node that cannot report its key must not cut the tunnel it has.
+    if not report(move_id, "key", public_key=public):
+        raise RuntimeError("the new key did not reach the control plane")
+    subprocess.run(["wg-quick", "down", "nb0"], capture_output=True)
+    run("wg-quick", "up", "nb0")
+    reachable = False
+    for _ in range(60):
+        if subprocess.run(["ping", "-c1", "-W1", gateway["overlay_ip"]], capture_output=True).returncode == 0:
+            reachable = True
+            break
+        time.sleep(1)
+    if not reachable:
+        restore()
+        report(move_id, "failed", reason="the new gateway did not answer within 60 seconds")
+        with open(failed_marker, "w") as handle:
+            handle.write(move_id + "\n")
+        log("the new gateway did not answer; restored the previous configuration")
+        return
+    with open(marker, "w") as handle:
+        handle.write(move_id + "\n")
+    try_run(["nestbox-node-lock", read("/etc/nestbox/egress-lock") or "strict"])
+    report(move_id, "applied", public_key=public)
+    log("tunnel is up on '%s'; waiting for the control plane to commit" % gateway.get("name"))
+
+
+with open(attachment_path) as handle:
+    answer = json.load(handle)
+
+marker_id = read(marker)
+failed_id = read(failed_marker)
+move = answer.get("move")
+last = answer.get("last_move") or {}
+current = answer.get("gateway") or {}
+
+if isinstance(move, dict) and move.get("id"):
+    move_id = str(move["id"])
+    state = move.get("state")
+    if state in ("staged", "applied"):
+        if move.get("expired"):
+            if restore():
+                log("the move deadline passed; restored the previous gateway")
+            report(move_id, "failed", reason="the move deadline passed")
+        elif failed_id == move_id:
+            report(move_id, "failed", reason="this node could not reach the new gateway")
+        elif marker_id == move_id:
+            pass
+        else:
+            try:
+                apply(move, move_id)
+            except Exception as error:
+                if os.path.isdir(backup_dir):
+                    restore()
+                if os.path.exists(marker):
+                    os.remove(marker)
+                with open(failed_marker, "w") as handle:
+                    handle.write(move_id + "\n")
+                report(move_id, "failed", reason=str(error)[:200])
+                print("gateway move: %s" % error, file=sys.stderr)
+    elif state in ("rolled_back", "failed"):
+        if restore():
+            log("the move was undone; restored the previous gateway")
+        elif failed_id == move_id and os.path.exists(failed_marker):
+            os.remove(failed_marker)
+    elif state == "committed":
+        shutil.rmtree(backup_dir, ignore_errors=True)
+        for path in (marker, failed_marker):
+            if os.path.exists(path):
+                os.remove(path)
+else:
+    if marker_id:
+        if last.get("id") == marker_id and last.get("state") == "committed":
+            shutil.rmtree(backup_dir, ignore_errors=True)
+            if os.path.exists(marker):
+                os.remove(marker)
+        elif last.get("id") == marker_id and last.get("state") in ("rolled_back", "failed"):
+            restore()
+        elif current.get("overlay_ip") and current.get("overlay_ip") == env_value("HUB_IP"):
+            # The control plane names the gateway this node already runs: the move committed
+            # and only the marker is stale.
+            shutil.rmtree(backup_dir, ignore_errors=True)
+            if os.path.exists(marker):
+                os.remove(marker)
+        else:
+            restore()
+PY
+  then echo "the gateway move could not be applied; keeping this node where it was" >&2
+  fi
+fi
+rm -f "$ATTACH"
 # Where this node leaves, after the lock has settled. Best effort: a node without internet keeps
 # the last value the control plane has.
 nestbox-node-exit-ip 2>/dev/null || true

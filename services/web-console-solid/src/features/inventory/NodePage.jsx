@@ -17,6 +17,7 @@ import { navigate, paths } from '../../routing.js';
 import * as nodesApi from '../../api/nodes.js';
 import * as nodeOps from '../../api/nodeOps.js';
 import * as nodesConnect from '../../api/nodesConnect.js';
+import * as gatewaysApi from '../../api/gateways.js';
 import * as imagesApi from '../../api/images.js';
 import * as sandboxesApi from '../../api/sandboxes.js';
 import * as trafficApi from '../../api/traffic.js';
@@ -146,9 +147,12 @@ export default function NodePage(props) {
   const role = () => session.identity()?.role || 'member';
   const state = useTabState('node', role, () => props.tab, () => paths.node(props.id));
   const [busy, setBusy] = createSignal(null);
-  const [dialog, setDialog] = createSignal(null); // 'drain' | 'delete' | 'lock'
+  const [dialog, setDialog] = createSignal(null); // 'drain' | 'delete' | 'lock' | 'move'
   const [target, setTarget] = createSignal('');
   const [lock, setLock] = createSignal(null);
+  const [gatewayList, setGatewayList] = createSignal([]);
+  const [currentGateway, setCurrentGateway] = createSignal(null);
+  const [moveTo, setMoveTo] = createSignal('');
 
   const isOperator = () => role() === 'operator' || role() === 'admin';
   const node = () => summary.data()?.node || {};
@@ -202,6 +206,44 @@ export default function NodePage(props) {
     if (value === currentLock()) return;
     if (value === 'strict') { setLock(null); setDialog('lock'); } else applyLock(value);
   };
+  // Moving a node is a job: the node's sync timer applies the new tunnel, and the move
+  // commits only after the target gateway reports the handshake. The list is read when the
+  // dialog opens, not on every page view, because most node pages never move anything.
+  const openMove = () => run('gateways', async () => {
+    const answer = await gatewaysApi.list();
+    const items = answer.items || [];
+    setGatewayList(items);
+    const current = items.find((gateway) => (gateway.nodes || []).some((entry) => entry.id === props.id)) || null;
+    setCurrentGateway(current);
+    const alternatives = items.filter((gateway) => gateway.id !== current?.id);
+    setMoveTo(alternatives[0] ? (alternatives[0].kind === 'hub' ? 'hub' : alternatives[0].id) : '');
+    setDialog('move');
+  });
+  const moveFacts = createMemo(() => {
+    const current = currentGateway();
+    if (!current) return null;
+    return (current.nodes || []).find((entry) => entry.id === props.id) || null;
+  });
+  const moveBlocked = createMemo(() => {
+    if (!currentGateway()) return 'This node is not listed under any gateway.';
+    const facts = moveFacts();
+    if (facts?.role === 'gateway') return "A gateway's own machine cannot move; its network belongs to the gateway.";
+    if (facts?.attach !== 'wireguard') return 'A LAN-attached node has no tunnel to move. Join it to the new gateway instead.';
+    if (gatewayList().filter((gateway) => gateway.id !== currentGateway().id).length === 0) return 'This is the only gateway.';
+    return null;
+  });
+  const moveGatewayName = (value) => {
+    if (value === 'hub') return 'the hub';
+    const found = gatewayList().find((gateway) => gateway.id === value);
+    return found?.name || 'the gateway';
+  };
+  const moveNode = () => run('move', async () => {
+    const target = moveTo();
+    const answer = await gatewaysApi.moveNode(props.id, target === 'hub' ? null : target);
+    setDialog(null);
+    toast('info', `Moving ${title()} to ${moveGatewayName(target)} (job ${String(answer.job_id).slice(0, 8)}). The node's sync timer picks it up within five minutes; until the new gateway answers, nothing changes.`);
+    summary.refresh();
+  });
   const remove = () => run('delete', async () => {
     await nodesApi.removeJoined(props.id);
     setDialog(null);
@@ -215,6 +257,7 @@ export default function NodePage(props) {
         <button type="button" class="primary" onClick={() => navigate(`${paths.menu('models')}?deploy=1&node=${encodeURIComponent(name())}`)}>Deploy model here</button>
         <button type="button" class="secondary" disabled={busy() === 'probe'} onClick={probe}>Probe</button>
         <button type="button" class="secondary" onClick={() => { setTarget(siblings()[0]?.name || ''); setDialog('drain'); }}>Drain…</button>
+        <button type="button" class="secondary" disabled={busy() === 'gateways'} onClick={openMove}>Move to gateway…</button>
       </Show>
       {/* The exit address the node measured itself. Not the browser's: the page may be open
           anywhere, and the node knows where its own traffic leaves (G09). */}
@@ -310,6 +353,43 @@ export default function NodePage(props) {
         ]}
       >
         <p>With a strict lock all traffic of this node leaves through the gateway. Sandboxes lose any direct route they had.</p>
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        open={dialog() === 'move'}
+        title={`Move ${title()} to another gateway`}
+        onClose={() => setDialog(null)}
+        actions={[
+          { label: 'Cancel', onClick: () => setDialog(null) },
+          { label: 'Move node', tone: 'primary', disabled: Boolean(moveBlocked()) || busy() === 'move', onClick: moveNode },
+        ]}
+      >
+        <p>
+          The node gets a new tunnel key and a new overlay address in the target network.
+          Running sandboxes keep running; their published ports are re-applied on the new
+          address. The move commits only after the target gateway answers, and it is undone if
+          that does not happen within two minutes.
+        </p>
+        <Show when={moveBlocked()} fallback={
+          <label class="field">
+            <span class="muted small">Target gateway</span>
+            <select value={moveTo()} onChange={(event) => setMoveTo(event.currentTarget.value)} aria-label="Target gateway">
+              <For each={gatewayList().filter((gateway) => gateway.id !== currentGateway()?.id)}>
+                {(gateway) => (
+                  <option value={gateway.kind === 'hub' ? 'hub' : gateway.id}>
+                    {gateway.kind === 'hub' ? 'hub (the control plane)' : gateway.name}
+                  </option>
+                )}
+              </For>
+            </select>
+          </label>
+        }>
+          <p class="warn-note">{moveBlocked()}</p>
+        </Show>
+        <p class="muted small">
+          This node is currently on {currentGateway() ? (currentGateway().kind === 'hub' ? 'the hub' : currentGateway().name) : 'no gateway'}.
+          The node's sync timer runs every five minutes, so the move starts within that window.
+        </p>
       </ConfirmDialog>
 
       <ConfirmDialog
