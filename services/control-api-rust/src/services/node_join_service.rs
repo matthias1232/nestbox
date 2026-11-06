@@ -229,6 +229,15 @@ struct AttachedGateway {
 /// on a machine that is not a node yet; it prints `NESTBOX_PUBKEY=<key>` (ADR 0057).
 pub const PREPARE_SCRIPT: &str = include_str!("node_join/prepare.sh");
 
+/// The gateway package: a machine that routes its own nodes (ADR 0072), not a runner node.
+pub const GATEWAY_PREPARE_SCRIPT: &str = include_str!("node_join/gateway/prepare.sh");
+
+/// The gateway apply half; it starts the overlay hub and the sync timer, never a runner.
+pub const GATEWAY_APPLY_SCRIPT: &str = include_str!("node_join/gateway/apply.sh");
+
+/// The compose a gateway runs: one overlay-hub container and nothing else.
+pub const GATEWAY_COMPOSE: &str = include_str!("node_join/gateway/compose.yml");
+
 /// The second half of an install: the tunnel, the egress lock and the node package. Run over SSH
 /// with the `NB_*` environment an answer from [`join_with_key`] produces (ADR 0057).
 pub const APPLY_SCRIPT: &str = include_str!("node_join/apply.sh");
@@ -593,12 +602,30 @@ pub async fn script(ctx: &ServiceContext, config: &Config, token: &str) -> Resul
         return Err(ApiError::not_found(ErrorCode::NODE_NOT_FOUND, "join link"));
     }
     let base = if config.public_url.is_empty() { config.overlay.control_url.clone() } else { config.public_url.clone() };
+    // A gateway gets the gateway package: its own prepare/apply halves and the compose that runs
+    // one overlay hub. Without this the one-liner installs an ordinary node (G12 measured it).
+    let role = settings_from_token(token)
+        .map(|settings| settings.role)
+        .unwrap_or(crate::domain::node::NodeRole::Sandbox);
+    let (prepare, apply, compose) = package_for(role);
+    let compose = if role == crate::domain::node::NodeRole::Gateway { compose } else { compose_text() };
     Ok(SCRIPT
         .replace("__CONTROL_URL__", &base)
         .replace("__TOKEN__", token)
-        .replace("__COMPOSE__", compose_text())
-        .replace("__PREPARE__", without_shebang(PREPARE_SCRIPT))
-        .replace("__APPLY__", without_shebang(APPLY_SCRIPT)))
+        .replace("__COMPOSE__", &compose)
+        .replace("__PREPARE__", without_shebang(prepare))
+        .replace("__APPLY__", without_shebang(apply)))
+}
+
+/// The three files a join line carries for a role: prepare half, apply half, compose.
+///
+/// A gateway runs its own package (ADR 0072); every other role runs the runner node package.
+fn package_for(role: crate::domain::node::NodeRole) -> (&'static str, &'static str, &'static str) {
+    if role == crate::domain::node::NodeRole::Gateway {
+        (GATEWAY_PREPARE_SCRIPT, GATEWAY_APPLY_SCRIPT, GATEWAY_COMPOSE)
+    } else {
+        (PREPARE_SCRIPT, APPLY_SCRIPT, "")
+    }
 }
 
 fn nonempty(value: &str) -> Option<String> {
@@ -1330,6 +1357,18 @@ mod tests {
         // The join script must not learn the private key's value into the request it sends.
         assert!(SCRIPT.contains("\"public_key\""));
         assert!(!SCRIPT.contains("private_key"));
+    }
+
+    #[test]
+    fn a_gateway_token_carries_the_gateway_package() {
+        use crate::domain::node::NodeRole;
+        let (prepare, apply, compose) = package_for(NodeRole::Gateway);
+        assert!(prepare.contains("gateway"));
+        assert!(!apply.contains("sandbox-runner"));
+        assert!(compose.contains("overlay-hub"));
+        let (prepare, apply, _) = package_for(NodeRole::Sandbox);
+        assert!(prepare.contains("Installing Docker"));
+        assert!(apply.contains("COMPOSE_PROFILES"));
     }
 
     fn settings() -> JoinSettings {
