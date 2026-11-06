@@ -5,12 +5,15 @@ library alone, in a container that never had a Docker socket.
 """
 from __future__ import annotations
 
+import asyncio
+import errno
 import io
 import os
 import shutil
 import struct
 import subprocess
 import tempfile
+import time
 import unittest
 
 from app import ssh_gateway
@@ -250,6 +253,88 @@ class RecordingStream:
 STAT = (0, b"81a4|10|1000|1000|1700000000|1700000000|1700000000|1\n", b"")
 
 
+class FakeExecIO(io.BytesIO):
+    """The hijacked socket of one `docker exec`, with canned framed output."""
+
+    def settimeout(self, _timeout: float | None) -> None:
+        return None  # `PtySocket` clears the timeout docker-py copies in
+
+    def shutdown(self, _how: int) -> None:
+        return None
+
+    def sendall(self, data: bytes) -> None:
+        self.write(data)
+
+    def recv(self, size: int) -> bytes:
+        return self.read(size)
+
+
+class FakeSandboxContainer:
+    """The three facts the door asks of a container."""
+
+    name = "nestbox-sandbox-demo"
+    id = "c0ffee"
+    status = "running"
+
+
+class FakeDockerClient:
+    """The Docker client as `get_container`, `_DockerShell` and `_ExecStream` use it.
+
+    It answers one exec with the framed stdout it was given, so a test can walk
+    the whole way from `sftp_factory` to "a command ran inside the sandbox"
+    without a Docker socket. Everything else the real client offers is absent on
+    purpose: a new call in the door fails here instead of passing silently.
+    """
+
+    def __init__(self, stdout: bytes = b"", code: int = 0) -> None:
+        self.api = self
+        self.containers = self
+        self.stdout = stdout
+        self.code = code
+        self.argv: list[tuple[str, list[str]]] = []
+
+    def get(self, _name: str) -> FakeSandboxContainer:
+        return FakeSandboxContainer()
+
+    def list(self, **_filters: object) -> list[FakeSandboxContainer]:
+        return []
+
+    def exec_create(self, container_id: str, argv: list[str], **_options: object) -> dict[str, str]:
+        self.argv.append((container_id, argv))
+        return {"Id": f"exec-{len(self.argv)}"}
+
+    def exec_start(self, _exec_id: str, socket: bool = True) -> FakeExecIO:
+        return FakeExecIO(frame(1, self.stdout))
+
+    def exec_inspect(self, _exec_id: str) -> dict[str, int]:
+        return {"ExitCode": self.code}
+
+
+class SftpTransportSeamTest(unittest.TestCase):
+    """The door's own transport, not a stand-in: `shell_for` and a fake client."""
+
+    def test_a_docker_sandbox_has_one_callable_transport(self) -> None:
+        client = FakeDockerClient(STAT[1])
+        shell = ssh_gateway.shell_for(client, FakeSandboxContainer())
+        info = ssh_gateway.SandboxFiles(shell).stat("/etc/hosts")
+
+        self.assertEqual(info.st_size, 10, "a file operation reached the sandbox")
+        container_id, argv = client.argv[0]
+        self.assertEqual(container_id, "c0ffee", "the command runs in the sandbox container")
+        self.assertEqual(argv[:4], ["sh", "-c", argv[2], "sh"])
+        self.assertIn("stat", argv[2])
+
+    def test_the_streaming_half_of_the_transport_is_reachable_next_to_run(self) -> None:
+        client = FakeDockerClient(STAT[1])
+        shell = ssh_gateway.shell_for(client, FakeSandboxContainer())
+        files = ssh_gateway.SandboxFiles(shell.run, shell.spawn)
+
+        self.assertEqual(files.stat("/etc/hosts").st_size, 10)
+        stream = files.open_stream("/etc/hosts", 0)
+        stream.close_stdin()
+        self.assertEqual(stream.wait()[0], 0)
+
+
 class SftpPathsTest(unittest.TestCase):
     def test_a_path_is_an_argument_and_never_part_of_the_script(self) -> None:
         run = RecordingRun({"stat": STAT})
@@ -311,14 +396,17 @@ class SftpReadTest(unittest.TestCase):
 
 
 class SftpWriteTest(unittest.TestCase):
-    def test_an_upload_streams_through_one_cat(self) -> None:
+    def test_an_upload_streams_through_one_positioned_dd(self) -> None:
         run = RecordingRun()
         handle = ssh_gateway._OpenFile(ssh_gateway.SandboxFiles(run), "/w", False, True, False)
         handle.write(b"abc")
         handle.write(b"def")
         handle.close()
 
-        self.assertEqual([argv[2] for argv, _ in run.calls], ['cat > "$1"'])
+        scripts = [argv[2] for argv, _ in run.calls]
+        self.assertEqual(len(scripts), 1, "both chunks go into one process")
+        self.assertTrue(scripts[0].startswith('dd of="$1"'), scripts[0])
+        self.assertIn("conv=notrunc", scripts[0], "an open without FXF_TRUNC must not truncate")
         stream = run.streams[0]
         self.assertEqual(stream.written, [b"abc", b"def"])
         self.assertTrue(stream.closed)
@@ -336,14 +424,29 @@ class SftpWriteTest(unittest.TestCase):
         written = [stdin for argv, stdin in run.calls if stdin is not None]
         self.assertEqual(written, [b"XY"])
 
-    def test_a_seek_forward_pads_with_zeros(self) -> None:
+    def test_a_jump_forward_is_refused_above_the_stated_limit(self) -> None:
         run = RecordingRun()
         handle = ssh_gateway._OpenFile(ssh_gateway.SandboxFiles(run), "/w", False, True, False)
-        handle.seek(3)
+        handle.write(b"start")
+        handle.seek(2 * ssh_gateway.MAX_WRITE_GAP)
+        with self.assertRaises(OSError) as raised:
+            handle.write(b"far away")
+        handle.close()
+
+        self.assertEqual(raised.exception.errno, errno.EFBIG)
+        self.assertIn("gap", str(raised.exception))
+        self.assertEqual(run.streams[0].written, [b"start"], "the gap was not padded in memory")
+
+    def test_a_jump_forward_within_the_limit_starts_a_stream_at_that_byte(self) -> None:
+        run = RecordingRun()
+        handle = ssh_gateway._OpenFile(ssh_gateway.SandboxFiles(run), "/w", False, True, False)
+        handle.write(b"ab")
+        handle.seek(5)
         handle.write(b"z")
         handle.close()
 
-        self.assertEqual(run.streams[0].written, [b"\x00\x00\x00", b"z"])
+        self.assertEqual(len(run.streams), 2, "the writer moved instead of buffering the hole")
+        self.assertEqual(run.streams[1].written, [b"\x00" * 5, b"z"])
 
     def test_a_reader_refuses_to_write_and_a_writer_refuses_to_read(self) -> None:
         files = ssh_gateway.SandboxFiles(RecordingRun())
@@ -418,6 +521,120 @@ class LocalStream:
     def wait(self) -> tuple[int, bytes, bytes]:
         out, err = self._process.communicate()
         return self._process.returncode, out, err
+
+
+class SftpFileBytesTest(unittest.TestCase):
+    """What the file itself holds, with the same transport on a local directory.
+
+    The commands are the ones the door runs, only the "inside the sandbox" part
+    is this host, so a byte-for-byte answer here is a byte-for-byte answer there.
+    """
+
+    def setUp(self) -> None:
+        self.root = tempfile.mkdtemp(prefix="nestbox-sftp-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.files = ssh_gateway.SandboxFiles(LocalShell())
+        self.path = os.path.join(self.root, "upload.bin")
+
+    def bytes_on_disk(self) -> bytes:
+        with open(self.path, "rb") as stream:
+            return stream.read()
+
+    def test_a_resumed_upload_keeps_the_prefix_byte_for_byte(self) -> None:
+        prefix = bytes(range(256)) * 400  # 102 400 bytes, the part that arrived
+        with open(self.path, "wb") as stream:
+            stream.write(prefix)
+
+        resumed = ssh_gateway._OpenFile(self.files, self.path, False, True, False)
+        resumed.seek(len(prefix) - 10)
+        resumed.write(b"RESUMED")
+        resumed.close()
+
+        got = self.bytes_on_disk()
+        self.assertEqual(len(got), len(prefix), "a resumed upload does not cut the file")
+        self.assertEqual(
+            got[: len(prefix) - 10], prefix[: len(prefix) - 10], "the prefix is unchanged, byte for byte"
+        )
+        self.assertEqual(got[len(prefix) - 10 :], b"RESUMED" + prefix[len(prefix) - 3 :])
+
+    def test_an_open_without_truncation_keeps_the_tail(self) -> None:
+        with open(self.path, "wb") as stream:
+            stream.write(b"AAAAAAAAAA")
+
+        handle = ssh_gateway._OpenFile(self.files, self.path, False, True, False)
+        handle.write(b"BB")
+        handle.close()
+
+        self.assertEqual(self.bytes_on_disk(), b"BBAAAAAAAA", "only FXF_TRUNC truncates")
+
+    def test_an_append_write_goes_to_the_end_whatever_offset_the_client_sent(self) -> None:
+        with open(self.path, "wb") as stream:
+            stream.write(b"HEAD")
+
+        handle = ssh_gateway._OpenFile(self.files, self.path, False, True, True)
+        handle.write(b"TAIL")  # FXF_APPEND, so the client's offset 0 means the end
+        handle.close()
+
+        self.assertEqual(self.bytes_on_disk(), b"HEADTAIL")
+
+    def test_a_write_behind_the_end_leaves_a_hole_of_the_right_size(self) -> None:
+        handle = ssh_gateway._OpenFile(self.files, self.path, False, True, False)
+        handle.seek(1000)
+        handle.write(b"END")
+        handle.close()
+
+        got = self.bytes_on_disk()
+        self.assertEqual(len(got), 1003)
+        self.assertEqual(got[:1000], b"\x00" * 1000, "the gap is a hole, and reads as zeros")
+        self.assertEqual(got[1000:], b"END")
+
+
+@unittest.skipUnless(asyncssh, "asyncssh is not installed here")
+class SftpFactoryTest(unittest.IsolatedAsyncioTestCase):
+    async def test_the_factory_of_the_door_reaches_the_sandbox_with_its_command(self) -> None:
+        client = FakeDockerClient(STAT[1])
+        factory = ssh_gateway.sftp_factory(client, "demo")
+
+        server = factory(object())  # the channel is not read on this path
+        attrs = await server.stat(b"/etc/hosts")
+
+        self.assertEqual(attrs.size, 10, "the SFTP server answered from the sandbox")
+        container_id, argv = client.argv[0]
+        self.assertEqual(container_id, "c0ffee")
+        self.assertIn("stat", argv[2], "one short command inside the sandbox")
+
+
+@unittest.skipUnless(asyncssh, "asyncssh is not installed here")
+class SftpLoopTest(unittest.IsolatedAsyncioTestCase):
+    async def test_a_slow_read_does_not_hold_the_event_loop(self) -> None:
+        class SlowFile:
+            """A read that blocks its thread, as `dd` does on a large file."""
+
+            def seek(self, _offset: int) -> None:
+                return None
+
+            def read(self, _size: int) -> bytes:
+                time.sleep(0.2)
+                return b"x"
+
+        server = ssh_gateway.sftp_server_class(ssh_gateway.SandboxFiles(RecordingRun()))(object())
+        order: list[str] = []
+
+        async def transfer() -> bytes:
+            data = await server.read(SlowFile(), 0, 1)
+            order.append("read")
+            return data
+
+        async def other_work() -> None:
+            for _ in range(4):
+                await asyncio.sleep(0.02)
+            order.append("ticks")
+
+        data, _ = await asyncio.gather(transfer(), other_work())
+        self.assertEqual(data, b"x")
+        self.assertEqual(
+            order, ["ticks", "read"], "the loop served another coroutine while the read was in a thread"
+        )
 
 
 @unittest.skipUnless(asyncssh, "asyncssh is not installed here")
