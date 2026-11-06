@@ -84,6 +84,7 @@ supersedes the old one and note the supersession in both files.
 | [0073](0073-data-lives-in-stores-on-a-node.md) | Data lives in stores on a node, and moving it is a job | Accepted |
 | [0074](0074-an-internal-destination-needs-an-explicit-decision.md) | An internal destination needs an explicit decision | Accepted |
 | [0075](0075-a-gateway-sandbox-presents-a-credential-at-the-proxy.md) | A gateway sandbox presents a credential at the proxy | Accepted |
+| [0076](0076-the-model-list-is-a-directory-with-origins.md) | The model list is a directory with origins, and a virtual model may mix them | Accepted |
 
 ## Writing a new ADR
 

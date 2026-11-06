@@ -56,7 +56,9 @@ the codebase where SQL appears.
 | `terminal_tabs.rs` | The named terminal tabs one user keeps in one sandbox: list, replace. Never content |
 | `login_rules.rs` | The per-sandbox `Sign-in (<agent>): <host>` rules that open an agent's own-account hosts: delete for a sandbox, insert one host, list the environments the restart loop walks |
 | `agent_activity.rs` | Whether a sandbox talked to a model in the last 30 seconds, from `telemetry_events` |
-| `model_grants.rs` | `model_grants`: list, one row, the grants that apply to a sandbox, insert, delete, the sandboxes a change reaches, and the owner/pack/status facts of one sandbox |
+| `model_grants.rs` | `model_grants`: list, one row, the grants that apply to a sandbox, insert, delete, the sandboxes a change reaches, and the owner/pack/status facts of one sandbox. Also `for_profile`/`delete_for_profile` for the two profile-delete paths, `update` for PATCH, and `set_upstream_gone` for the scan |
+| `provider_models.rs` | `provider_models`: list, one profile's rows, `offers`, `replace_for_profile` (a scan replaces only these rows) and the scan stamps on the profile (ADR 0076) |
+| `model_directory.rs` | The reads behind the directory and the access switch: `model_access`/`set_model_access`, `installed`, `sandboxes`, `grant_usage` (ADR 0076) |
 
 ## Reading the traffic log
 
@@ -125,7 +127,7 @@ Control Center stores (Wave 0): `inventory.rs` (B01), `search.rs` (B02), `model_
 `ui_tours_seen` is per user, so it takes the pool, not a tenant scope). Migration `0086_control_center.sql` adds
 `model_clusters`, `model_cluster_members`, `sandboxes.telemetry_mute_until`/`telemetry_mute_bodies_until` and `ui_tours_seen`.
 Migration `0091_user_preferences.sql` adds `user_preferences`, the per-person row `preferences.rs` reads and writes (A15).
-`model_clusters.rs` (B05): list/get/create/update/delete, `add_member` (upsert weight), `remove_member`, `members` (joins installs, nodes, provider profiles), `proxy_view` (takes a scope: the tables have RLS), `environment_of` (calls `nb_cluster_environment` on the pool: the one cross-tenant read the accounting proxy needs, migration 0087), `model_exists`, `install_model_key`.
+`model_clusters.rs` (B05): list/get/create/update/delete, `add_member` (upsert weight, position = next), `remove_member`, `members` (joins an install's node and profile, or the provider pair of an external member), `cluster_of_profile` (the delete guard of ADR 0076), `proxy_view` (takes a scope: the tables have RLS), `environment_of` (calls `nb_cluster_environment` on the pool: the one cross-tenant read the accounting proxy needs, migration 0087), `model_exists`, `install_model_key`.
 
 A `traffic_windows` row with `expires_at IS NULL` is an unlimited allow (migration `0078_workbox_control.sql`): no
 end date, not an unknown one. Every query that asks whether a window is in force therefore reads

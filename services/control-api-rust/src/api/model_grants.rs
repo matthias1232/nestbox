@@ -8,9 +8,12 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::api::principal::Auth;
-use crate::domain::model_grant::{EffectiveModel, ModelGrant, NewModelGrant};
+use crate::domain::model_grant::{
+    BulkRelease, EffectiveModel, ModelGrant, ModelGrantUpdate, NewModelGrant,
+};
 use crate::error::ApiError;
 use crate::services::model_grant_service;
+use crate::services::model_directory_service;
 use crate::state::AppState;
 
 /// Filters for the grant list.
@@ -58,6 +61,29 @@ pub async fn remove(
 ) -> Result<StatusCode, ApiError> {
     model_grant_service::remove(&state.services, &auth.principal, id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Change the decisions of one release (MP1 implements the body).
+pub async fn update(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<Uuid>,
+    Json(body): Json<ModelGrantUpdate>,
+) -> Result<Json<ModelGrant>, ApiError> {
+    let grant =
+        model_directory_service::update_grant(&state.services, &auth.principal, id, &body).await?;
+    Ok(Json(grant))
+}
+
+/// Release several models to several users at once (MP1 implements the body).
+pub async fn bulk(
+    State(state): State<AppState>,
+    auth: Auth,
+    Json(body): Json<BulkRelease>,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    let value =
+        model_directory_service::bulk_release(&state.services, &auth.principal, &body).await?;
+    Ok((StatusCode::CREATED, Json(value)))
 }
 
 /// The models one sandbox may use, after inheritance.

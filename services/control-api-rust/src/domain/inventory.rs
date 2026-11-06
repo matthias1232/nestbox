@@ -164,7 +164,9 @@ pub struct ClusterRow {
     pub cluster_id: Uuid,
     pub environment_id: Uuid,
     pub name: String,
-    pub model_key: String,
+    /// The catalogue key the members are installs of; `None` for a virtual
+    /// model that routes to providers or mixes models (ADR 0076).
+    pub model_key: Option<String>,
     pub strategy: String,
 }
 
@@ -728,7 +730,7 @@ mod tests {
             cluster_id,
             environment_id: e.environment_id,
             name: "x2".into(),
-            model_key: "deepseek".into(),
+            model_key: Some("deepseek".into()),
             strategy: "round_robin".into(),
         }];
         let root = build_tree(TreeView::Models, std::slice::from_ref(&e), &[], &[], &installs, &clusters);

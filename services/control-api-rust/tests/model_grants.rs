@@ -231,6 +231,8 @@ fn request(scope: &str, model_name: &str, provider_profile_id: Uuid) -> NewModel
         upstream_model: None,
         is_default: false,
         keep_warm: false,
+        auto_assign: true,
+        can_configure: true,
     }
 }
 

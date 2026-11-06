@@ -141,13 +141,31 @@ async fn overlay_ip(scope: &mut TenantScope<'_>, node_id: Uuid) -> Result<String
 /// Remove the profile an uninstall leaves behind.
 ///
 /// A profile that a sandbox still selects is not deleted silently: the caller
-/// checks for use first and refuses with `provider.in_use`. This function is the
-/// mechanical removal once that check has passed.
+/// checks for use first and refuses with `provider.in_use`. A profile that a
+/// cluster routes through is refused while it still carries releases, because
+/// deleting the cluster would otherwise take them with it (ADR 0076); the
+/// refusal names them. Every other profile keeps its old behaviour: its grants
+/// go with it.
 pub async fn delete_for_install(
     scope: &mut TenantScope<'_>,
     profile_id: Uuid,
 ) -> Result<(), ApiError> {
     ensure_not_in_use(scope, profile_id).await?;
+    let cluster = crate::store::postgres::model_clusters::cluster_of_profile(scope, profile_id)
+        .await
+        .map_err(ApiError::from)?;
+    if cluster.is_some() {
+        let grants = crate::store::postgres::model_grants::for_profile(scope, profile_id)
+            .await
+            .map_err(ApiError::from)?;
+        if !grants.is_empty() {
+            return Err(super::model_directory_service::grant_conflict(&grants));
+        }
+    } else {
+        crate::store::postgres::model_grants::delete_for_profile(scope, profile_id)
+            .await
+            .map_err(ApiError::from)?;
+    }
     store::delete(scope, profile_id).await.map_err(ApiError::from)
 }
 
@@ -318,8 +336,7 @@ pub async fn delete(
         .await
         .map_err(ApiError::from)?;
     let profile = store::get(&mut scope, id).await.map_err(ApiError::from)?;
-    ensure_not_in_use(&mut scope, id).await?;
-    store::delete(&mut scope, id).await.map_err(ApiError::from)?;
+    delete_for_install(&mut scope, id).await?;
     crate::store::postgres::audit::record(
         &mut scope,
         crate::store::postgres::audit::NewAuditEvent {

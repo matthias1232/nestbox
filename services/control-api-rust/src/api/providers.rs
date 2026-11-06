@@ -35,6 +35,21 @@ pub async fn probe_all(
     Ok(Json(serde_json::json!({ "items": items })))
 }
 
+/// Ask every profile what models it offers and store the answer (ADR 0076).
+///
+/// Separate from `probe-all`, which asks whether a profile answers at all. A
+/// scan replaces the profile's `provider_models`; it never removes a catalogue
+/// entry (ADR 0019). MS1 fills the body; the route is registered so the console
+/// and the schedule have a stable path.
+pub async fn scan(
+    State(state): State<AppState>,
+    auth: Auth,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    crate::services::model_directory_service::scan_providers(&state.services, &auth.principal)
+        .await?;
+    Ok(Json(serde_json::json!({ "scanned": true })))
+}
+
 /// One provider profile.
 pub async fn get(
     State(state): State<AppState>,

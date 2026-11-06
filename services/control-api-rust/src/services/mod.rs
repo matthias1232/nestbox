@@ -35,6 +35,7 @@ pub mod media_service;
 pub mod metrics_service;
 pub mod model_bulk_service;
 pub mod model_cluster_service;
+pub mod model_directory_service;
 pub mod model_grant_service;
 pub mod model_readiness_service;
 pub mod model_service;

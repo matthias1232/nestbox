@@ -103,7 +103,10 @@ Control Center (Wave 0; contracts C3-C13 of the plan):
 | `model_cluster.rs` | `ModelCluster`, `ClusterMember`, `ClusterStrategy` (`as_str`/`parse`) |
 | `search.rs` | `SearchKind`, `SearchHit`, `SearchParams`, `score`, `score_with_id`, `like_pattern`, `console_path` |
 | `inventory.rs` | `TreeView`, `TreeNode`, `TreeCounts`, `PlacementRow` and the pure `build_tree` (B01 fills it) |
-| `model_cluster.rs` | `ModelCluster`, `ClusterMember`, `ClusterStrategy` (`as_str`/`parse`), `validate_name`, `healthy_count` |
+| `model_cluster.rs` | `ModelCluster`, `ClusterMember` (an install or a provider pair, with `id` and `position`), `ClusterStrategy` (`as_str`/`parse`), `validate_name`, `validate_member_source`, `validate_position`, `healthy_count` |
+| `model_directory.rs` | The directory row: `ModelOrigin` (external, local, virtual, catalog), `DirectoryState`, `DirectoryModel`, `GrantUsage`, `DirectoryFilter`/`validate_query`, the access switch (`ModelAccess`, `ModelAccessUpdate`) and the preview (`ModelAccessPreview`, `SandboxModelLoss`) (ADR 0076) |
+| `model_grant.rs` | `ModelGrant` (with `auto_assign`, `can_configure`, `upstream_gone_at`), `NewModelGrant`, `ModelGrantUpdate`, `BulkRelease` with their validators, and `effective` (ADR 0056, ADR 0076) |
+| `provider_model.rs` | One model id a provider profile reported at its last scan, and `validate_model_id` (ADR 0076) |
 | `search.rs` | `SearchKind`, `SearchHit`, `SearchParams` |
 | `alerts.rs` | `AlertView` and `alert_id` (stable digest of sandbox, host, port) |
 | `search.rs` | `SearchKind`, `SearchHit`, `SearchParams` |

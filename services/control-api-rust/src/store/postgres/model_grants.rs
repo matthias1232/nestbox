@@ -16,7 +16,7 @@ use crate::error::StoreError;
 /// a mapping that guessed.
 const GRANT_COLUMNS: &str =
     "id, scope, user_id, sandbox_id, model_name, provider_profile_id, upstream_model, \
-     is_default, keep_warm, created_at";
+     is_default, keep_warm, auto_assign, can_configure, upstream_gone_at, created_at";
 
 /// Map one row to a grant.
 fn row_to_grant(row: &sqlx::postgres::PgRow) -> Result<ModelGrant, StoreError> {
@@ -30,6 +30,9 @@ fn row_to_grant(row: &sqlx::postgres::PgRow) -> Result<ModelGrant, StoreError> {
         upstream_model: row.try_get("upstream_model")?,
         is_default: row.try_get("is_default")?,
         keep_warm: row.try_get("keep_warm")?,
+        auto_assign: row.try_get("auto_assign")?,
+        can_configure: row.try_get("can_configure")?,
+        upstream_gone_at: row.try_get("upstream_gone_at")?,
         created_at: row.try_get("created_at")?,
     })
 }
@@ -114,8 +117,8 @@ pub async fn insert(
     let sql = format!(
         "INSERT INTO model_grants
             (environment_id, scope, user_id, sandbox_id, model_name, provider_profile_id,
-             upstream_model, is_default, keep_warm, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+             upstream_model, is_default, keep_warm, auto_assign, can_configure, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
          RETURNING {GRANT_COLUMNS}"
     );
     let row = sqlx::query(&sql)
@@ -128,6 +131,8 @@ pub async fn insert(
         .bind(&new.upstream_model)
         .bind(new.is_default)
         .bind(new.keep_warm)
+        .bind(new.auto_assign)
+        .bind(new.can_configure)
         .bind(created_by)
         .fetch_one(scope.connection())
         .await?;
@@ -151,6 +156,106 @@ pub async fn delete(
         Some(row) => Ok(Some(row_to_grant(&row)?)),
         None => Ok(None),
     }
+}
+
+/// Every grant that names one provider profile.
+///
+/// A profile delete used to take these rows with it. The cluster path refuses
+/// instead and names them; the ordinary profile path still removes them.
+pub async fn for_profile(
+    scope: &mut TenantScope<'_>,
+    provider_profile_id: Uuid,
+) -> Result<Vec<ModelGrant>, StoreError> {
+    let sql = format!(
+        "SELECT {GRANT_COLUMNS} FROM model_grants
+          WHERE environment_id = $1 AND provider_profile_id = $2
+          ORDER BY model_name"
+    );
+    let rows = sqlx::query(&sql)
+        .bind(scope.environment_id())
+        .bind(provider_profile_id)
+        .fetch_all(scope.connection())
+        .await?;
+    rows.iter().map(row_to_grant).collect()
+}
+
+/// Remove every grant of one profile, keeping the old delete behaviour for
+/// profiles that are not a cluster's (ADR 0076).
+pub async fn delete_for_profile(
+    scope: &mut TenantScope<'_>,
+    provider_profile_id: Uuid,
+) -> Result<u64, StoreError> {
+    let affected = sqlx::query(
+        "DELETE FROM model_grants
+          WHERE environment_id = $1 AND provider_profile_id = $2",
+    )
+    .bind(scope.environment_id())
+    .bind(provider_profile_id)
+    .execute(scope.connection())
+    .await?
+    .rows_affected();
+    Ok(affected)
+}
+
+/// Change the decisions of one grant; absent fields stay as they are.
+///
+/// The profile repoint is all-or-nothing with the upstream id: a profile alone
+/// would keep the old model name at a new provider.
+pub async fn update(
+    scope: &mut TenantScope<'_>,
+    id: Uuid,
+    change: &crate::domain::model_grant::ModelGrantUpdate,
+) -> Result<Option<ModelGrant>, StoreError> {
+    let sql = format!(
+        "UPDATE model_grants SET
+             is_default = COALESCE($3, is_default),
+             keep_warm = COALESCE($4, keep_warm),
+             auto_assign = COALESCE($5, auto_assign),
+             can_configure = COALESCE($6, can_configure),
+             provider_profile_id = COALESCE($7, provider_profile_id),
+             upstream_model = CASE WHEN $8::text IS NULL THEN upstream_model ELSE $8 END
+          WHERE environment_id = $1 AND id = $2
+          RETURNING {GRANT_COLUMNS}"
+    );
+    let row = sqlx::query(&sql)
+        .bind(scope.environment_id())
+        .bind(id)
+        .bind(change.is_default)
+        .bind(change.keep_warm)
+        .bind(change.auto_assign)
+        .bind(change.can_configure)
+        .bind(change.provider_profile_id)
+        .bind(change.upstream_model.as_deref())
+        .fetch_optional(scope.connection())
+        .await?;
+    match row {
+        Some(row) => Ok(Some(row_to_grant(&row)?)),
+        None => Ok(None),
+    }
+}
+
+/// Mark grants whose upstream stopped offering the model, and clear the stamp
+/// when a scan offers it again.
+pub async fn set_upstream_gone(
+    scope: &mut TenantScope<'_>,
+    provider_profile_id: Uuid,
+    model_id: &str,
+    gone: bool,
+) -> Result<u64, StoreError> {
+    let affected = sqlx::query(
+        "UPDATE model_grants
+            SET upstream_gone_at = CASE WHEN $4 THEN now() ELSE NULL END
+          WHERE environment_id = $1 AND provider_profile_id = $2
+            AND COALESCE(upstream_model, model_name) = $3",
+    )
+    .bind(scope.environment_id())
+    .bind(provider_profile_id)
+    .bind(model_id)
+    .bind(gone)
+    .execute(scope.connection())
+    .await?
+    .rows_affected();
+    Ok(affected)
 }
 
 /// The sandboxes a grant change reaches: an environment grant reaches all of
