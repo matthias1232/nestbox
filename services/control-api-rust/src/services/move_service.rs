@@ -121,11 +121,12 @@ pub fn repository_url(config: &Config, access: &RepositoryAccess) -> String {
 ///
 /// Writing the line into the server's htpasswd file happens here as well: the server has no
 /// administration API, so the control plane is the only place that can turn a vault value
-/// into a user it accepts.
+/// into a user it accepts. `created_by` names the person who started the work, or `None` for
+/// scheduled snapshots, where no user asked for the credential (ADR 0049 amendment).
 pub(crate) async fn repository_access(
     ctx: &ServiceContext,
     environment_id: Uuid,
-    created_by: Uuid,
+    created_by: Option<Uuid>,
 ) -> Result<RepositoryAccess, ApiError> {
     let name = "restic-access";
     let password = match secret_service::reveal(ctx, environment_id, name).await {
@@ -206,6 +207,56 @@ fn sha1_base64(password: &str) -> String {
     use base64::Engine;
     use sha1::Digest;
     base64::engine::general_purpose::STANDARD.encode(sha1::Sha1::digest(password.as_bytes()))
+}
+
+/// How long a move waits for the snapshot server to accept a credential it has just been given.
+///
+/// The server re-reads its htpasswd file within thirty seconds (ADR 0049 amendment), so the
+/// first snapshot of a data center can be refused once. Waiting here is what keeps that from
+/// becoming a failed move and a manual restart.
+const SNAPSHOT_CREDENTIAL_WAIT: std::time::Duration = std::time::Duration::from_secs(35);
+
+/// The pause between two attempts while the server has not read the new credential.
+const SNAPSHOT_CREDENTIAL_PAUSE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether the snapshot server refused the credential rather than the snapshot itself.
+///
+/// The runner reports restic's last error line, and restic says `401 Unauthorized` while the
+/// server has not read the credential. Any other failure is not waited out: a full disk or a
+/// missing folder will not fix itself in half a minute.
+fn credential_not_yet_read(error: &crate::runtime::RuntimeError) -> bool {
+    let message = error.to_string();
+    message.contains("401") || message.to_ascii_lowercase().contains("unauthorized")
+}
+
+/// Snapshot one root, waiting out a credential the snapshot server has not read yet.
+///
+/// A retry is safe: `restic backup` is additive, and a refused request wrote nothing. Only a
+/// credential refusal is retried; every other error reaches the caller at once. The wait is
+/// bounded, so a genuinely wrong credential fails the move instead of hanging it (A20).
+async fn snapshot_with_credential_wait(
+    runtime: &dyn crate::runtime::RuntimeAdapter,
+    repo: &str,
+    password: &str,
+    path: &str,
+    tags: &[String],
+) -> Result<crate::domain::runtime::SnapshotFact, crate::runtime::RuntimeError> {
+    let started = std::time::Instant::now();
+    loop {
+        match runtime.snapshot_backup(repo, password, path, tags).await {
+            Err(error)
+                if credential_not_yet_read(&error)
+                    && started.elapsed() < SNAPSHOT_CREDENTIAL_WAIT =>
+            {
+                tracing::info!(
+                    path = path,
+                    "the snapshot server has not read the new credential yet; waiting"
+                );
+                tokio::time::sleep(SNAPSHOT_CREDENTIAL_PAUSE).await;
+            }
+            other => return other,
+        }
+    }
 }
 
 /// A root can only move with a sandbox that is its sole user.
@@ -366,7 +417,7 @@ pub(crate) async fn repository_password(
     secret_service::put_system(
         ctx,
         principal.environment_id,
-        principal.user_id,
+        Some(principal.user_id),
         name,
         "password",
         &fresh,
@@ -760,7 +811,7 @@ async fn begin(
     // failure stops the move here, where the caller still sees it, not at its first snapshot.
     // The row exists already, so a failure settles it as failed instead of leaving it
     // "running" and locking the sandbox out of the next attempt.
-    let access = match repository_access(ctx, principal.environment_id, principal.user_id).await {
+    let access = match repository_access(ctx, principal.environment_id, Some(principal.user_id)).await {
         Ok(access) => access,
         Err(error) => {
             let trace = Trace {
@@ -942,8 +993,7 @@ async fn run(ctx: &ServiceContext, router: &RuntimeRouter, principal: &Principal
         }
         for (_, path) in job.roots.iter().filter(|_| !job.recover) {
             note(ctx, trace, "snapshot", path).await;
-            let fact = source
-                .snapshot_backup(&job.repo, &password, path, &tags)
+            let fact = snapshot_with_credential_wait(source.as_ref(), &job.repo, &password, path, &tags)
                 .await
                 .map_err(|e| {
                     (
@@ -963,8 +1013,7 @@ async fn run(ctx: &ServiceContext, router: &RuntimeRouter, principal: &Principal
         }
         for (_, path) in job.roots.iter().filter(|_| !job.recover) {
             note(ctx, trace, "delta", path).await;
-            let fact = source
-                .snapshot_backup(&job.repo, &password, path, &tags)
+            let fact = snapshot_with_credential_wait(source.as_ref(), &job.repo, &password, path, &tags)
                 .await
                 .map_err(|e| {
                     (
@@ -1510,6 +1559,23 @@ mod tests {
         );
         assert!(body.contains(&format!("{first}:{{SHA}}{}", sha1_base64("cccc"))));
         assert!(body.contains(&format!("{second}:{{SHA}}{}", sha1_base64("bbbb"))));
+    }
+
+    #[test]
+    fn only_a_credential_refusal_is_waited_out() {
+        use crate::runtime::RuntimeError;
+        assert!(credential_not_yet_read(&RuntimeError::Rejected(
+            "restic failed: Fatal: unable to open repository at rest:http://x: 401 Unauthorized".into()
+        )));
+        assert!(credential_not_yet_read(&RuntimeError::Rejected(
+            "the snapshot server said Unauthorized".into()
+        )));
+        assert!(!credential_not_yet_read(&RuntimeError::Rejected(
+            "restic failed: unable to create lock file: permission denied".into()
+        )));
+        assert!(!credential_not_yet_read(&RuntimeError::Unavailable(
+            "connection refused".into()
+        )));
     }
 }
 

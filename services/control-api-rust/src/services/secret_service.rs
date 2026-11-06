@@ -67,7 +67,7 @@ pub async fn put(
         .map_err(|error| ApiError::validation(error.message()))?;
 
     let mut scope = TenantScope::begin_for(&ctx.pool, principal).await.map_err(ApiError::from)?;
-    let meta = store::upsert(&mut scope, name, kind, &ciphertext, &nonce, &vault::last4(value), principal.user_id)
+    let meta = store::upsert(&mut scope, name, kind, &ciphertext, &nonce, &vault::last4(value), Some(principal.user_id))
         .await
         .map_err(ApiError::from)?;
     crate::store::postgres::audit::record(
@@ -89,13 +89,14 @@ pub async fn put(
     Ok(meta)
 }
 
-/// Store a value on the control plane's own initiative (a joined node's token). Same sealing and
-/// the same table as `put`; the difference is that no caller is asked for a permission, because
-/// the caller is the join flow that already proved a one-time token.
+/// Store a value on the control plane's own initiative (a joined node's token, a data center's
+/// repository credential). Same sealing and the same table as `put`; the difference is that no
+/// caller is asked for a permission, because the caller is system work that already proved its
+/// right, and `created_by` is `None` when no person asked for it.
 pub async fn put_system(
     ctx: &ServiceContext,
     environment_id: Uuid,
-    created_by: Uuid,
+    created_by: Option<Uuid>,
     name: &str,
     kind: &str,
     value: &str,

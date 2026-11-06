@@ -4,6 +4,10 @@
 //! loses minutes and not the work, and so the last move home has little left to send. Pruning runs
 //! where the snapshot server's files are, because the server is append-only and no node may delete.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -47,35 +51,98 @@ pub fn due(last: Option<DateTime<Utc>>, now: DateTime<Utc>, interval_minutes: i6
 /// written with the existing `set_usage`. A node that does not answer is skipped and tried
 /// again next pass; a root that has never been measured is due at once. Returns how many
 /// numbers were written (A14).
+///
+/// Row-level security hides every folder outside the scope a transaction carries, so the pass
+/// walks the data centers and opens one scope per environment, the way `policies::due_rules`
+/// does. Reading `persistent_roots` through the bare pool, as this did, saw no rows at all
+/// under the application role.
 pub async fn measure(ctx: &ServiceContext, interval_minutes: i64) -> Result<usize, ApiError> {
-    let rows: Vec<(Uuid, Uuid, Uuid, String, Option<DateTime<Utc>>)> = sqlx::query_as(
-        "SELECT id, environment_id, node_id, host_path, measured_at
-           FROM persistent_roots WHERE archived_at IS NULL",
-    )
-    .fetch_all(&ctx.pool)
-    .await
-    .map_err(db)?;
+    let environments: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM environments ORDER BY created_at, id")
+            .fetch_all(&ctx.pool)
+            .await
+            .map_err(db)?;
     let now = Utc::now();
     let mut measured = 0;
-    for (id, environment_id, node_id, path, last) in rows {
-        if !due(last, now, interval_minutes) {
-            continue;
-        }
-        let Ok(fact) = ctx.runtime_for(node_id).root_usage(&path).await else {
-            continue;
+    for environment_id in environments {
+        // Read the due list under the tenant scope, then close it: `du` runs on the node and
+        // must not hold a database transaction open.
+        let rows: Vec<(Uuid, Uuid, String, Option<DateTime<Utc>>)> = {
+            let mut scope = TenantScope::begin(&ctx.pool, environment_id)
+                .await
+                .map_err(ApiError::from)?;
+            let rows = sqlx::query_as(
+                "SELECT id, node_id, host_path, measured_at
+                   FROM persistent_roots
+                  WHERE environment_id = $1 AND archived_at IS NULL",
+            )
+            .bind(scope.environment_id())
+            .fetch_all(scope.connection())
+            .await
+            .map_err(db)?;
+            scope.commit().await.map_err(ApiError::from)?;
+            rows
         };
-        let mut scope = TenantScope::begin(&ctx.pool, environment_id)
-            .await
-            .map_err(ApiError::from)?;
-        if roots_store::set_usage(&mut scope, id, fact.bytes)
-            .await
-            .is_ok()
-        {
-            measured += 1;
+        for (id, node_id, path, last) in rows {
+            if !due(last, now, interval_minutes) {
+                continue;
+            }
+            let Ok(fact) = ctx.runtime_for(node_id).root_usage(&path).await else {
+                continue;
+            };
+            let mut scope = TenantScope::begin(&ctx.pool, environment_id)
+                .await
+                .map_err(ApiError::from)?;
+            if roots_store::set_usage(&mut scope, id, fact.bytes)
+                .await
+                .is_ok()
+            {
+                measured += 1;
+            }
+            scope.commit().await.map_err(ApiError::from)?;
         }
-        scope.commit().await.map_err(ApiError::from)?;
     }
     Ok(measured)
+}
+
+/// One hour: how often a skipped root may repeat its warning.
+const SKIPPED_WARN_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
+/// When each root last produced a "scheduled snapshot was skipped" warning.
+static SKIPPED_WARNED: OnceLock<Mutex<HashMap<Uuid, Instant>>> = OnceLock::new();
+
+/// Whether a root is due for its next skipped-snapshot warning.
+fn warn_due(last: Option<Instant>, now: Instant) -> bool {
+    match last {
+        None => true,
+        Some(last) => now.duration_since(last) >= SKIPPED_WARN_INTERVAL,
+    }
+}
+
+/// Say that a scheduled snapshot did not happen, at most once an hour per root.
+///
+/// A folder on a node that is off would otherwise write the same warning every fifteen minutes,
+/// and a warning that repeats is one an operator stops reading. The key is the root, so one
+/// silent folder does not hide another one's failure.
+fn warn_skipped(root: Uuid, environment_id: Uuid, reason: &str) {
+    let seen = SKIPPED_WARNED.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut seen = seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let now = Instant::now();
+    if !warn_due(seen.get(&root).copied(), now) {
+        return;
+    }
+    seen.insert(root, now);
+    // Folders that were archived or deleted never warn again; drop their entries so the map
+    // cannot grow with every root that once existed.
+    if seen.len() > 1024 {
+        seen.retain(|_, at| now.duration_since(*at) < SKIPPED_WARN_INTERVAL);
+    }
+    tracing::warn!(
+        root = %root,
+        environment = %environment_id,
+        reason = %reason,
+        "a scheduled snapshot was skipped"
+    );
 }
 
 /// One row of `nb_snapshot_candidates()`: the folder, its tenant, its node, the path on that
@@ -109,11 +176,14 @@ pub async fn tick(
         }
         let adapter = router.for_node(Some(node_id));
         let Ok(password) = system_password(ctx, environment_id).await else {
+            warn_skipped(root, environment_id, "the repository password is not in the vault");
             continue;
         };
         // The server's own credential, from the vault, on every pass: a rotated value is
-        // picked up by the next snapshot instead of waiting for a restart.
-        let Ok(access) = repository_access(ctx, environment_id, Uuid::nil()).await else {
+        // picked up by the next snapshot instead of waiting for a restart. A data center that
+        // has none gets one here; no user asked for it, so `created_by` stays empty.
+        let Ok(access) = repository_access(ctx, environment_id, None).await else {
+            warn_skipped(root, environment_id, "the snapshot credential could not be made");
             continue;
         };
         let repo = repository_url(config, &access);
@@ -134,7 +204,11 @@ pub async fn tick(
                 taken += 1;
             }
             Err(error) => {
-                tracing::debug!(root = %root, error = %error, "a scheduled snapshot was skipped")
+                warn_skipped(
+                    root,
+                    environment_id,
+                    &format!("the node could not snapshot it: {error}"),
+                )
             }
         }
     }
@@ -259,7 +333,7 @@ pub async fn restore_into_new_root(
     .await?;
 
     let password = repository_password(ctx, principal).await?;
-    let access = repository_access(ctx, principal.environment_id, principal.user_id).await?;
+    let access = repository_access(ctx, principal.environment_id, Some(principal.user_id)).await?;
     let repo = repository_url(config, &access);
     match ctx
         .runtime_for(source.node_id)
@@ -335,5 +409,14 @@ mod tests {
         assert!(due(None, now, 15));
         assert!(!due(Some(now - chrono::Duration::minutes(5)), now, 15));
         assert!(due(Some(now - chrono::Duration::minutes(15)), now, 15));
+    }
+
+    #[test]
+    fn a_skipped_root_warns_at_most_once_an_hour() {
+        let now = Instant::now();
+        assert!(warn_due(None, now));
+        assert!(!warn_due(Some(now), now));
+        assert!(!warn_due(Some(now - Duration::from_secs(3599)), now));
+        assert!(warn_due(Some(now - Duration::from_secs(3600)), now));
     }
 }

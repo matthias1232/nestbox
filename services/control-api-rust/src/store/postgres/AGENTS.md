@@ -149,4 +149,4 @@ test in `tests/control_center.rs` holds them to it.
 | `presence.rs` | Open sessions (`sandbox_sessions`) as presence: who is in which terminal tab |
 | `privacy.rs` | Privacy settings and incidents (`0056_privacy_layer.sql`). |
 | `proxies.rs` | The exit proxy catalogue. |
-| `vault.rs` | Stored secrets: ciphertext in, metadata out. The value never leaves this layer |
+| `vault.rs` | Stored secrets: ciphertext in, metadata out. The value never leaves this layer; `upsert` takes `created_by: Option<Uuid>`, `None` for a secret the control plane made without a user |

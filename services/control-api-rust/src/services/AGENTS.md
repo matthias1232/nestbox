@@ -96,7 +96,7 @@ that push (ADR 0053).
 | `mcp_service.rs` | Registry validation, attachments, discovery from inside the sandbox, and the agent-config rewrite an attach/detach triggers |
 | `media_service.rs` | Media settings, the effective model per sandbox, the provider call, renders and their assets; `sandbox_environment` answers the data center a named sandbox lives in (one → use it, two → 409, none → 404, function missing → the single-data-center fallback), which is the tenant for every appliance-side caller that has no principal |
 | `persist_service.rs` | Persistent roots: derived host paths, mounts, the one-read-write rule, honest usage; the archived list and `restore_archived` (un-hide, data untouched) |
-| `snapshot_service.rs` | Scheduled restic snapshots, the fifteen-minute `measure` pass that asks each root's own node for `du`, and `restore_into_new_root`; pruning stays on the runner that holds the repository |
+| `snapshot_service.rs` | Scheduled restic snapshots, the fifteen-minute `measure` pass that asks each root's own node for `du` after opening one tenant scope per data center (row-level security hides it otherwise), and `restore_into_new_root`; pruning stays on the runner that holds the repository |
 | `backup_service.rs` | Backup, restore and delete of a root's archive; every call names the root's or backup's node, never "the local runner" (A14) |
 | `node_join_service.rs` | Join tokens, the join script, overlay addresses, the hub's peer list, the sync loop; a node delete is refused while a folder on it changed after its last snapshot |
 | `node_ops_service.rs` | `summary` (node + load + installs + images + tunnel + its roots), `drain` (move or stop every sandbox and optionally archive the folders no sandbox mounts, job `NodeDrain`) and `quick`; `drain` and `quick` also take `&Config` (B07) |
@@ -373,7 +373,7 @@ uses to find it.
 | `node_join/` | The three scripts (`join.sh`, `prepare.sh`, `apply.sh`) and the compose file a joined node runs (embedded with `include_str!`) |
 | `image_sync_service.rs` | Image assignments, the images x nodes matrix, the pull loop |
 | `move_service.rs` | Moving a sandbox and its folders to another node with restic snapshots; the preflight that says whether it can work (including a missing image and insufficient RAM on the target), the `sandbox_move` job that wraps the move, the rollback after a failed cutover, and the model warm-up on the target |
-| `move_service.rs` | Moving a sandbox and its folders to another node with restic snapshots; the preflight that says whether it can work, the rollback after a failed cutover, and the model warm-up on the target. `repository_access` reads (or makes) the data center's credential in the vault and writes its line into the snapshot server's htpasswd file; the URL handed to the runner carries it, and nothing else does |
+| `move_service.rs` | Moving a sandbox and its folders to another node with restic snapshots; the preflight that says whether it can work, the rollback after a failed cutover, and the model warm-up on the target. `repository_access` reads (or makes) the data center's credential in the vault and writes its line into the snapshot server's htpasswd file; the URL handed to the runner carries it, and nothing else does. The snapshot step waits out a 401 for up to 35 s, because the server re-reads that file late (ADR 0049 amendment) |
 | `provision_service.rs` | Provider accounts, renting machines, the budget, the reaper |
 
 ## Workbox control (ADR 0052-0057)
@@ -468,8 +468,8 @@ Control Center services (Wave 0 stubs returning `ApiError::internal("not built: 
 | `privacy_service.rs` | Content privacy (DLP) for sandbox chat content. |
 | `proxy_service.rs` | The exit proxy catalogue, and choosing one. |
 | `rule_bulk_service.rs` | Turning a period of observation into rule drafts in one step (ADR 0053). |
-| `secret_service.rs` | The secret store: keys typed into the console, kept encrypted, never shown again. |
-| `snapshot_service.rs` | Snapshots on a timer, and clearing out old ones (ADR 0049). Each pass builds the repository URL from the data center's vault credential, so a rotated value is used by the next snapshot |
+| `secret_service.rs` | The secret store: keys typed into the console, kept encrypted, never shown again. `put_system` stores a value the control plane makes on its own initiative, with `created_by: None` when no user asked for it (a data center's repository credential, a node's token) |
+| `snapshot_service.rs` | Snapshots on a timer, and clearing out old ones (ADR 0049). `measure` walks the data centers and opens one tenant scope per environment, because row-level security hides every folder outside a scope; a skipped root logs one `warn` per hour. Each pass builds the repository URL from the data center's vault credential, so a rotated value is used by the next snapshot, and makes the credential when the data center has none |
 | `user_service.rs` | Users: who may sign in, with what role, in this environment. |
 
 ## The display of a desktop sandbox
