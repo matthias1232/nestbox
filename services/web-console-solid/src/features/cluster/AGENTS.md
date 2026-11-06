@@ -1,8 +1,12 @@
-# cluster/ — gateways, supervisors, and the graph
+# cluster/ — OpenShell gateways, supervisors, and the graph
 
 ## Purpose
 
-Show where workloads run and whether the control plane and the gateway agree.
+Show where workloads run and whether the control plane and the OpenShell gateway agree.
+
+This page is about the **NVIDIA OpenShell gateway** that hosts sandboxes. The nodes that hub
+other nodes are network gateways under Setup › Gateways (ADR 0072); every user-visible
+"gateway" here names the OpenShell one so the two are never confused.
 
 ## What it must make obvious
 
@@ -34,4 +38,4 @@ a permanent answer is a draft under Policies (ADR 0011).
 
 | File | Responsibility |
 |---|---|
-| `ClusterPage.jsx` | Gateways, sync, supervisors, topology drawn by `TopologyCanvas` (traffic window switch, side panel with Allow 15/30/60 on a refused destination) |
+| `ClusterPage.jsx` | OpenShell gateways, sync, supervisors, topology drawn by `TopologyCanvas` (traffic window switch, side panel with Allow 15/30/60 on a refused destination) |

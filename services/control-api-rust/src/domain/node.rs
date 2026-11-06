@@ -85,6 +85,156 @@ impl NodeStatus {
     }
 }
 
+/// What a node is allowed to run (ADR 0072).
+///
+/// The role is deliberately about purpose, not about a package list: a gateway runs no
+/// sandboxes and no models, a model node runs models but no sandboxes, and `all` is the
+/// machine that runs both (the local node today). `nb_node_usable` mirrors this table in SQL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeRole {
+    Sandbox,
+    Model,
+    Gateway,
+    All,
+}
+
+/// What a placement asks a node to run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodePurpose {
+    Sandbox,
+    Model,
+}
+
+impl NodeRole {
+    /// The wire spelling stored in `nodes.role`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sandbox => "sandbox",
+            Self::Model => "model",
+            Self::Gateway => "gateway",
+            Self::All => "all",
+        }
+    }
+
+    /// Parse the stored spelling.
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "sandbox" => Self::Sandbox,
+            "model" => Self::Model,
+            "gateway" => Self::Gateway,
+            "all" => Self::All,
+            _ => return None,
+        })
+    }
+
+    /// Whether this role may run `purpose`.
+    pub fn allows(self, purpose: NodePurpose) -> bool {
+        match (self, purpose) {
+            (Self::All, _) => true,
+            (Self::Sandbox, NodePurpose::Sandbox) => true,
+            (Self::Model, NodePurpose::Model) => true,
+            _ => false,
+        }
+    }
+}
+
+/// How a node reaches its gateway.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeAttachment {
+    /// The node has a WireGuard tunnel to its gateway.
+    Wireguard,
+    /// The node is in the gateway's LAN and has no tunnel; its runner is reached directly.
+    Lan,
+}
+
+impl NodeAttachment {
+    /// The wire spelling stored in `nodes.attach`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Wireguard => "wireguard",
+            Self::Lan => "lan",
+        }
+    }
+
+    /// Parse the stored spelling.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "wireguard" => Some(Self::Wireguard),
+            "lan" => Some(Self::Lan),
+            _ => None,
+        }
+    }
+
+    /// Whether the node has a WireGuard tunnel at all.
+    pub fn uses_tunnel(self) -> bool {
+        self == Self::Wireguard
+    }
+}
+
+/// Who opens the WireGuard connection (ADR 0072).
+///
+/// A field, not a side effect of the install path: the node behind NAT dials, and a node
+/// with an open UDP port can be dialled by its gateway. Both installers render the same
+/// values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DialDirection {
+    /// The node writes `Endpoint` and `PersistentKeepalive`; the gateway learns its address.
+    NodeDials,
+    /// The gateway writes `Endpoint` and `PersistentKeepalive`; the node only listens.
+    GatewayDials,
+}
+
+impl DialDirection {
+    /// The wire spelling stored in `nodes.dial_direction`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NodeDials => "node_dials",
+            Self::GatewayDials => "gateway_dials",
+        }
+    }
+
+    /// Parse the stored spelling.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "node_dials" => Some(Self::NodeDials),
+            "gateway_dials" => Some(Self::GatewayDials),
+            _ => None,
+        }
+    }
+}
+
+/// How an administrator reaches a node's SSH daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SshPath {
+    /// Through the gateway, with a jump host or a mapped port.
+    ViaGateway,
+    /// The node's address is reachable from the operator directly.
+    Direct,
+}
+
+impl SshPath {
+    /// The wire spelling stored in `nodes.ssh_path`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ViaGateway => "via_gateway",
+            Self::Direct => "direct",
+        }
+    }
+
+    /// Parse the stored spelling.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "via_gateway" => Some(Self::ViaGateway),
+            "direct" => Some(Self::Direct),
+            _ => None,
+        }
+    }
+}
+
 /// A node as stored and returned.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct Node {
@@ -238,5 +388,36 @@ mod tests {
         assert!(!NodeKind::Kubernetes.is_operable());
         assert!(NodeKind::Local.is_operable());
         assert_eq!(NodeKind::parse("bare_metal"), Some(NodeKind::BareMetal));
+    }
+
+    #[test]
+    fn a_role_allows_only_its_purpose() {
+        assert!(NodeRole::All.allows(NodePurpose::Sandbox));
+        assert!(NodeRole::All.allows(NodePurpose::Model));
+        assert!(NodeRole::Sandbox.allows(NodePurpose::Sandbox));
+        assert!(!NodeRole::Sandbox.allows(NodePurpose::Model));
+        assert!(NodeRole::Model.allows(NodePurpose::Model));
+        assert!(!NodeRole::Model.allows(NodePurpose::Sandbox));
+        assert!(!NodeRole::Gateway.allows(NodePurpose::Sandbox));
+        assert!(!NodeRole::Gateway.allows(NodePurpose::Model));
+    }
+
+    #[test]
+    fn the_attachment_and_direction_words_round_trip() {
+        for role in [NodeRole::Sandbox, NodeRole::Model, NodeRole::Gateway, NodeRole::All] {
+            assert_eq!(NodeRole::parse(role.as_str()), Some(role));
+        }
+        for attach in [NodeAttachment::Wireguard, NodeAttachment::Lan] {
+            assert_eq!(NodeAttachment::parse(attach.as_str()), Some(attach));
+        }
+        for direction in [DialDirection::NodeDials, DialDirection::GatewayDials] {
+            assert_eq!(DialDirection::parse(direction.as_str()), Some(direction));
+        }
+        for path in [SshPath::ViaGateway, SshPath::Direct] {
+            assert_eq!(SshPath::parse(path.as_str()), Some(path));
+        }
+        assert_eq!(NodeRole::parse("all_in"), None);
+        assert!(!NodeAttachment::Lan.uses_tunnel());
+        assert!(NodeAttachment::Wireguard.uses_tunnel());
     }
 }

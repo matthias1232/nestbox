@@ -48,6 +48,48 @@ pub struct WgPeer {
     pub tx_bytes: i64,
 }
 
+/// How a caller can reach one node (ADR 0072, section 3).
+///
+/// The access answer names up to three ways, and every way carries literal commands an
+/// operator can paste: the API does not describe how to build a command, it writes it.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct NodeAccess {
+    pub node_id: Uuid,
+    pub node_name: String,
+    /// Ordered `via_gateway`, `overlay`, `lan`; a node without a way has an empty list.
+    pub ways: Vec<AccessWay>,
+}
+
+/// One way to reach a node.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AccessWay {
+    /// `via_gateway`, `overlay` or `lan`.
+    pub kind: String,
+    /// The address the way uses, when there is one.
+    pub address: Option<String>,
+    /// Commands to run verbatim, in order.
+    pub commands: Vec<String>,
+    /// One sentence explaining what this way needs.
+    pub note: Option<String>,
+}
+
+impl NodeAccess {
+    /// A node with no reachable way (every tunnel down and no LAN address).
+    pub fn none(node_id: Uuid, node_name: impl Into<String>) -> Self {
+        Self {
+            node_id,
+            node_name: node_name.into(),
+            ways: Vec::new(),
+        }
+    }
+
+    /// Whether the answer gives the operator at least one command to run.
+    pub fn has_commands(&self) -> bool {
+        self.ways.iter().any(|way| !way.commands.is_empty())
+    }
+}
+
+
 /// Connect an existing machine by address and SSH credentials. Never stored.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct ConnectNodeRequest {
@@ -169,5 +211,19 @@ key-two\t(none)\t(none)\t10.77.2.2/32\t0\t0\t0\toff\n";
         assert_eq!(state_of(&peer, 1_700_001_000).0, "down");
         let never = parse_wg_dump(DUMP).remove(1);
         assert_eq!(state_of(&never, 1_700_000_000), ("down", None));
+    }
+
+    #[test]
+    fn an_access_answer_without_a_way_has_no_command() {
+        let access = NodeAccess::none(Uuid::nil(), "gpu-07");
+        assert!(!access.has_commands());
+        let mut with_one = access.clone();
+        with_one.ways.push(AccessWay {
+            kind: "via_gateway".into(),
+            address: Some("10.77.7.9".into()),
+            commands: vec!["ssh -J admin@gw admin@10.77.7.9".into()],
+            note: None,
+        });
+        assert!(with_one.has_commands());
     }
 }

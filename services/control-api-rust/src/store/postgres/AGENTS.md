@@ -150,3 +150,8 @@ test in `tests/control_center.rs` holds them to it.
 | `privacy.rs` | Privacy settings and incidents (`0056_privacy_layer.sql`). |
 | `proxies.rs` | The exit proxy catalogue. |
 | `vault.rs` | Stored secrets: ciphertext in, metadata out. The value never leaves this layer; `upsert` takes `created_by: Option<Uuid>`, `None` for a secret the control plane made without a user |
+| `vault.rs` | Stored secrets: ciphertext in, metadata out. The value never leaves this layer |
+| File | Responsibility |
+|---|---|
+| `network_gateways.rs` | The `network_gateways` row (list, get, hub, create, endpoint update, node attachment, status, delete), its node count and `client_peers` (list, insert, revoke). All reads are tenant-scoped; the hub is the row with `node_id IS NULL` and the name `hub` |
+| `data_stores.rs` | `data_stores` (list, list per node, get, default per node, create, measurement, default switch, state, root count, delete) and the per-node store/root-count read the console tab uses |

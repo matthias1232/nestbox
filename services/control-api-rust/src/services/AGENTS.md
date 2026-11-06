@@ -498,3 +498,11 @@ sentences the tool would print, and records the result.
 5. **One audit line and one event per apply.** `sandbox.display` holds the mode
    and the monitors; `SandboxControlChanged { what: "display" }` is what makes an
    open console redraw its tabs.
+
+## Network gateways and data stores (F0)
+
+| File | Responsibility |
+|---|---|
+| `network_gateway_service.rs` | List and get of `network-gateways` with `NetworkGatewayRead`; create, edit, delete and client peers answer `not_implemented` until G02/G08 land (the `/24` allocation, join token, peer push and move) |
+| `data_store_service.rs` | List and get of `data-stores` with `DataStoreRead`; create, edit, default, state and delete answer `not_implemented` until D01 lands the runner probe |
+| `root_move_service.rs` | The `root_move` contract (list, get, start with `DataStoreWrite`); every body is `not_implemented` until D03/D04 |

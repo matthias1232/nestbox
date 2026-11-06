@@ -41,7 +41,7 @@ test('the plan\'s groups exist in order', () => {
 test('the new Control Center routes are in the menu', () => {
   const ids = flat('admin');
   for (const id of ['home', 'traffic', 'logs', 'alerts', 'my', 'sandboxes', 'models', 'clusters', 'moves',
-    'persistent', 'operations', 'tenants', 'nodes', 'hosting', 'images', 'providers', 'mcp', 'media', 'skills',
+    'persistent', 'operations', 'tenants', 'nodes', 'gateways', 'hosting', 'images', 'providers', 'mcp', 'media', 'skills',
     'cudax', 'builder', 'recipes', 'proxies', 'policies', 'privacy', 'master', 'usage', 'users', 'system',
     'cluster', 'docs', 'shortcuts']) {
     assert.ok(ids.includes(id), id);

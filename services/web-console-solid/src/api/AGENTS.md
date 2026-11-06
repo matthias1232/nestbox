@@ -89,3 +89,10 @@ streams; every screen subscribes through `state/live.jsx`), `help.js` (static he
 | `system.js` | The appliance's own containers: state, live use, limits, and the two writes; plus `readyz` with the free disk |
 | `tenancy.js` | Customers, data centers, sites, sandbox grants and invitations (ADR 0044, 0045, 0046). |
 | `users.js` | User administration (admin only): who may sign in here, with which role. |
+
+F0 modules:
+
+| File | Purpose |
+|---|---|
+| `gateways.js` | Network gateways: list, get, create, update, delete, and the per-person client profiles (`peers`, `createPeer`, `revokePeer`). The OpenShell gateway stays in `cluster.js`. |
+| `dataStores.js` | Data stores of a node: list (optionally per node), get, create, update, `setDefault`, delete. |

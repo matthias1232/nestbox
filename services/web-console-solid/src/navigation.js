@@ -47,6 +47,7 @@ export const ROUTES = [
 
   { id: 'tenants', label: 'Data centers & sites', group: 'setup' },
   { id: 'nodes', label: 'Nodes', group: 'setup' },
+  { id: 'gateways', label: 'Gateways', group: 'setup' },
   { id: 'hosting', label: 'Rented machines', group: 'setup', minRole: 'operator' },
   { id: 'images', label: 'Images', group: 'setup' },
   { id: 'providers', label: 'Providers & keys', group: 'setup', minRole: 'operator' },

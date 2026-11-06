@@ -14,6 +14,7 @@ const ProvidersPage = lazy(() => import('../providers/ProvidersPage.jsx'));
 const ProxiesPage = lazy(() => import('../proxies/ProxiesPage.jsx'));
 const ModelsPage = lazy(() => import('../models/ModelsPage.jsx'));
 const NodesPage = lazy(() => import('../nodes/NodesPage.jsx'));
+const GatewaysPage = lazy(() => import('../gateways/GatewaysPage.jsx'));
 const RecipesPage = lazy(() => import('../recipes/RecipesPage.jsx'));
 const PersistentPage = lazy(() => import('../persistent/PersistentPage.jsx'));
 const UsersPage = lazy(() => import('../users/UsersPage.jsx'));
@@ -49,6 +50,7 @@ export const PAGES = {
   cluster: ClusterPage,
   system: SystemPage,
   nodes: NodesPage,
+  gateways: GatewaysPage,
   providers: ProvidersPage,
   proxies: ProxiesPage,
   models: ModelsPage,

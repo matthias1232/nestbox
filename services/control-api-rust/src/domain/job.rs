@@ -200,6 +200,9 @@ pub enum JobKind {
     /// is the `sandbox_moves` id, so the dock's Tasks entry and the move record
     /// name the same operation.
     SandboxMove,
+    /// Moving a persistent root to another data store (ADR 0073). The job id is
+    /// the `root_moves` id, for the same reason as `SandboxMove`.
+    RootMove,
 }
 
 impl JobKind {
@@ -231,6 +234,7 @@ impl JobKind {
             Self::NodeQuickDeploy => "node_quick_deploy",
             Self::Deployment => "deployment",
             Self::SandboxMove => "sandbox_move",
+            Self::RootMove => "root_move",
         }
     }
 }
@@ -266,6 +270,7 @@ mod tests {
         assert_eq!(JobKind::NodeQuickDeploy.as_str(), "node_quick_deploy");
         assert_eq!(JobKind::Deployment.as_str(), "deployment");
         assert_eq!(JobKind::SandboxMove.as_str(), "sandbox_move");
+        assert_eq!(JobKind::RootMove.as_str(), "root_move");
     }
 
     #[test]

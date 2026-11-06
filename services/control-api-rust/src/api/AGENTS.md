@@ -199,3 +199,11 @@ Control Center routes (Wave 0 stubs; each handler calls a service that answers 5
 | `proxies.rs` | Exit proxies over HTTP. |
 | `secrets.rs` | The secret store: write-only keys. |
 | `users.rs` | User administration (admin only). |
+
+## Network gateways, node access and stores (F0)
+
+| File | Routes |
+|---|---|
+| `network_gateways.rs` | `/network-gateways` (list, create), `/network-gateways/{id}` (get, update, delete), `/network-gateways/{id}/peers` and `/network-gateways/{id}/peers/{peer_id}`. List and get answer; the writes are 501 until their package lands. This is the new network gateway, not the OpenShell gateway in `cluster.rs` |
+| `node_access.rs` | `GET /nodes/{id}/access`, the three ways to reach a node; registered and authenticated, 501 until G08 |
+| `data_stores.rs` | `/data-stores` (list with `?node_id=`, create), `/data-stores/{id}` (get, update, delete) and `/data-stores/{id}/default`; list and get answer, the writes are 501 until D01 |
