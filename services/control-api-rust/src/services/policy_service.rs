@@ -2092,13 +2092,27 @@ fn openshell_proxy_rules(sandbox_id: Uuid, environment_id: Uuid) -> Vec<NetworkR
 }
 
 /// The allow rule for the accounting proxy, when model traffic is routed there.
+///
+/// Two addresses can be meant: the one the deployment publishes (the gateway's
+/// `host.openshell.internal:<port>` on an appliance that runs OpenShell) and the
+/// compose name a Docker sandbox reaches (`accounting-proxy:8099`). A deployment
+/// that sets one still runs sandboxes on the other runtime, and a sandbox route
+/// to a cluster was refused with "no rule allows accounting-proxy:8099" until
+/// both were compiled (MC, measured 2026-11-06).
 fn accounting_proxy_rules(sandbox_id: Uuid, environment_id: Uuid) -> Vec<NetworkRule> {
-    match crate::services::provider_service::accounting_proxy_url() {
-        Some(url) => {
-            crate::domain::policy::rules_for_accounting_proxy(&url, sandbox_id, environment_id)
-        }
-        None => Vec::new(),
+    let Some(url) = crate::services::provider_service::accounting_proxy_url() else {
+        return Vec::new();
+    };
+    let mut rules = crate::domain::policy::rules_for_accounting_proxy(&url, sandbox_id, environment_id);
+    const DOCKER_ORIGIN: &str = "http://accounting-proxy:8099";
+    if !url.contains("accounting-proxy:8099") {
+        rules.extend(crate::domain::policy::rules_for_accounting_proxy(
+            DOCKER_ORIGIN,
+            sandbox_id,
+            environment_id,
+        ));
     }
+    rules
 }
 
 fn gateway_proxy_rules(sandbox_id: Uuid, environment_id: Uuid) -> Vec<NetworkRule> {
