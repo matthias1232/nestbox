@@ -31,8 +31,9 @@ export function setStack(id, parentId) {
 
 /**
  * Delete a sandbox. `keepData` (the default) leaves the records and the data of
- * the folders this sandbox alone mounts; `false` also removes those records.
- * The directories on the node are never deleted by the control plane.
+ * the folders this sandbox alone mounts; `false` removes those directories on the
+ * node through its runner before the rows go. A folder another sandbox also uses
+ * always stays.
  */
 export function remove(id, keepData = true) {
   return request(

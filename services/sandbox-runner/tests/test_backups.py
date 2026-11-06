@@ -95,5 +95,46 @@ class UsageTest(unittest.TestCase):
         self.assertTrue(backups.root_changed_since(path, datetime(2000, 1, 1, tzinfo=timezone.utc)))
         self.assertFalse(backups.root_changed_since(path, datetime(2999, 1, 1, tzinfo=timezone.utc)))
 
+
+class PurgeTest(unittest.TestCase):
+    def setUp(self):
+        self.previous = backups.PERSISTENT_BASE
+        self.tmp = tempfile.mkdtemp()
+        backups.PERSISTENT_BASE = os.path.realpath(self.tmp)
+        self.root = os.path.join(self.tmp, "project--alpha")
+        os.makedirs(os.path.join(self.root, "sub"))
+        with open(os.path.join(self.root, "sub", "marker.txt"), "w") as handle:
+            handle.write("here")
+
+    def tearDown(self):
+        backups.PERSISTENT_BASE = self.previous
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_a_root_and_its_marker_are_gone_after_a_purge(self):
+        path = backups._root(self.root)
+        self.assertTrue(backups.purge_root(path))
+        self.assertFalse(os.path.exists(self.root))
+
+    def test_a_second_purge_is_success_because_the_work_is_done(self):
+        path = backups._root(self.root)
+        backups.purge_root(path)
+        self.assertFalse(backups.purge_root(path))
+
+    def test_a_path_outside_the_persistent_base_is_refused(self):
+        with self.assertRaises(HTTPException):
+            backups.purge_root(backups._root("/etc"))
+        # The base itself is not a root either: a purge must never remove every root.
+        with self.assertRaises(HTTPException):
+            backups._root(backups.PERSISTENT_BASE)
+
+    def test_the_route_purges_through_the_base_check(self):
+        self.assertEqual(
+            backups.root_purge(backups.RootPathRequest(root_path=self.root)),
+            {"root_path": os.path.realpath(self.root), "removed": True},
+        )
+        self.assertFalse(os.path.exists(self.root))
+        with self.assertRaises(HTTPException):
+            backups.root_purge(backups.RootPathRequest(root_path="/etc"))
+
 if __name__ == "__main__":
     unittest.main()

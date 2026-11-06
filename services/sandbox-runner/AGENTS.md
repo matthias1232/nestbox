@@ -43,6 +43,7 @@ control plane.
 | `GET` | `/v1/system/components/{service}/logs?tail=` | Last lines of one of them |
 | `POST` | `/v1/roots/usage` | `du -sb` of one persistent root; the control plane's measuring tick |
 | `POST` | `/v1/roots/changed` | Whether any entry under a root is newer than `since`; asked before a node is deleted |
+| `POST` | `/v1/roots/purge` | Remove one persistent root's directory when a sandbox delete asked for the files; base-checked and idempotent |
 
 ## Security rules
 
@@ -211,6 +212,8 @@ every terminal and every desktop of this runner.
 | `app/inventory.sh` | The fixed probe script, executed inside the container |
 | `app/terminal.py` | The browser terminal: node token, PTY pump, resize, idle close, and the tmux probe that decides between a durable tab and a plain shell (asked once per container). `PtySocket.close` shuts the socket down before closing it so the pump's reader thread returns instead of holding a thread-pool slot; a worker's outcome is retrieved with a done-callback, and a browser that left during a write ends the session as `user` |
 | `app/remote_ssh.py` | `POST /v1/remote/ssh-run`: one script over SSH on a machine that is not a node yet, credentials used once |
+| `app/backups.py` | Backups of a persistent root as a verified tar.gz, plus the root operations the control plane asks the node for: `du` and `find` for measuring and change checks, and `purge_root` for `POST /v1/roots/purge` when a sandbox delete asked for the files. Every root path is checked against `NESTBOX_PERSISTENT_BASE`; a purge is idempotent |
+| `tests/test_backups.py` | The archive round trip and its refusals, the measuring and change checks, and that a purge removes the marker, a second purge is a no-op, and a path outside the base is refused |
 | `tests/test_terminal.py` | The pump and the frame rules, without FastAPI and without Docker (`python3 -m unittest discover -s tests -t .`) |
 | `tests/test_ca_mounts.py` | Which egress modes get the CA and the bundle, and what the bundle contains |
 | `tests/test_vnc.py` | The view-only RFB filter: what passes, what is dropped, what makes the stream close |

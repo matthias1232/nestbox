@@ -344,6 +344,12 @@ impl RuntimeAdapter for RuntimeRouter {
     ) -> Result<crate::domain::runtime::RootUsageFact, RuntimeError> {
         self.local.root_usage(root_path).await
     }
+    // The root measurements and the purge name a path, and a path does not say which node it
+    // is on. A caller that knows the node takes that node's adapter from
+    // `runtime_for(root.node_id)`; this method stays for a single-machine runtime.
+    async fn root_purge(&self, root_path: &str) -> Result<(), RuntimeError> {
+        self.local.root_purge(root_path).await
+    }
     async fn root_changed_since(
         &self,
         root_path: &str,

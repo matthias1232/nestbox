@@ -709,6 +709,14 @@ impl RuntimeAdapter for HttpRunner {
             .await
     }
 
+    async fn root_purge(&self, root_path: &str) -> Result<(), RuntimeError> {
+        let payload = serde_json::json!({ "root_path": root_path });
+        let _: serde_json::Value = self
+            .send(reqwest::Method::POST, "/v1/roots/purge", Some(&payload))
+            .await?;
+        Ok(())
+    }
+
     async fn root_changed_since(
         &self,
         root_path: &str,

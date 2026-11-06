@@ -207,7 +207,9 @@ pub struct DeleteQuery {
     /// Why it happens. Optional, trimmed, at most 500 characters.
     #[serde(default)]
     pub reason: Option<String>,
-    /// Keep the sandbox's persistent files on the node. Defaults to true.
+    /// Keep the sandbox's persistent files on the node. Defaults to true; false also
+    /// removes the directories this sandbox alone uses, so it needs the persist
+    /// permission too.
     #[serde(default)]
     pub keep_data: Option<bool>,
 }

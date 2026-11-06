@@ -76,6 +76,12 @@ pub struct FakeRuntime {
     /// Backup calls as `(verb, backup_id, root_path)`, so a test can assert what was
     /// asked of the node.
     backups: Mutex<Vec<(String, String, String)>>,
+    /// Container removals and root purges, in the order they were asked for, so a
+    /// test can assert that the files go after the container and before the row.
+    calls: Mutex<Vec<String>>,
+    /// When set, every `root_purge` fails with this reason, like a node that cannot
+    /// reach its disk.
+    purge_failure: Mutex<Option<String>>,
     /// What the control plane asked the runner to hold open, by sandbox, with
     /// the public keys sent alongside.
     forwards: Mutex<BTreeMap<String, (Vec<ForwardRequest>, Vec<String>)>>,
@@ -88,6 +94,17 @@ impl FakeRuntime {
     /// The backup calls made so far.
     pub fn backup_calls(&self) -> Vec<(String, String, String)> {
         lock(&self.backups).clone()
+    }
+
+    /// Every container removal and root purge, in the order they were asked for.
+    pub fn call_log(&self) -> Vec<String> {
+        lock(&self.calls).clone()
+    }
+
+    /// Make every `root_purge` fail with `reason`, as a node that cannot reach its
+    /// disk would, so a test can prove the row survives a failed file removal.
+    pub fn fail_root_purges(&self, reason: &str) {
+        *lock(&self.purge_failure) = Some(reason.to_string());
     }
 
     pub fn new() -> Self {
@@ -247,6 +264,7 @@ impl RuntimeAdapter for FakeRuntime {
     }
 
     async fn remove(&self, name: &str) -> Result<(), RuntimeError> {
+        lock(&self.calls).push(format!("remove {name}"));
         let mut guard = lock(&self.sandboxes);
         guard
             .remove(name)
@@ -573,6 +591,14 @@ impl RuntimeAdapter for FakeRuntime {
     async fn root_usage(&self, root_path: &str) -> Result<RootUsageFact, RuntimeError> {
         lock(&self.backups).push(("usage".into(), String::new(), root_path.into()));
         Ok(RootUsageFact { bytes: 0 })
+    }
+
+    async fn root_purge(&self, root_path: &str) -> Result<(), RuntimeError> {
+        lock(&self.calls).push(format!("purge {root_path}"));
+        if let Some(reason) = lock(&self.purge_failure).clone() {
+            return Err(RuntimeError::Unavailable(reason));
+        }
+        Ok(())
     }
 
     async fn root_changed_since(
