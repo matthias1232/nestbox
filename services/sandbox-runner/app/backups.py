@@ -146,6 +146,25 @@ def root_changed_since(path: str, since: datetime) -> bool:
     return bool(result.stdout.strip())
 
 
+def purge_root(path: str) -> bool:
+    """Delete one root directory on this node; a folder that is gone is not an error.
+
+    The caller passes a path that `_root` already checked against the persistent base,
+    exactly like the measuring and change checks, so a stored path cannot reach outside
+    it. Idempotent on purpose: a delete that is retried after a partial failure must not
+    fail on the work the previous attempt finished. Returns whether the folder existed.
+    """
+    if not os.path.exists(path):
+        return False
+    if not os.path.isdir(path):
+        raise HTTPException(422, "the root path is not a directory")
+    try:
+        shutil.rmtree(path)
+    except OSError as exc:
+        raise HTTPException(500, f"the root could not be removed: {exc}") from exc
+    return True
+
+
 @router.post("/v1/backups")
 def create_backup(body: BackupRequest) -> dict[str, object]:
     root = _root(body.root_path)
@@ -197,11 +216,11 @@ def delete_backup(backup_id: str) -> dict[str, object]:
         os.unlink(archive)
     return {"deleted": existed}
 
-class UsageRequest(BaseModel):
+class RootPathRequest(BaseModel):
     root_path: str = Field(min_length=1, max_length=400)
 
 @router.post("/v1/roots/usage")
-def root_usage(body: UsageRequest) -> dict[str, object]:
+def root_usage(body: RootPathRequest) -> dict[str, object]:
     """Measure one persistent root for the control plane's usage column (A14)."""
     path = _root(body.root_path)
     return {"root_path": path, "bytes": root_usage_bytes(path)}
@@ -215,3 +234,10 @@ def root_changed(body: ChangedRequest) -> dict[str, object]:
     """Say whether a root's data moved after a point in time, before a node is deleted (A14)."""
     path = _root(body.root_path)
     return {"root_path": path, "changed": root_changed_since(path, body.since)}
+
+
+@router.post("/v1/roots/purge")
+def root_purge(body: RootPathRequest) -> dict[str, object]:
+    """Remove one persistent root from this node when a sandbox delete asked for the files (R2-F5)."""
+    path = _root(body.root_path)
+    return {"root_path": path, "removed": purge_root(path)}

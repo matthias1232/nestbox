@@ -19,6 +19,7 @@ use super::{ServiceContext, require};
 use crate::domain::auth::{Permission, Principal};
 use crate::domain::pack::{AgentPack, InstallKind};
 use crate::domain::pagination::{ListParams, Page};
+use crate::domain::persist::PersistentRoot;
 use crate::domain::runtime::SandboxSpec;
 use crate::domain::sandbox::{
     Sandbox, SandboxDetail, SandboxHealth, SandboxName, SandboxStatus, SandboxSummary,
@@ -1554,11 +1555,18 @@ pub async fn delete(ctx: &ServiceContext, principal: &Principal, id: Uuid) -> Re
 
 /// Delete a sandbox and its container, recording the operator's optional reason.
 ///
-/// `keep_data` carries the operator's answer about the sandbox's persistent
-/// roots. This function does not unmake files itself — archiving or purging a
-/// root belongs to the persistent-data path (`persist_service::delete`) — so the
-/// flag is written into the audit event, where the answer stays answerable.
-/// True keeps the files, and is what every caller did before the choice existed.
+/// `keep_data` is the operator's answer about the persistent roots this sandbox mounts.
+/// True keeps the files and is what every caller did before the choice existed. False
+/// removes them too, but only for a root that no other sandbox uses: a shared folder is
+/// not this delete's to remove.
+///
+/// The order is deliberate: the container, then the roots' directories through the runner
+/// of the node that holds each one (`runtime_for(root.node_id)`), then the rows. A failure
+/// therefore leaves the rows in place and the operator can retry, and the runner treats a
+/// repeated purge as a no-op. Every purged root gets its own `root.purge` audit event, the
+/// same kind the root page writes, so the trail reads the same whichever way the files
+/// went. Removing files is a persistent-data act, so `keep_data=false` requires
+/// `PersistWrite` as well as `SandboxWrite`.
 pub async fn delete_with_reason(
     ctx: &ServiceContext,
     principal: &Principal,
@@ -1566,6 +1574,11 @@ pub async fn delete_with_reason(
     reason: Option<&str>,
     keep_data: bool,
 ) -> Result<(), ApiError> {
+    // Checked before `SandboxWrite` when files will go: the refusal then names the
+    // persistent-data act the caller asked for, not only the lifecycle one it implies.
+    if !keep_data {
+        require(principal, Permission::PersistWrite)?;
+    }
     require(principal, Permission::SandboxWrite)?;
 
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
@@ -1573,12 +1586,12 @@ pub async fn delete_with_reason(
         .map_err(ApiError::from)?;
     let sandbox = store::get(&mut scope, id).await.map_err(ApiError::from)?;
 
-    // The roots this sandbox mounts. Only the ones nothing else uses are candidates: a shared
-    // folder is not this delete's to remove.
+    // The roots this sandbox mounts. Only the ones nothing else uses are candidates: a
+    // shared folder is not this delete's to remove.
     let mounted = root_store::mounts_for_sandbox(&mut scope, id)
         .await
         .map_err(ApiError::from)?;
-    let mut removed_roots: Vec<String> = Vec::new();
+    let mut to_purge: Vec<PersistentRoot> = Vec::new();
     if !keep_data {
         for (mount, _) in &mounted {
             let elsewhere = root_store::root_mounted_elsewhere(&mut scope, mount.root_id, id)
@@ -1588,10 +1601,7 @@ pub async fn delete_with_reason(
                 continue;
             }
             if let Ok(root) = root_store::get_root(&mut scope, mount.root_id).await {
-                root_store::remove_root(&mut scope, mount.root_id, false)
-                    .await
-                    .map_err(ApiError::from)?;
-                removed_roots.push(root.slug);
+                to_purge.push(root);
             }
         }
     }
@@ -1605,6 +1615,25 @@ pub async fn delete_with_reason(
     // node keeps a port open that leads nowhere and the next sandbox cannot use it.
     if let Err(error) = ctx.runtime.clear_forwards(&sandbox.name).await {
         tracing::warn!(sandbox = %sandbox.name, error = %error, "runtime clear_forwards failed; continuing");
+    }
+
+    // Files next. A failure returns before any row is touched: the record still points at
+    // the directory, so the operator can retry instead of losing sight of the bytes.
+    let mut removed_roots: Vec<String> = Vec::new();
+    for root in &to_purge {
+        ctx.runtime_for(root.node_id)
+            .root_purge(&root.host_path)
+            .await
+            .map_err(|error| {
+                ApiError::unavailable(
+                    ErrorCode::NODE_RUNTIME_UNAVAILABLE,
+                    format!(
+                        "The files of root '{}' could not be removed on its node ({}): {error}. The sandbox was kept, so the delete can be retried.",
+                        root.slug, root.node_id
+                    ),
+                )
+            })?;
+        removed_roots.push(root.slug.clone());
     }
 
     let mut detail = serde_json::json!({ "name": sandbox.name, "keep_data": keep_data });
@@ -1628,6 +1657,34 @@ pub async fn delete_with_reason(
     )
     .await
     .map_err(ApiError::from)?;
+
+    // Rows last. The purge leaves the same trace the root page writes, one event per
+    // root, so an operator who asks "where did that folder go" finds the answer.
+    for root in &to_purge {
+        root_store::remove_root(&mut scope, root.id, false)
+            .await
+            .map_err(ApiError::from)?;
+        let root_detail = serde_json::json!({
+            "slug": root.slug,
+            "host_path": root.host_path,
+            "sandbox": sandbox.name,
+            "sandbox_id": id,
+        });
+        crate::store::postgres::audit::record(
+            &mut scope,
+            crate::store::postgres::audit::NewAuditEvent {
+                actor_id: Some(principal.user_id),
+                actor_label: &principal.display_name,
+                kind: "root.purge",
+                subject_type: Some("persistent_root"),
+                subject_id: Some(root.id),
+                detail: &root_detail,
+                request_id: None,
+            },
+        )
+        .await
+        .map_err(ApiError::from)?;
+    }
 
     // A supervisor that belongs to this sandbox cannot report again, so it goes
     // with it. A manually registered one (no sandbox) is left alone.

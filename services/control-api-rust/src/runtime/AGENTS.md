@@ -27,9 +27,9 @@ services can be tested against `FakeAdapter` without a container runtime.
 
 | File | Responsibility |
 |---|---|
-| `mod.rs` | The `RuntimeAdapter` trait (create, inspect, list, lifecycle, logs, exec, hardware, processes, inventory, build, model download/serve/stop, terminal, root usage and root change checks), the `TerminalSocket` port, and its errors |
-| `http_runner.rs` | Adapter that speaks to the sandbox runner's internal API, including the running and served image ids the runner reports for a sandbox, and the `du` and `find` answers for a root (`/v1/roots/usage`, `/v1/roots/changed`). The image listing gets `IMAGE_LIST_TIMEOUT` (10 s) instead of the client-wide bound: the runner answers it with one Docker call per image, so it is slower than any other read and must not hold a worker for 660 s |
-| `fake.rs` | In-memory adapter for tests, including a terminal whose other end the test drives and a host load that carries a disk figure (`disk.total/used/free`) like the runner's. Its forward states carry no host key fingerprint, which is the honest answer from a fake |
+| `mod.rs` | The `RuntimeAdapter` trait (create, inspect, list, lifecycle, logs, exec, hardware, processes, inventory, build, model download/serve/stop, terminal, root usage, root change checks and root purge), the `TerminalSocket` port, and its errors |
+| `http_runner.rs` | Adapter that speaks to the sandbox runner's internal API, including the running and served image ids the runner reports for a sandbox, and the `du`, `find` and directory-removal answers for a root (`/v1/roots/usage`, `/v1/roots/changed`, `/v1/roots/purge`). The image listing gets `IMAGE_LIST_TIMEOUT` (10 s) instead of the client-wide bound: the runner answers it with one Docker call per image, so it is slower than any other read and must not hold a worker for 660 s |
+| `fake.rs` | In-memory adapter for tests, including a terminal whose other end the test drives, a call log of container removals and root purges (in order), a switch that makes every `root_purge` fail, and a host load that carries a disk figure (`disk.total/used/free`) like the runner's. Its forward states carry no host key fingerprint, which is the honest answer from a fake |
 
 ## Extending
 

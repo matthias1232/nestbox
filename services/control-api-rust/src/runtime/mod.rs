@@ -363,6 +363,20 @@ pub trait RuntimeAdapter: Send + Sync {
             "this runtime cannot measure a root".into(),
         ))
     }
+    /// Remove one root's directory from the node that holds it.
+    ///
+    /// The control plane cannot delete a node's files, so the node's own runner does it, and
+    /// the caller names that node by taking this adapter from `runtime_for(root.node_id)`.
+    /// The runner checks the path against its persistent base exactly as it does for the
+    /// other root operations, so a stored path cannot reach outside it.
+    ///
+    /// Idempotent: a directory that is already gone is success, because a retried delete
+    /// must not fail on the work the previous attempt finished.
+    async fn root_purge(&self, _root_path: &str) -> Result<(), RuntimeError> {
+        Err(RuntimeError::Unavailable(
+            "this runtime cannot remove a root".into(),
+        ))
+    }
     /// Whether anything under a root was written after `since`.
     ///
     /// Used before a node is deleted: a folder that changed since its last snapshot would

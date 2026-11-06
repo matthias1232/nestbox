@@ -305,8 +305,9 @@ export default function ActionBar(props) {
       >
         <Show when={dialog() === 'delete'}>
           <p>
-            Its container and its record are removed. Everything on a persistent root stays on
-            the node unless you uncheck the box below, and open terminals end.
+            Its container and its record are removed, and open terminals end. With the box
+            checked the roots this sandbox uses stay on the node; unchecking it removes them
+            from the node too. A root another sandbox also uses always stays.
           </p>
           <label class="field">
             <span>
