@@ -21,6 +21,9 @@ PORT="${NESTBOX_OVERLAY_PORT:-51821}"
 API_UID="${NESTBOX_API_UID:-10001}"
 PEERS="${NESTBOX_WG_PEERS:-$DIR/peers.conf}"
 STATUS="${NESTBOX_WG_STATUS:-$DIR/status.tsv}"
+# Personal WireGuard profiles and the rules they need. On the hub the control plane writes
+# this next to its node peers; a gateway gets the same lines inside the peer list it pulls.
+CLIENTS="${NESTBOX_WG_CLIENTS:-$DIR/clients.conf}"
 # The interface the overlay's own packets leave by: the appliance's default route, and on a
 # network gateway the WireGuard tunnel to the control plane.
 UPLINK="${NESTBOX_WG_UPLINK:-nb0}"
@@ -106,9 +109,23 @@ open_listen_port() {
 }
 
 if [ "$ROLE" = hub ]; then
+  # A person's WireGuard profile is a peer like a node, but it is neither a node nor allowed
+  # to reach another: this chain allows exactly the destinations the control plane wrote for
+  # it and drops everything else from that address. It is jumped from FORWARD before the
+  # overlay-to-overlay rule, and an empty list leaves it as a plain RETURN.
+  CLIENT_CHAIN=NB-HUB-CLIENT
+  MAP_CHAIN=NB-HUB-MAP
+  iptables -N "$CLIENT_CHAIN" 2>/dev/null || true
+  iptables -F "$CLIENT_CHAIN"
+  iptables -C FORWARD -i "$IFACE" -j "$CLIENT_CHAIN" 2>/dev/null \
+    || iptables -I FORWARD 1 -i "$IFACE" -j "$CLIENT_CHAIN"
   # Nodes of different tenants share this interface and must not reach each other: nothing is
   # forwarded from the overlay back into the overlay.
-  iptables -C FORWARD -i "$IFACE" -o "$IFACE" -j DROP 2>/dev/null || iptables -I FORWARD 1 -i "$IFACE" -o "$IFACE" -j DROP
+  iptables -C FORWARD -i "$IFACE" -o "$IFACE" -j DROP 2>/dev/null || iptables -I FORWARD 2 -i "$IFACE" -o "$IFACE" -j DROP
+  # A mapped port arrives from outside and is translated to a node: the reverse translation is
+  # done by conntrack, the forward hop is this line.
+  iptables -C FORWARD -o "$IFACE" -m conntrack --ctstate DNAT -j ACCEPT 2>/dev/null \
+    || iptables -I FORWARD 2 -o "$IFACE" -m conntrack --ctstate DNAT -j ACCEPT
   # The control plane's containers reach a node through the host. Masquerade gives their packets
   # the hub's address, which is the only address a node accepts.
   iptables -t nat -C POSTROUTING -o "$IFACE" -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -o "$IFACE" -j MASQUERADE
@@ -143,11 +160,18 @@ else
   # depending on how often `iptables -I` ran. It is jumped from FORWARD for packets that touch the
   # overlay interface; everything else is the host's business.
   CHAIN=NB-GW-FWD
+  CLIENT_CHAIN=NB-GW-CLIENT
+  MAP_CHAIN=NB-GW-MAP
   iptables -N "$CHAIN" 2>/dev/null || true
   iptables -F "$CHAIN"
   iptables -C FORWARD -i "$IFACE" -j "$CHAIN" 2>/dev/null || iptables -I FORWARD 1 -i "$IFACE" -j "$CHAIN"
   iptables -C FORWARD -o "$IFACE" -j "$CHAIN" 2>/dev/null || iptables -I FORWARD 1 -o "$IFACE" -j "$CHAIN"
+  iptables -N "$CLIENT_CHAIN" 2>/dev/null || true
+  iptables -F "$CLIENT_CHAIN"
 
+  # 0. A person's WireGuard profile gets exactly the destinations its row lists and nothing
+  #    else, before the node-to-node DROP below would catch it. An empty list is a RETURN.
+  iptables -A "$CHAIN" -i "$IFACE" -j "$CLIENT_CHAIN"
   # 1. Node to node stays dropped. Two nodes of this gateway are still different workloads; the
   #    control plane's own rule on the hub is the pattern, and a gateway is no exception.
   iptables -A "$CHAIN" -i "$IFACE" -o "$IFACE" -j DROP
@@ -190,7 +214,13 @@ else
   if [ -n "$LAN_CIDRS" ] && [ -n "$LAN_IF" ]; then
     iptables -A "$CHAIN" -i "$LAN_IF" -o "$IFACE" -j ACCEPT
   fi
-  # 6. Answers to anything allowed above, and then nothing else in either direction.
+  # 6. A mapped port arrives from outside and is translated to a node: conntrack reverses the
+  #    translation, this line lets the forward hop through. A LAN node is the other interface.
+  iptables -A "$CHAIN" -o "$IFACE" -m conntrack --ctstate DNAT -j ACCEPT
+  if [ -n "$LAN_CIDRS" ] && [ -n "$LAN_IF" ]; then
+    iptables -A "$CHAIN" -o "$LAN_IF" -m conntrack --ctstate DNAT -j ACCEPT
+  fi
+  # 7. Answers to anything allowed above, and then nothing else in either direction.
   iptables -A "$CHAIN" -o "$IFACE" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
   iptables -A "$CHAIN" -i "$IFACE" -j DROP
   iptables -A "$CHAIN" -o "$IFACE" -j DROP
@@ -211,6 +241,72 @@ else
 
   open_listen_port
 fi
+
+# Rebuild the per-client rules from the peer files. Called at start and whenever a file
+# changes, so a profile created, expired or revoked in the console takes effect without a
+# container restart. The rendering side writes one `# NB-CLIENT <source> <destination>
+# <expires-unix>` line per allowed destination; a source with no unexpired line falls through
+# to the per-client DROP and reaches nothing.
+apply_client_rules() {
+  iptables -N "$CLIENT_CHAIN" 2>/dev/null || true
+  iptables -F "$CLIENT_CHAIN"
+  list="$(mktemp)"
+  for file in "$PEERS" "$CLIENTS"; do
+    [ -f "$file" ] || continue
+    awk '$1 == "#" && $2 == "NB-CLIENT" { print $3, $4, $5 }' "$file" >> "$list"
+  done
+  now="$(date +%s)"
+  last=""
+  while read -r source destination expires; do
+    if [ "$source" != "$last" ]; then
+      if [ -n "$last" ]; then
+        iptables -A "$CLIENT_CHAIN" -s "$last" -j DROP
+      fi
+      last="$source"
+    fi
+    case "${expires:-x}" in
+      *[!0-9]*) continue ;;
+    esac
+    if [ "$expires" -gt "$now" ]; then
+      iptables -A "$CLIENT_CHAIN" -s "$source" -d "$destination" -j ACCEPT
+    fi
+  done < "$list"
+  if [ -n "$last" ]; then
+    iptables -A "$CLIENT_CHAIN" -s "$last" -j DROP
+  fi
+  rm -f "$list"
+}
+
+# Rebuild the DNAT rules from the same files. One `# NB-MAP <protocol> <public-port>
+# <destination> <target-port>` line per map; the gateway is the only machine with a public
+# address, so the node is reached through it.
+apply_port_maps() {
+  iptables -t nat -N "$MAP_CHAIN" 2>/dev/null || true
+  iptables -t nat -F "$MAP_CHAIN"
+  iptables -t nat -C PREROUTING -j "$MAP_CHAIN" 2>/dev/null \
+    || iptables -t nat -I PREROUTING 1 -j "$MAP_CHAIN"
+  list="$(mktemp)"
+  for file in "$PEERS" "$CLIENTS"; do
+    [ -f "$file" ] || continue
+    awk '$1 == "#" && $2 == "NB-MAP" { print $3, $4, $5, $6 }' "$file" >> "$list"
+  done
+  while read -r protocol public destination target; do
+    case "$protocol" in tcp|udp) ;; *) continue ;; esac
+    case "$public$target" in *[!0-9]*) continue ;; esac
+    case "$destination" in *[!0-9.]*|'') continue ;; esac
+    iptables -t nat -A "$MAP_CHAIN" -p "$protocol" --dport "$public" \
+      -j DNAT --to-destination "$destination:$target"
+  done < "$list"
+  rm -f "$list"
+  # A LAN node does not route back to the internet client; the gateway answers as itself.
+  if [ -n "${LAN_IF:-}" ]; then
+    iptables -t nat -C POSTROUTING -o "$LAN_IF" -m conntrack --ctstate DNAT -j MASQUERADE 2>/dev/null \
+      || iptables -t nat -A POSTROUTING -o "$LAN_IF" -m conntrack --ctstate DNAT -j MASQUERADE
+  fi
+}
+
+apply_client_rules
+apply_port_maps
 
 # A health answer an operator or the control plane can read: is the interface there, how many
 # peers does it have, how many handshook within three minutes. `socat EXEC` gives it one process
@@ -241,14 +337,26 @@ fi
 
 last=""
 while true; do
-  if [ -f "$PEERS" ]; then
-    sum=$(md5sum < "$PEERS")
+  if [ -f "$PEERS" ] || [ -f "$CLIENTS" ]; then
+    sum=$( { cat "$PEERS" 2>/dev/null || true; cat "$CLIENTS" 2>/dev/null || true; } | md5sum)
     if [ "$sum" != "$last" ]; then
       {
         printf '[Interface]\nPrivateKey = %s\nListenPort = %s\n' "$(cat "$DIR/hub.key")" "$PORT"
-        cat "$PEERS"
+        cat "$PEERS" 2>/dev/null || true
+        if [ -f "$CLIENTS" ]; then cat "$CLIENTS"; fi
       } > /tmp/wg.conf
-      if wg syncconf "$IFACE" /tmp/wg.conf; then last="$sum"; echo "applied $(grep -c '^\[Peer\]' "$PEERS") peer(s)"; fi
+      if wg syncconf "$IFACE" /tmp/wg.conf; then
+        last="$sum"
+        apply_client_rules
+        apply_port_maps
+        nodes="$(awk '/^\[Peer\]/{n++} END {print n+0}' "$PEERS" 2>/dev/null || printf 0)"
+        if [ -f "$CLIENTS" ]; then
+          clients="$(awk '$1 == "#" && $2 == "NB-CLIENT"{n++} END {print n+0}' "$CLIENTS")"
+        else
+          clients=0
+        fi
+        echo "applied $nodes node peer(s), $clients client line(s)"
+      fi
     fi
   fi
   # The control API reads this dump to report each tunnel's handshake age and byte counters

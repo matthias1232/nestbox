@@ -123,6 +123,7 @@ covers every card's `x + card.w` (tested), and the column titles own a `band` ab
 | `HostLoad.jsx` | The host's own load, live: CPU, memory, disk, load average, and how much the |
 | `LogView.jsx` | A log, read the way an operator reads one: newest at the bottom, problems in colour, |
 | `LogView.test.js` | Node tests for `LogView`. |
+| `qr.js` | A QR encoder with no dependency: byte mode, error level L, versions 1-20, all eight masks with the standard penalty score, and `qrSvg` for one inline SVG. Its `qr.test.js` pins the matrix the reference `qrcode` implementation produces for the same input and mask. |
 | `Meter.jsx` | A labelled horizontal bar. `value` and `max` are numbers in the same unit; |
 | `Poll.js` | Poll a loader while a component is mounted. `load` returns a promise; each answer goes to `onData`, a failure to `onError`. A hidden tab (`document.hidden`) stops the timer without touching the pause switch; on becoming visible one `tick()` runs at once and the interval resumes, and the `visibilitychange` listener is removed in `onCleanup`. `pollActive({ hidden, paused })` is the pure decision, so the behaviour is testable without a DOM. |
 | `poll.test.js` | Node tests for `pollActive`: hidden always quiet, paused quiet, visible and unpaused polls, coming back into view runs one tick; and the module keeps the listener removal. |

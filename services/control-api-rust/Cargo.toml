@@ -23,6 +23,9 @@ sha1 = "0.10"
 subtle = "2"
 argon2 = "0.5"
 base64 = "0.22"
+# X25519 base multiplication for WireGuard client profiles. Already in the lock file as a
+# dependency of `ssh-key`; naming it directly avoids a second curve implementation.
+curve25519-dalek = "4"
 aes-gcm = "0.10"
 # Ed25519 SSH keys with an OpenSSH encoding and the SHA256 fingerprint format,
 # so the one-time download is a key `ssh -i` accepts without conversion.

@@ -95,5 +95,6 @@ F0 modules:
 
 | File | Purpose |
 |---|---|
-| `gateways.js` | Network gateways: list, get, create, update, delete, and the per-person client profiles (`peers`, `createPeer`, `revokePeer`). The OpenShell gateway stays in `cluster.js`. The reads answer; every write is 501 until its package lands it, and `create` sends no `overlay_cidr`/`overlay_ip` because the server allocates the /24. |
+| `gateways.js` | Network gateways: list, get, create, update, delete, and the per-person client profiles (`peers`, `createPeer(id, name, days)`, `revokePeer`). The OpenShell gateway stays in `cluster.js`. `create` sends no `overlay_cidr`/`overlay_ip` because the server allocates the /24. |
+| `nodeAccess.js` | The three ways to reach a node (`nodes/{id}/access`) and the two idempotent provisioning calls for a gateway port: `ensureSshPort`, `ensureForwardPort`. The commands arrive finished; the console never builds one. |
 | `dataStores.js` | Data stores of a node: list (optionally per node), get, create, update, `setDefault`, delete. |

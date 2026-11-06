@@ -154,6 +154,12 @@ pub struct WgPeer {
     pub tx_bytes: i64,
 }
 
+/// The user the node's SSH key logs in as (ADR 0072).
+///
+/// It is not the sandbox user: a node is administered as `nestbox-admin`, which has sudo
+/// and only an `authorized_keys` file, never a password.
+pub const NODE_ADMIN_USER: &str = "nestbox-admin";
+
 /// How a caller can reach one node (ADR 0072, section 3).
 ///
 /// The access answer names up to three ways, and every way carries literal commands an
@@ -162,8 +168,40 @@ pub struct WgPeer {
 pub struct NodeAccess {
     pub node_id: Uuid,
     pub node_name: String,
+    /// The user every command logs in as.
+    pub ssh_user: String,
+    /// The gateway the node belongs to; `None` when the installation has no hub row yet.
+    pub gateway: Option<AccessGateway>,
     /// Ordered `via_gateway`, `overlay`, `lan`; a node without a way has an empty list.
     pub ways: Vec<AccessWay>,
+    /// Ports a gateway forwards to this node, when any were asked for.
+    pub port_maps: Vec<AccessPortMap>,
+}
+
+/// The gateway a node's ways run through, in the shape the Access tab reads.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AccessGateway {
+    pub id: Uuid,
+    pub name: String,
+    pub is_hub: bool,
+    /// `host` an operator dials, without a port; `None` when the gateway is only inward.
+    pub endpoint: Option<String>,
+    pub overlay_ip: String,
+    /// The `/24` the gateway owns; the hub's row names `10.77.0.0/24`.
+    pub overlay_cidr: String,
+}
+
+/// One gateway port that leads to this node.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AccessPortMap {
+    pub public_port: i32,
+    /// The port on the node's own address.
+    pub target_port: i32,
+    pub protocol: String,
+    pub purpose: String,
+    pub label: Option<String>,
+    /// `host:port` on the gateway, when it has a public endpoint.
+    pub dial: Option<String>,
 }
 
 /// One way to reach a node.
@@ -185,7 +223,10 @@ impl NodeAccess {
         Self {
             node_id,
             node_name: node_name.into(),
+            ssh_user: NODE_ADMIN_USER.to_string(),
+            gateway: None,
             ways: Vec::new(),
+            port_maps: Vec::new(),
         }
     }
 

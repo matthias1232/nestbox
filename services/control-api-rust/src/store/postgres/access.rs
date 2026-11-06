@@ -243,7 +243,10 @@ pub async fn port_pool(
     node_id: Uuid,
 ) -> Result<NodePortPool, StoreError> {
     let row = sqlx::query(
-        "SELECT id, public_address, port_pool_start, port_pool_end FROM nodes WHERE id = $1",
+        "SELECT id,
+                COALESCE(public_address, host(lan_address), overlay_ip) AS public_address,
+                port_pool_start, port_pool_end
+           FROM nodes WHERE id = $1",
     )
     .bind(node_id)
     .fetch_optional(scope.connection())

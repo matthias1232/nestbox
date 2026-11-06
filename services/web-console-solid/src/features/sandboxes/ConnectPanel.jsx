@@ -8,7 +8,10 @@
 import { For, Show, createResource, createSignal } from 'solid-js';
 import * as sandboxes from '../../api/sandboxes.js';
 import * as nodes from '../../api/nodes.js';
+import * as nodeAccessApi from '../../api/nodeAccess.js';
 import SshAccessSection from './SshAccessSection.jsx';
+import NodeWays from '../inventory/NodeWays.jsx';
+import { useSession } from '../../state/session.jsx';
 import '../../styles/connect.css';
 
 async function copy(text) {
@@ -51,7 +54,10 @@ function portState(port) {
 }
 
 export default function ConnectPanel(props) {
+  const session = useSession();
+  const isAdmin = () => session.identity()?.role === 'admin';
   const [info, { refetch }] = createResource(() => props.sandboxId, sandboxes.connect);
+  const [nodeInfo, { refetch: refetchNode }] = createResource(() => info()?.node_id, (id) => nodeAccessApi.nodeAccess(id));
   const [message, setMessage] = createSignal(null);
   const [failure, setFailure] = createSignal(null);
 
@@ -89,6 +95,16 @@ export default function ConnectPanel(props) {
   function rotateKey() {
     if (!window.confirm('Rotate the SSH key? The old key stops working and a new one can be downloaded once.')) return;
     return run(() => sandboxes.rotateSshKey(props.sandboxId), 'A new key is ready to download.');
+  }
+
+  // A port on a node behind a gateway is not reachable from outside by itself. Mapping it asks
+  // the gateway for one public port; the gateway applies the rule on its next sync.
+  function mapPort(port) {
+    const where = nodeInfo()?.gateway?.name || 'the gateway';
+    return run(async () => {
+      await nodeAccessApi.ensureForwardPort(info().node_id, port.forward_id);
+      await refetchNode();
+    }, `Port ${port.public_port} is mapped on ${where}. It applies on the gateway's next sync.`);
   }
 
   const [address, setAddress] = createSignal('');
@@ -133,6 +149,26 @@ export default function ConnectPanel(props) {
             <Show when={data().summary}>
               <p class="connect-summary">{data().summary}</p>
             </Show>
+
+            <Show when={nodeInfo()?.ways?.length > 0}>
+              <section class="connect-block">
+                <h3>Reach the node behind this sandbox</h3>
+                <p class="muted small">
+                  The ways to <span class="mono">{nodeInfo().node_name}</span>, from the node's own
+                  Access tab. The ports below are published on that node, so these are how they are
+                  reached from outside it.
+                </p>
+                <NodeWays ways={nodeInfo().ways} />
+                <Show when={nodeInfo().gateway && !nodeInfo().gateway.is_hub}>
+                  <p class="muted small">
+                    This node sits behind gateway <span class="mono">{nodeInfo().gateway.name}</span>.
+                    A port on the node is reachable from outside through that gateway; map it below
+                    or use the gateway way.
+                  </p>
+                </Show>
+              </section>
+            </Show>
+
             <Show when={data().forwarding === 'unknown' && data().ports.length > 0}>
               <p class="muted small">The runner did not answer, so whether these ports are open is not known right now.</p>
             </Show>
@@ -193,6 +229,15 @@ export default function ConnectPanel(props) {
                               <a class="button primary tiny" href={port.url} target="_blank" rel="noopener noreferrer">Open</a>
                             </Show>
                             <Show when={port.dial}><CopyButton text={port.dial} what="host:port" /></Show>
+                            <Show when={isAdmin() && nodeInfo()?.gateway}>
+                              <button
+                                class="tiny"
+                                title={`Map this port on ${nodeInfo().gateway.name}`}
+                                onClick={() => mapPort(port)}
+                              >
+                                Map on {nodeInfo().gateway.name}
+                              </button>
+                            </Show>
                           </td>
                         </tr>
                       )}
@@ -200,6 +245,22 @@ export default function ConnectPanel(props) {
                   </tbody>
                 </table>
               </div>
+            </Show>
+
+            <Show when={(nodeInfo()?.port_maps || []).length > 0}>
+              <h3>Mapped on the gateway</h3>
+              <p class="muted small">A public port on the node's gateway that forwards to the node.</p>
+              <ul class="connect-notes small">
+                <For each={nodeInfo().port_maps}>
+                  {(map) => (
+                    <li>
+                      <span class="mono">{map.dial || `port ${map.public_port}`}</span>
+                      {' → '}
+                      {map.label || map.purpose} <span class="mono">:{map.target_port}</span>
+                    </li>
+                  )}
+                </For>
+              </ul>
             </Show>
 
             <For each={data().ports.filter((port) => port.command)}>
