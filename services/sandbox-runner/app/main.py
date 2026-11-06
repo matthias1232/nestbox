@@ -1018,9 +1018,21 @@ def build_image(body: BuildRequest) -> dict[str, Any]:
             logger.info("build %s: %s", body.tag, line)
 
     try:
-        image, stream = client.images.build(fileobj=buffer, custom_context=True, tag=body.tag, rm=True, forcerm=True)
+        # The low-level API with `decode=True` streams the same JSON the high-level
+        # helper does, but it does not wait for a BuildKit session that the daemon
+        # may never open: the high-level call was the one that hung before the
+        # first step (a build sat on "calling the runner" for 40 minutes).
+        stream = client.api.build(
+            fileobj=buffer,
+            custom_context=True,
+            tag=body.tag,
+            rm=True,
+            forcerm=True,
+            decode=True,
+        )
         for chunk in stream:
             note(chunk)
+        image = client.images.get(body.tag)
         return {"tag": body.tag, "image_id": image.id, "log": "".join(log_lines)[-65536:], "success": True}
     except docker.errors.BuildError as exc:
         for chunk in exc.build_log:
