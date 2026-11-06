@@ -34,7 +34,7 @@ the codebase where SQL appears.
 | `egress.rs` | Compilation hash record, decisions, open windows for the decider, node token locator, deployment comparison |
 | `policies.rs` | Policy documents, versions, network rules, drafts, the compiled rule-set hash |
 | `policies.rs` | `insert_rule` writes an optional `expires_at` in the same INSERT as the rule, so a quick allow cannot become permanent between two transactions (ADR 0074) |
-| `egress.rs` | Compilation hash record, decisions, open windows, node token locator, deployment comparison |
+| `egress.rs` | Compilation hash record, decisions, open windows, node token locator, deployment comparison; `proxy_credential_owner` resolves a presented digest to its sandbox, environment and current node (the row holds no value, ADR 0075), and `put_proxy_credential`/`proxy_credential_locator`/`delete_proxy_credential` write the digest and `db://` locator inside a tenant scope |
 | `egress_live.rs` | The tenant list and the due revert timers the live-mode revert loop walks before `policies.rs` writes one mode |
 | `telemetry.rs` | Event insert, query, batch insert, ingest's node lookup, MCP tool calls, partition maintenance |
 | `gateways.rs` | Gateways, supervisors, sync state |

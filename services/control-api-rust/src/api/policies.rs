@@ -673,17 +673,40 @@ pub async fn internal_check(
         ));
     }
 
-    // Who is asking is decided by the connection, not by a header the sandbox
-    // could have written: the proxy reports the address the request came from
-    // (`x-nestbox-source-ip`, set by the proxy and never by the client), and the
-    // runner says which sandbox holds that address. A header naming a sandbox is
-    // accepted only when no source address was reported, which is how the tests
-    // and a hand-made check speak.
-    let sandbox_id = match header_value(&headers, "x-nestbox-source-ip") {
-        Some(address) => resolve_source(&state, node_id, &address).await,
-        None => header_value(&headers, "x-nestbox-sandbox")
-            .or_else(|| header_value(&headers, "x-nestbox-sandbox-id"))
-            .and_then(|value| Uuid::parse_str(value.trim()).ok()),
+    // Who is asking, in this order (ADR 0075): a credential the sandbox presents
+    // in `Proxy-Authorization` is the identity; only a request that presents no
+    // credential at all falls back to the address the proxy reported, which the
+    // runner resolves to a container. A credential that does not verify is a 407
+    // and never a silent fallback: otherwise a request could choose its identity
+    // by sending a broken header.
+    //
+    // The Lua filter copies the client's `Proxy-Authorization` into
+    // `x-nestbox-proxy-credential` and removes the original before the request
+    // goes upstream, so this handler sees the credential under a name the client
+    // cannot set directly.
+    let presented = header_value(&headers, "x-nestbox-proxy-credential")
+        .or_else(|| header_value(&headers, "proxy-authorization"))
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let attribution = match presented.as_deref() {
+        Some(credential) => {
+            let verified = resolve_credential(&state, node_id, credential).await;
+            crate::domain::sandbox::attribute_egress(Some(credential), verified, None)
+        }
+        None => {
+            let source = match header_value(&headers, "x-nestbox-source-ip") {
+                Some(address) => resolve_source(&state, node_id, &address).await,
+                None => header_value(&headers, "x-nestbox-sandbox")
+                    .or_else(|| header_value(&headers, "x-nestbox-sandbox-id"))
+                    .and_then(|value| Uuid::parse_str(value.trim()).ok()),
+            };
+            crate::domain::sandbox::attribute_egress(None, None, source)
+        }
+    };
+    let sandbox_id = match attribution {
+        crate::domain::sandbox::ProxyAttribution::Credential(id) => Some(id),
+        crate::domain::sandbox::ProxyAttribution::Refused => return Ok(proxy_auth_required()),
+        crate::domain::sandbox::ProxyAttribution::SourceAddress(id) => id,
     };
 
     let destination = host.clone();
@@ -892,10 +915,12 @@ fn original_path(headers: &HeaderMap, original: &axum::http::Uri) -> String {
 
 /// The sandbox that holds this address on the sandbox network, if any.
 ///
-/// The runner is asked for every container's address (a cheap read) and the one
-/// that matches is looked up by name. An address nobody holds, or a runner that
-/// cannot answer, is `None`: the check then refuses with "no sandbox identified",
-/// which is the honest fail-closed answer.
+/// This is the fallback for a request that presented no credential: a Docker
+/// sandbox's connection arrives from its own container address, which the runner
+/// can map to a name. An address nobody holds, or a runner that cannot answer, is
+/// `None`: the check then refuses with "no sandbox identified", which is the
+/// honest fail-closed answer. A gateway sandbox's hop comes from the host, so it
+/// presents a credential instead (ADR 0075).
 async fn resolve_source(state: &AppState, node_id: Uuid, address: &str) -> Option<Uuid> {
     let address = address.trim();
     // Only the node that asked: every node's Docker hands out the same private addresses, so the
@@ -917,6 +942,49 @@ async fn resolve_source(state: &AppState, node_id: Uuid, address: &str) -> Optio
         .await
         .ok()
         .flatten()
+}
+
+/// The sandbox a presented `Proxy-Authorization` belongs to on this node.
+///
+/// The digest is matched against `sandbox_proxy_credentials`; the sandbox's
+/// owning node must be the node that asked, so a credential cannot be used
+/// against another machine's proxy. Everything that fails — a header that is not
+/// a credential, an unknown digest, a sandbox that moved away — is `None`, and
+/// the caller turns that into a 407 (ADR 0075).
+async fn resolve_credential(state: &AppState, node_id: Uuid, presented: &str) -> Option<Uuid> {
+    let digest = crate::domain::sandbox::proxy_credential_digest(presented)?;
+    let (sandbox_id, _, owning_node) =
+        crate::store::postgres::egress::proxy_credential_owner(&state.services.pool, &digest)
+            .await
+            .ok()
+            .flatten()?;
+    (owning_node == node_id).then_some(sandbox_id)
+}
+
+/// The answer a request with a credential that did not verify gets.
+///
+/// 407 rather than 403: the client is a proxy client and the challenge is the
+/// one header it understands. The decision metadata is set here too, so the
+/// proxy's access log records the refusal instead of an empty decision.
+fn proxy_auth_required() -> Response {
+    let body = serde_json::json!({
+        "error": {
+            "code": "policy.proxy_credential_refused",
+            "message": "The proxy credential does not verify on this node.",
+        }
+    });
+    let mut response = (StatusCode::PROXY_AUTHENTICATION_REQUIRED, Json(body)).into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        "proxy-authenticate",
+        HeaderValue::from_static("Basic realm=\"nestbox\""),
+    );
+    headers.insert("x-nestbox-decision", HeaderValue::from_static("deny"));
+    headers.insert(
+        "x-nestbox-reason",
+        HeaderValue::from_static("proxy_credential_refused"),
+    );
+    response
 }
 
 /// Answer a proxy's question about a CONNECT; anything else unmatched is a 404.

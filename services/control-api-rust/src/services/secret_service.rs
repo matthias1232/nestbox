@@ -55,6 +55,14 @@ pub async fn put(
             "A secret name uses lowercase letters, digits, dots, dashes and underscores, and starts and ends with a letter or digit.",
         ));
     }
+    // A gateway sandbox's proxy credential lives under this prefix (ADR 0075).
+    // Letting an operator overwrite that name would break the sandbox's egress
+    // identity without saying so; the credential is not an operator secret.
+    if name.starts_with("proxy-") {
+        return Err(ApiError::validation(
+            "The 'proxy-' prefix is reserved for a sandbox's egress credential.",
+        ));
+    }
     if !KINDS.contains(&kind) {
         return Err(ApiError::validation("A secret kind is one of: api_key, token, password."));
     }

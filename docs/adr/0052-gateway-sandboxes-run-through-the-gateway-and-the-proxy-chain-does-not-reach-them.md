@@ -148,3 +148,18 @@ be born without the name. It does not remove the window between sandbox creation
 and the first push; a create path that pushes synchronously, or a runner that
 starts with the hop, is the next step and is recorded here rather than promised
 by the UI.
+
+## Amendment 2026-11-06 — the identity gap is closed
+
+The token route this amendment named as the next package is ADR 0075. A gateway
+sandbox now gets a per-sandbox credential at creation, presented as
+`Proxy-Authorization`, verified by `ext_authz` against a stored digest, and
+preferred over the source address in `api::policies::resolve_source`. A wrong
+credential is a 407, not "no sandbox".
+
+The three consequences above therefore no longer hold for a gateway sandbox with
+a launcher or a desktop: a refusal raises an alert, a window answers it, and the
+sandbox page's limit sentence is gone. A gateway sandbox with no agent at all has
+no launcher install and keeps the old gap; ADR 0075 states that limit. The
+"what the proxy knows" section is still correct about the hop itself — the
+credential is a fact the sandbox presents, not one the supervisor forwards.

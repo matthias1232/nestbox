@@ -9,10 +9,13 @@ before it was written down (ADR 0069).
 1. **The proxy address in the sandbox.** `write_agent_files` writes
    `$HOME/.nestbox/env.sh` from `sandbox_proxy_url(mode, exit)`, which asks the
    sandbox's *runtime*: a container gets `http://egress-proxy:3128`, a gateway
-   sandbox gets `http://host.openshell.internal:18087`. The launcher re-reads the
-   file on every agent start, and a start rewrites it. A container told about the
-   gateway address resolves nothing: Chrome says "proxy error", no request reaches
-   Envoy, no decision exists, no alert exists.
+   sandbox gets `http://host.openshell.internal:18087`. When the gateway sandbox
+   has an agent (so the launcher is installed), the address is rewritten to the
+   loopback relay at `127.0.0.1:18087`, which dials the published proxy and adds
+   the sandbox's credential (ADR 0075). The launcher re-reads the file on every
+   agent start, and a start rewrites it. A container told about the gateway
+   address resolves nothing: Chrome says "proxy error", no request reaches Envoy,
+   no decision exists, no alert exists.
    In a gateway sandbox the name is not in `/etc/hosts` and the sandbox has no
    interface: OpenShell's policy DNS answers it with a synthetic address and the
    supervisor connects from the host's own network namespace to the loopback
@@ -25,18 +28,21 @@ before it was written down (ADR 0069).
    proxy's absolute-form target and `CONNECT` fail as
    `request_authority_mismatch` with a 403 that never reaches the proxy. That is
    the shape a compiled policy had (ADR 0069, amendment 2026-11-05).
-3. **Chrome's own configuration.** `nestbox-desktop` passes `--proxy-server` from
-   that environment plus a loopback bypass list, so a Chrome that ignores the
-   variables does not go direct.
+3. **Chrome's own configuration.** `nestbox-desktop` sources `env.sh` and passes
+   its `HTTPS_PROXY` as `--proxy-server` plus a loopback bypass list, so a Chrome
+   that ignores the variables does not go direct. On a gateway sandbox that
+   address is the loopback relay, because Chrome cannot take a proxy credential
+   from `--proxy-server`; the relay adds it (ADR 0075).
 4. **The CA in Chrome's store.** In `transparent` and `hybrid` the broker re-signs
    every connection. Chrome ignores `SSL_CERT_FILE`, so `nestbox-desktop` imports
    `/run/secrets/egress-ca.crt` into `~/.pki/nssdb` and verifies it; the outcome is
    in `~/.nestbox/ca-state` (`trusted` / `failed` / `missing`). An untrusted CA
    looks like a block but the proxy logged `allow`, so no alert appears.
 5. **The decision.** Envoy asks `GET /api/v1/internal/policy/check/` with the
-   sandbox's source IP (a gateway sandbox's hop comes from the box's loopback and
-   carries no such IP — see "Checking a gateway sandbox"). Order: a DNS deny beats
-   everything except `off_allow_all`;
+   sandbox's identity: a verified `Proxy-Authorization` credential when the
+   sandbox presents one, otherwise the source address (ADR 0075). A credential
+   that does not verify is a 407 and never a fallback to the address. Order: a
+   DNS deny beats everything except `off_allow_all`;
    then a covering window; then the first matching rule by priority; otherwise
    default deny. `deny` → 403, `allow` → the request proceeds, and in an inspecting
    mode the broker terminates and re-encrypts.
@@ -68,10 +74,12 @@ before it was written down (ADR 0069).
 
 The rule is one rule on both runtimes; the place where the name is denied is not.
 
-- **A gateway sandbox (`openshell`) resolves names itself.** OpenShell's policy
-  DNS answers the lookup, the refusal is a DNS event, and the alert is on channel
-  `dns`. A working resolver is the precondition, so a lookup that fails for a
-  reason of its own proves nothing.
+- **A gateway sandbox (`openshell`) resolves through OpenShell's policy DNS.**
+  That resolver does not read the control API's DNS rules: a lookup of a denied
+  name still answers a synthetic address, and a failure there is OpenShell's own
+  `policy_dns_ineligible`, not a decision. A lookup therefore proves nothing
+  either way, and the DNS-deny step is a printed **SKIP** on this runtime
+  (ADR 0075), not a pass and not a failure.
 - **A Docker sandbox has no resolver.** Its network is the internal `runtime`
   network, which has no DNS server beyond Docker's own container names, so
   `socket.gethostbyname` fails for every external name — with or without a rule.
@@ -86,12 +94,9 @@ The rule is one rule on both runtimes; the place where the name is denied is not
   resolver event and cannot appear on this runtime.
 
 `deploy/scripts/acceptance-egress.py` branches on `runtime_kind` for this reason:
-step 8 reads the resolver on a gateway sandbox and drives the proxy on Docker, and
-asserts the channel the decision really recorded rather than any channel. On a
-gateway sandbox it also requires the lookup to fail *after* the rule was created:
-the resolver there is OpenShell's policy DNS, and a name it refuses on its own
-(e.g. `policy_dns_ineligible`) produces an alert that proves nothing about a
-Nestbox rule.
+on a gateway sandbox step 8 is a SKIP that names the policy-DNS reason, and on
+Docker it drives the proxy and asserts the channel the decision really recorded
+rather than any channel.
 
 ## Checking a gateway sandbox
 
@@ -103,15 +108,15 @@ and every proxy step fails for a reason the sandbox does not have. Measured on
 `desktop-os` on 2026-11-05: `docker exec … getent hosts host.openshell.internal`
 fails, the platform route answers `198.18.0.9` and connects to 18087.
 
-Three limits of that route are open (R2-19):
+Two limits of that route are open (ADR 0075):
 
-- **The proxy cannot tell which sandbox is calling.** The supervisor dials the
-  loopback publish from the box's own network namespace, so Envoy has no sandbox
-  source IP to send; the decision is logged with `"sandbox": null` and the
-  explanation "The proxy did not identify a sandbox, so no window or rule
-  applies." No alert is created for the refusal and a window or allow-everything
-  does not change it, so steps 5–7 cannot pass on `desktop-os` until the gateway
-  hop carries the sandbox's identity.
+- **The proxy cannot tell which sandbox is calling by address.** The supervisor
+  dials the loopback publish from the box's own network namespace, so Envoy has no
+  sandbox source IP to send. A gateway sandbox with an agent therefore presents a
+  per-sandbox credential through a loopback relay; the decision is logged with the
+  sandbox id, an alert is raised and a window answers it. A gateway sandbox with
+  no agent has no launcher install, so no relay and no credential, and a
+  hand-typed command in its terminal is still unattributed.
 - **A process's environment cannot be read.** `/proc/<pid>/exe` and
   `/proc/<pid>/environ` of every sandbox process are `Permission denied` from the
   exec session (a sibling started by another exec is denied too), while
@@ -137,8 +142,8 @@ caller that wants the narrow rule sends `cover: "host"`.
   sees a name, and the proxy resolves after the decision, so no address exists at
   decision time. The floor therefore classifies what the request names; a name such
   as `evil.example` whose answer is `172.x.x.x` stays a window for the proxy to
-  close (refuse a private upstream after resolution), next to the gateway identity
-  work. Reason and alternatives: ADR 0074.
+  close (refuse a private upstream after resolution). Reason and alternatives:
+  ADR 0074.
 - `desktop-os` on the OpenShell runtime is created in `forward_proxy`; the inspecting
   modes are routed to Docker (ADR 0052). The gateway used to refuse `CONNECT` to the
   proxy at the policy boundary, and the relay in step 2 removes that refusal, so the

@@ -15,6 +15,44 @@ GEOMETRY="${NESTBOX_DESKTOP_GEOMETRY:-1440x900}"
 PROFILE="$HOME/.config/nestbox-chrome"
 mkdir -p "$HOME/.vnc" "$HOME/.config" "$PROFILE" "$HOME/.pki/nssdb"
 
+# This sandbox's proxy address and, on a gateway, its credential relay come from
+# `env.sh`, which the control plane writes after the container is up. Sourcing it
+# here makes Chrome agree with every agent in the sandbox, which is what the
+# acceptance compares. A gateway container starts with the published proxy
+# address in its environment, so wait for the rewrite before the first Chrome
+# (ADR 0075).
+case "${HTTPS_PROXY:-}${https_proxy:-}" in
+  *host.openshell.internal*)
+    # A persistent home may still hold the previous version's env.sh, which named
+    # the published proxy. Wait for the rewrite, not merely for the file.
+    for _ in $(seq 1 60); do
+      if [ -s "$HOME/.nestbox/env.sh" ] \
+        && ! grep -q 'host.openshell.internal' "$HOME/.nestbox/env.sh" \
+        && [ -x "$HOME/.nestbox/bin/nestbox-proxy-relay" ] \
+        && [ -s "$HOME/.nestbox/proxy-credential" ] \
+        && [ -s "$HOME/.nestbox/proxy-upstream" ]; then
+        break
+      fi
+      sleep 1
+    done ;;
+esac
+[ -s "$HOME/.nestbox/env.sh" ] && . "$HOME/.nestbox/env.sh"
+
+# Chrome cannot take proxy credentials from `--proxy-server`: it asks the proxy
+# for a challenge and expects an interactive answer. The relay answers it, on
+# loopback, with this sandbox's `Proxy-Authorization` (ADR 0075). Started here
+# because the desktop is what a person drives; the agents' launcher starts the
+# same relay for the agent processes.
+relay="$HOME/.nestbox/bin/nestbox-proxy-relay"
+if [ -x "$relay" ] && command -v python3 >/dev/null 2>&1; then
+  pidfile="$HOME/.nestbox/proxy-relay.pid"
+  if ! kill -0 "$(cat "$pidfile" 2>/dev/null)" 2>/dev/null; then
+    python3 "$relay" >/dev/null 2>&1 &
+    echo $! > "$pidfile"
+    sleep 0.1
+  fi
+fi
+
 # A gateway sandbox's syscall filter refuses setuid(getuid()), which the X server
 # makes before it starts xkbcomp; this library answers "already that user" (see
 # idfix.c). Only when it is there, so a Docker sandbox is unaffected.
@@ -77,9 +115,10 @@ else
 fi
 
 # The proxy comes from the environment, which the control API writes for this
-# runtime (a container sandbox names the compose service, a gateway sandbox names
-# the host). Passing it as a flag as well keeps a Chrome that ignores the
-# variables from silently going direct.
+# runtime: a container sandbox names the compose service, a gateway sandbox names
+# its own loopback relay (which adds the sandbox's credential, ADR 0075).
+# Passing it as a flag as well keeps a Chrome that ignores the variables from
+# silently going direct.
 #
 # The prompts are off twice over: this flag list and the managed policy
 # `/etc/opt/chrome/policies/managed/nestbox.json` that `install.sh` writes. A

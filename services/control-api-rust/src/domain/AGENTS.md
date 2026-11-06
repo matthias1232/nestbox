@@ -40,7 +40,7 @@ microseconds is that it has none.
 
 | File | Responsibility |
 |---|---|
-| `sandbox.rs` | Sandbox, status, health, spec, version, and the detail/summary views; the summary carries the runtime's image-update flag; `image_update_available(stored, recipe_image_ref)` is the derivation that compares a recipe sandbox's stored reference with the recipe's current one |
+| `sandbox.rs` | Sandbox, status, health, spec, version, and the detail/summary views; the summary carries the runtime's image-update flag; `image_update_available` compares a recipe sandbox's reference with its recipe; `mint_proxy_token`/`proxy_authorization_header`/`proxy_credential_digest` are the gateway proxy credential and `attribute_egress` is "verified credential beats the address; a presented credential that fails is refused, never a fallback" (ADR 0075) |
 | `gateway.rs` | Gateway, status, settings drift |
 | `supervisor.rs` | Supervisor and its reported state |
 | `policy.rs` | The four-section document and its validation; `hot_and_cold` splits its sections for the preview |
