@@ -76,16 +76,24 @@ if [ "$ATTACH" = wireguard ]; then
   fi
 else
   [ -n "$LAN_ADDRESS" ] || { echo "apply.sh: a LAN-attached node needs NB_LAN_ADDRESS." >&2; exit 1; }
-  [ -n "$GATEWAY_LAN_IP" ] || {
-    echo "apply.sh: a LAN-attached node needs NB_GATEWAY_LAN_IP: the gateway's address in this LAN." >&2
-    exit 1
-  }
 fi
 
 case "$NB_EGRESS_LOCK" in
   strict|exit_local) ;;
   *) echo "apply.sh: NB_EGRESS_LOCK must be 'strict' or 'exit_local', not '$NB_EGRESS_LOCK'." >&2; exit 1 ;;
 esac
+
+# The gateway's address in this LAN. The control plane sends it when it knows it. When it does
+# not, this machine answers: on a LAN-attached node the default route is the router that also
+# reaches the hub — the gateway itself on its own LAN, the appliance on the appliance's LAN.
+if [ "$ATTACH" = lan ] && [ -z "$GATEWAY_LAN_IP" ]; then
+  GATEWAY_LAN_IP=$(ip route show default 2>/dev/null | awk '$1 == "default" {print $3; exit}')
+  [ -n "$GATEWAY_LAN_IP" ] || {
+    echo "apply.sh: no gateway LAN address. The control plane named none and this machine has no default route to read one from." >&2
+    exit 1
+  }
+  echo "The control plane did not name the gateway's LAN address; using this machine's default route: $GATEWAY_LAN_IP"
+fi
 
 if [ "$ATTACH" = wireguard ]; then
   [ -s /etc/wireguard/nb0.key ] || {
@@ -96,12 +104,19 @@ fi
 
 step "Connecting this node to its gateway ($GATEWAY_NAME, $ATTACH, $DIRECTION)"
 mkdir -p "$DIR/secrets" /etc/wireguard /etc/nestbox
-# The lock reads these back: the hub's address for a split tunnel, and the WAN interface for the
-# kill switch. The default route is still the WAN here, so it is the right moment to note it.
+# The lock reads these back: the hub's address for a split tunnel, the attachment and the
+# gateway's LAN address for a LAN node, and the WAN interface for the kill switch. The default
+# route is still untouched here, so it is the right moment to note where this machine left
+# before any lock changed it — `exit_local` restores exactly that line (G09).
 printf '%s\n' "$NB_HUB_IP" > /etc/nestbox/hub-ip
+printf '%s\n' "$ATTACH" > /etc/nestbox/attach
+printf '%s\n' "$GATEWAY_LAN_IP" > /etc/nestbox/gateway-lan-ip
 if [ ! -s /etc/nestbox/wan ]; then
   wan="$(ip route show default | awk '$1 == "default" {print $5; exit}')"
   if [ -n "$wan" ]; then printf '%s\n' "$wan" > /etc/nestbox/wan; fi
+fi
+if [ ! -s /etc/nestbox/default-route ]; then
+  ip route show default 2>/dev/null | head -1 > /etc/nestbox/default-route || true
 fi
 
 if [ "$ATTACH" = wireguard ]; then
@@ -166,10 +181,15 @@ else
   # address, and the runner is reachable on this LAN only from the gateway.
   ip route replace "$NB_HUB_IP/32" via "$GATEWAY_LAN_IP"
   if command -v iptables >/dev/null 2>&1; then
-    iptables -C INPUT -p tcp --dport 9000 -s "$GATEWAY_LAN_IP" -j ACCEPT 2>/dev/null \
-      || iptables -I INPUT 1 -p tcp --dport 9000 -s "$GATEWAY_LAN_IP" -j ACCEPT
-    iptables -C INPUT -p tcp --dport 9000 ! -s "$GATEWAY_LAN_IP" -j DROP 2>/dev/null \
-      || iptables -I INPUT 2 -p tcp --dport 9000 ! -s "$GATEWAY_LAN_IP" -j DROP
+    # One chain, rebuilt on every run, so a changed gateway address cannot leave an old
+    # ACCEPT behind. Port 9000 is the runner: only the gateway may open it, and the chain
+    # makes that a rule instead of a hope about where the runner binds.
+    LAN_CHAIN=NB-LAN-IN
+    iptables -N "$LAN_CHAIN" 2>/dev/null || true
+    iptables -F "$LAN_CHAIN"
+    iptables -C INPUT -j "$LAN_CHAIN" 2>/dev/null || iptables -I INPUT 1 -j "$LAN_CHAIN"
+    iptables -A "$LAN_CHAIN" -p tcp --dport 9000 -s "$GATEWAY_LAN_IP" -j ACCEPT
+    iptables -A "$LAN_CHAIN" -p tcp --dport 9000 -j DROP
   fi
   for _ in $(seq 1 20); do ping -c1 -W1 "$NB_HUB_IP" >/dev/null 2>&1 && break; sleep 1; done
   ping -c1 -W2 "$NB_HUB_IP" >/dev/null 2>&1 || {
@@ -245,14 +265,19 @@ cat > /usr/local/bin/nestbox-node-lock <<'LOCK'
 #!/bin/sh
 # nestbox-node-lock — set where this node's traffic leaves and what a sandbox can reach.
 #
-#   strict      the node is a full WireGuard tunnel: everything exits through the hub, and a
-#               container is stopped from bypassing it on the WAN interface.
-#   exit_local  the split tunnel of today: only the overlay goes through the hub, the internet
-#               is reached directly from this machine.
+#   strict      everything leaves through *this node's gateway*, not necessarily the control
+#               plane: the tunnel's peer is the gateway, and a gateway may itself exit locally or
+#               through the hub. On a tunnel node that is a full WireGuard tunnel (AllowedIPs
+#               0.0.0.0/0) plus a kill switch that stops a container from bypassing it on the
+#               WAN interface. On a LAN-attached node there is no tunnel to switch: the default
+#               route goes via the gateway's LAN address, and that route is the only way out.
+#   exit_local  the split tunnel of today: only the gateway and the control plane go through the
+#               tunnel, the internet is reached from this machine. On a LAN node the default
+#               route is put back exactly as it was before a lock changed it.
 #
 # Written by the node's apply script; the sync timer runs it when the control plane asks for a
-# different value. It is a script and not a long-running service because it changes one file and
-# one iptables rule — and a half-applied lock is worse than a visible failure.
+# different value. It is a script and not a long-running service because it changes one file, one
+# route or one iptables rule — and a half-applied lock is worse than a visible failure.
 set -eu
 
 want="${1-}"
@@ -264,14 +289,52 @@ case "$want" in
 esac
 
 mkdir -p /etc/nestbox
-# A LAN-attached node has no tunnel and no lock to apply: the LAN is the path, and the runner
-# binds only to the address the gateway reaches.
-if [ ! -s "$conf" ]; then
-  echo exit_local > /etc/nestbox/egress-lock
-  echo "egress lock: exit_local (no tunnel on this node)"
+attach="$(cat /etc/nestbox/attach 2>/dev/null || echo wireguard)"
+
+# --- LAN attach: the gateway is the way out, so its address is the lock -----------------------
+if [ "$attach" = lan ]; then
+  gateway="$(cat /etc/nestbox/gateway-lan-ip 2>/dev/null || true)"
+  [ -n "$gateway" ] || {
+    echo "nestbox-node-lock: no gateway LAN address is known; cannot set the route." >&2
+    exit 1
+  }
+  case "$want" in
+    strict)
+      # One default route, and it points at the gateway. A LAN node has no tunnel whose loss
+      # could be detected, so the route itself is the promise: every packet, container or not,
+      # leaves through the gateway or does not leave at all. That is the kill switch here.
+      ip route replace default via "$gateway"
+      echo "egress lock: strict (default route via $gateway, the gateway's LAN address)"
+      ;;
+    exit_local)
+      # The route this machine had before Nestbox touched it. `via`, `dev` and `metric` are the
+      # attributes `ip route replace` takes back; a DHCP `expires` in the saved line is not.
+      saved="$(head -1 /etc/nestbox/default-route 2>/dev/null || true)"
+      set -- $saved
+      restore=""
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          via|dev|metric)
+            if [ $# -ge 2 ]; then restore="$restore $1 $2"; shift 2; else shift; fi
+            ;;
+          *) shift ;;
+        esac
+      done
+      if [ -n "$restore" ]; then
+        # shellcheck disable=SC2086 # the attributes are the point of the loop above
+        ip route replace default $restore
+      else
+        ip route del default via "$gateway" 2>/dev/null || true
+      fi
+      echo "egress lock: exit_local (this machine's own route)"
+      ;;
+  esac
+  echo "$want" > /etc/nestbox/egress-lock
   exit 0
 fi
-# The hub's overlay address, remembered by the apply script; 10.77.0.1 is the hub's default.
+
+# --- WireGuard attach: one tunnel to the gateway, and a kill switch for what it must carry -----
+# The gateway's overlay address, remembered by the apply script; 10.77.0.1 is the hub's default.
 hub_ip="$(cat /etc/nestbox/hub-ip 2>/dev/null || echo 10.77.0.1)"
 # The addresses a split tunnel routes. On a gateway-attached node this is the gateway and the
 # control plane, not the control plane alone.
@@ -288,13 +351,14 @@ fi
 
 case "$want" in
   strict)
-    # Full tunnel: everything leaves through the hub. wg-quick installs the fwmark rules, so its
-    # own packets to the hub still go out of the WAN instead of back into the tunnel.
+    # Full tunnel: everything leaves through the gateway. wg-quick installs the fwmark rules, so
+    # its own packets to the gateway still go out of the WAN instead of back into the tunnel.
     sed -i 's|^AllowedIPs = .*|AllowedIPs = 0.0.0.0/0|' "$conf"
     grep -q '^DNS' "$conf" || sed -i '/^\[Interface\]/a DNS = 1.1.1.1' "$conf"
     wg-quick down nb0 2>/dev/null || true; wg-quick up nb0
     # Kill switch for containers: nothing forwarded out of the WAN interface. Host processes
-    # (image pulls, model downloads) follow the default route, which is now the tunnel.
+    # (image pulls, model downloads) follow the default route, which is now the tunnel. The
+    # WireGuard transport itself is host traffic and keeps its way out of the WAN.
     if [ -n "$wan" ]; then
       if ! iptables -C DOCKER-USER -o "$wan" -j REJECT 2>/dev/null; then
         iptables -I DOCKER-USER -o "$wan" -j REJECT || {
@@ -317,9 +381,45 @@ case "$want" in
 esac
 
 echo "$want" > /etc/nestbox/egress-lock
-echo "egress lock: $want (wan ${wan:-unknown})"
+echo "egress lock: $want (gateway ${hub_ip}, wan ${wan:-unknown})"
 LOCK
 chmod 755 /usr/local/bin/nestbox-node-lock
+
+step "Installing the exit-address reporter"
+cat > /usr/local/bin/nestbox-node-exit-ip <<'EXITIP'
+#!/bin/sh
+# nestbox-node-exit-ip — the address this node's traffic has on the outside, measured here and
+# reported to the control plane (G09).
+#
+# It is measured by the machine, not by the console: the browser's address is the browser's, and
+# the control plane's is the control plane's. A strict node therefore reports its gateway's exit,
+# a LAN-attached node the exit its gateway's LAN uses, and an `exit_local` node its own.
+#
+# The answer must be an IP literal. A captive portal that answers a request with a login page must
+# not become "this node's address"; the last good value is kept instead. A failure is not an
+# error: the timer runs again in five minutes, and the page shows the last measurement with its age.
+set -eu
+DIR=/opt/nestbox-node
+cd "$DIR"
+# shellcheck source=/dev/null
+. ./.env
+URL=${EXIT_IP_URL:-https://api.ipify.org}
+ip="$(curl -fsS -m 10 "$URL" 2>/dev/null | tr -d '\r\n' | cut -c1-64 || true)"
+case "$ip" in
+  ''|*[!0-9a-fA-F:.]*)
+    echo "exit ip: no usable answer from $URL; keeping the last value" >&2
+    exit 0
+    ;;
+esac
+if curl -fsS -m 20 -X POST -H "Authorization: Bearer $(cat secrets/node-token)" \
+     -H "x-nestbox-node: $NODE_ID" -H 'content-type: text/plain' \
+     --data-binary "$ip" -o /dev/null "$CONTROL_OVERLAY/api/v1/node/exit-ip"; then
+  echo "exit ip: $ip"
+else
+  echo "exit ip: the control plane did not take it" >&2
+fi
+EXITIP
+chmod 755 /usr/local/bin/nestbox-node-exit-ip
 
 step "Installing the sync timer (the node follows the control plane's version and its lock)"
 cat > /usr/local/bin/nestbox-node-sync <<'SYNC'
@@ -362,6 +462,10 @@ if [ -n "$WANT" ] && [ "$WANT" != "$CURRENT" ]; then
   nestbox-node-lock "$WANT" || echo "egress lock '$WANT' could not be applied" >&2
 fi
 
+# Where this node leaves, after the lock has settled. Best effort: a node without internet keeps
+# the last value the control plane has.
+nestbox-node-exit-ip 2>/dev/null || true
+
 docker compose --env-file .env pull -q
 docker compose --env-file .env up -d
 SYNC
@@ -386,15 +490,13 @@ UNIT
 systemctl daemon-reload
 systemctl enable --now nestbox-node-sync.timer >/dev/null 2>&1 || true
 
-if [ "$ATTACH" = wireguard ]; then
-  step "Applying the egress lock ($NB_EGRESS_LOCK)"
-  # Docker has to be running for the DOCKER-USER chain the kill switch lives in, and prepare.sh
-  # started it. This runs before the first pull on purpose: the images then come through the
-  # lock's tunnel instead of around it.
-  nestbox-node-lock "$NB_EGRESS_LOCK"
-else
-  step "No egress lock on a LAN-attached node"
-fi
+step "Applying the egress lock ($NB_EGRESS_LOCK)"
+# The same command on both attachments: on a tunnel node it brings the full or split tunnel up,
+# on a LAN node it moves (strict) or restores (exit_local) the default route through the gateway.
+# Docker has to be running for the DOCKER-USER chain the kill switch lives in, and prepare.sh
+# started it. This runs before the first pull on purpose: the images then come through the lock's
+# path instead of around it.
+nestbox-node-lock "$NB_EGRESS_LOCK"
 
 step "Pulling and starting the $ROLE package"
 cd "$DIR"
@@ -407,4 +509,7 @@ if [ "$ROLE" != gateway ]; then
     exit 1
   }
 fi
+# Measure where this node leaves now that everything is up, so the node page has a value from
+# the first minute instead of after the first timer run.
+nestbox-node-exit-ip || true
 step "Done. This machine is node '$NB_NODE_NAME' ($ROLE). It shows up online in the console within a minute."

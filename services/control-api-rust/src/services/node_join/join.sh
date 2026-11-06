@@ -80,6 +80,11 @@ NB_DIAL_DIRECTION=$(opt dial_direction); NB_DIAL_DIRECTION=${NB_DIAL_DIRECTION:-
 NB_SSH_PATH=$(opt ssh_path);            NB_SSH_PATH=${NB_SSH_PATH:-via_gateway}
 NB_GATEWAY_NAME=$(opt gateway_name);    NB_GATEWAY_NAME=${NB_GATEWAY_NAME:-hub}
 NB_GATEWAY_LAN_IP=$(opt gateway_lan_ip)
+# The LANs the gateway fronts, comma separated for the gateway package's own rules. A node
+# ignores it; an older control plane answers nothing and the gateway keeps its tunnel-only case.
+NB_GATEWAY_LAN_CIDRS=$(python3 -c 'import json,sys
+value = json.load(sys.stdin).get("gateway_lan_cidrs") or []
+print(",".join(value) if isinstance(value, list) else value)' <<<"$ANSWER")
 NB_LAN_ADDRESS=$(opt lan_address);      NB_LAN_ADDRESS=${NB_LAN_ADDRESS:-$LAN_ADDRESS}
 NB_LISTEN_PORT=$(opt listen_port)
 # The tunnel is rendered by the control plane, with a placeholder where the private key goes:

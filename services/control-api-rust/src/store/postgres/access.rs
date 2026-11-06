@@ -202,7 +202,15 @@ pub async fn node_endpoint(
     scope: &mut TenantScope<'_>,
     node_id: Uuid,
 ) -> Result<NodeEndpoint, StoreError> {
-    let row = sqlx::query("SELECT name, public_address, public_hostname FROM nodes WHERE id = $1")
+    // A LAN-attached node has no overlay a client can reach and often no address of its own on
+    // the internet; its LAN address is the one the gateway (and a machine beside it) reaches.
+    let row = sqlx::query(
+        "SELECT name,
+                COALESCE(CASE WHEN attach = 'lan' THEN host(lan_address) END,
+                         public_address, host(lan_address)) AS public_address,
+                public_hostname
+           FROM nodes WHERE id = $1",
+    )
         .bind(node_id)
         .fetch_optional(scope.connection())
         .await?
@@ -243,8 +251,12 @@ pub async fn port_pool(
     node_id: Uuid,
 ) -> Result<NodePortPool, StoreError> {
     let row = sqlx::query(
+        // Sandbox ports bind to the address a client reaches this node at. On a LAN-attached
+        // node that is its LAN address: an overlay address it does not have would make the
+        // forward unreachable (ADR 0072, section 3; G04).
         "SELECT id,
-                COALESCE(public_address, host(lan_address), overlay_ip) AS public_address,
+                COALESCE(CASE WHEN attach = 'lan' THEN host(lan_address) END,
+                         public_address, host(lan_address), overlay_ip) AS public_address,
                 port_pool_start, port_pool_end
            FROM nodes WHERE id = $1",
     )

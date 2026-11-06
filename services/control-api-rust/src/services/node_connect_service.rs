@@ -374,6 +374,8 @@ fn nb_env(answer: &node_join_service::JoinAnswer) -> BTreeMap<String, String> {
     env.insert("NB_LISTEN_PORT".to_string(), answer.listen_port.map(|port| port.to_string()).unwrap_or_default());
     env.insert("NB_LAN_ADDRESS".to_string(), answer.lan_address.clone().unwrap_or_default());
     env.insert("NB_GATEWAY_LAN_IP".to_string(), answer.gateway_lan_ip.clone().unwrap_or_default());
+    // The LANs a gateway fronts; empty for every other role, which ignores the variable.
+    env.insert("NB_GATEWAY_LAN_CIDRS".to_string(), answer.gateway_lan_cidrs.join(","));
     env.insert(
         "NB_WG_CONF_B64".to_string(),
         answer.wireguard_config.as_deref().map(|text| engine.encode(text)).unwrap_or_default(),
@@ -498,6 +500,18 @@ pub async fn egress_lock_for_node(
     node_id: Uuid,
     presented_token: &str,
 ) -> Result<String, ApiError> {
+    verified_lock(ctx, node_id, presented_token).await
+}
+
+/// Prove a node's token and return the lock it should apply.
+///
+/// One function for every node-token read, so a new route cannot check the token differently
+/// from the ones beside it. A missing node, a missing locator and a wrong token are one refusal.
+async fn verified_lock(
+    ctx: &ServiceContext,
+    node_id: Uuid,
+    presented_token: &str,
+) -> Result<String, ApiError> {
     let credentials = crate::store::postgres::node_gateway::gateway_credentials(&ctx.pool, node_id)
         .await
         .map_err(ApiError::from)?;
@@ -509,6 +523,40 @@ pub async fn egress_lock_for_node(
     };
     node_token::verify(&locator, &ctx.secret_dir, presented_token).map_err(|error| error.to_api())?;
     Ok(lock)
+}
+
+/// Store the exit address a node measured for itself (G09).
+///
+/// The node fetches a public echo service through whatever route it has and posts the answer
+/// here. It is the only honest source: the control plane's own address, and certainly the
+/// browser's, describe a different machine. The value must be an IP literal, because a node that
+/// was redirected to a captive portal would otherwise store an HTML page as "its address".
+pub async fn record_exit_ip_for_node(
+    ctx: &ServiceContext,
+    node_id: Uuid,
+    presented_token: &str,
+    exit_ip: &str,
+) -> Result<(), ApiError> {
+    verified_lock(ctx, node_id, presented_token).await?;
+    let exit_ip = exit_ip_value(exit_ip)?;
+    crate::store::postgres::node_gateway::record_exit_ip(&ctx.pool, node_id, exit_ip)
+        .await
+        .map_err(ApiError::from)
+}
+
+/// The exit address a node reported, or the sentence that refuses it.
+///
+/// Pure, so the rule is a test rather than a hope: an IPv4 or IPv6 literal is the whole contract.
+/// A captive portal that answers the node's request with a login page must not be stored as the
+/// address this node leaves by.
+pub fn exit_ip_value(value: &str) -> Result<&str, ApiError> {
+    let value = value.trim();
+    if value.is_empty() || value.parse::<std::net::IpAddr>().is_err() {
+        return Err(ApiError::validation(
+            "A node reports its exit address as an IP literal, not a sentence.",
+        ));
+    }
+    Ok(value)
 }
 
 /// Re-read the hub's WireGuard state and update the nodes.
@@ -595,5 +643,15 @@ mod tests {
         let cut = tail(&long);
         assert_eq!(cut.len(), 300);
         assert!(long.ends_with(&cut));
+    }
+
+    #[test]
+    fn a_reported_exit_address_is_an_ip_literal_and_never_a_page() {
+        assert_eq!(exit_ip_value(" 203.0.113.9\n").expect("v4"), "203.0.113.9");
+        assert_eq!(exit_ip_value("2001:db8::1").expect("v6"), "2001:db8::1");
+        // A captive portal answers with HTML; that is not where the node leaves by.
+        assert!(exit_ip_value("<html>login</html>").is_err());
+        assert!(exit_ip_value("").is_err());
+        assert!(exit_ip_value("ifconfig.me says 203.0.113.9").is_err());
     }
 }

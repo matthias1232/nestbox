@@ -137,6 +137,11 @@ pub struct TunnelStatus {
     pub tx_bytes: i64,
     /// The node's address as the hub sees it.
     pub endpoint: Option<String>,
+    /// The exit address the node measured and reported, when it has one. The node measures it,
+    /// never the browser: only the machine knows where its own traffic leaves (G09).
+    pub exit_ip: Option<String>,
+    /// Seconds since the node measured `exit_ip`.
+    pub exit_ip_age_seconds: Option<i64>,
 }
 
 /// One peer line of `wg show <if> dump`.

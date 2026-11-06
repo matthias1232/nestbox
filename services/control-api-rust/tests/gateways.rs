@@ -495,6 +495,7 @@ async fn a_gateway_pulls_its_peers_and_pushes_the_status_of_the_nodes_behind_it(
         gateway_node,
         gateway_token,
         Some(KEY_GATEWAY),
+        None,
         &dump,
     )
     .await
@@ -562,12 +563,12 @@ async fn a_gateway_pulls_its_peers_and_pushes_the_status_of_the_nodes_behind_it(
     // the file a good push left behind.
     let before = std::fs::read_to_string(&path).expect("the stored dump");
     assert!(network_gateway_service::record_status(
-        &ctx, &config, gateway_node, gateway_token, Some(KEY_GATEWAY), "{\"error\":\"nope\"}"
+        &ctx, &config, gateway_node, gateway_token, Some(KEY_GATEWAY), None, "{\"error\":\"nope\"}"
     )
     .await
     .is_err());
     assert!(network_gateway_service::record_status(
-        &ctx, &config, gateway_node, gateway_token, Some("not-a-key"), &dump
+        &ctx, &config, gateway_node, gateway_token, Some("not-a-key"), None, &dump
     )
     .await
     .is_err());

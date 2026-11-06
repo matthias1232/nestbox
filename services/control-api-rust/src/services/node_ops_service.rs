@@ -266,8 +266,20 @@ pub async fn summary(ctx: &ServiceContext, principal: &Principal, id: Uuid) -> R
             .map_err(db)?;
     let image_count = |state: &str| image_rows.iter().find(|(name, _)| name == state).map(|(_, count)| *count).unwrap_or(0);
 
-    let tunnel = sqlx::query_as::<_, (String, Option<chrono::DateTime<chrono::Utc>>, i64, i64, String)>(
-        "SELECT tunnel_state, tunnel_handshake_at, tunnel_rx_bytes, tunnel_tx_bytes, egress_lock
+    let tunnel = sqlx::query_as::<
+        _,
+        (
+            String,
+            Option<chrono::DateTime<chrono::Utc>>,
+            i64,
+            i64,
+            String,
+            Option<String>,
+            Option<chrono::DateTime<chrono::Utc>>,
+        ),
+    >(
+        "SELECT tunnel_state, tunnel_handshake_at, tunnel_rx_bytes, tunnel_tx_bytes, egress_lock,
+                exit_ip, exit_ip_measured_at
            FROM nodes WHERE id = $1",
     )
     .bind(id)
@@ -296,9 +308,15 @@ pub async fn summary(ctx: &ServiceContext, principal: &Principal, id: Uuid) -> R
         })
         .collect();
 
+    let now = chrono::Utc::now();
     let tunnel = match tunnel {
-        Some((state, handshake_at, rx, tx, lock)) => serde_json::json!({
+        Some((state, handshake_at, rx, tx, lock, exit_ip, exit_measured_at)) => serde_json::json!({
             "state": state, "handshake_at": handshake_at, "rx_bytes": rx, "tx_bytes": tx, "egress_lock": lock,
+            // The exit address the node measured for itself and its age (G09). The page shows the
+            // age as well, because a measurement from an hour ago describes a route that may have
+            // moved since.
+            "exit_ip": exit_ip,
+            "exit_ip_age_seconds": exit_measured_at.map(|at| (now - at).num_seconds().max(0)),
         }),
         None => serde_json::Value::Null,
     };

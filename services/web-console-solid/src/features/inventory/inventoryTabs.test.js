@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { activeTab, ago, countBelow, findNode, gib, nodesBelow, pairText, stamp, tabFromSearch, tabPath, tabsFor, toGib, worstStatus } from './inventoryTabs.js';
+import { activeTab, ageText, ago, countBelow, findNode, gib, nodesBelow, pairText, stamp, tabFromSearch, tabPath, tabsFor, toGib, worstStatus } from './inventoryTabs.js';
 
 const ids = (kind, role) => tabsFor(kind, role).map((t) => t.id);
 
@@ -46,6 +46,14 @@ test('age reads in words', () => {
   const now = Date.parse('2026-11-03T12:00:00Z');
   assert.equal(ago('2026-11-03T11:57:00Z', now), '3 min ago');
   assert.equal(ago('nope', now), '–');
+});
+
+test('an age the API reports in seconds reads in the same words', () => {
+  assert.equal(ageText(12), '12 s ago');
+  assert.equal(ageText(180), '3 min ago');
+  assert.equal(ageText(9000), '2 h ago');
+  assert.equal(ageText(null), '–');
+  assert.equal(ageText(-1), '–');
 });
 
 test('a timestamp reads as the local date and minute, not a raw ISO string', () => {

@@ -98,6 +98,16 @@ export function ago(iso, now = Date.now()) {
   return `${Math.floor(seconds / 86400)} d ago`;
 }
 
+// The same wording for an age the API already reports in seconds (an exit IP measured by the
+// node, G09), so a page never has to turn an age back into a timestamp.
+export function ageText(seconds) {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return '–';
+  if (seconds < 60) return `${Math.round(seconds)} s ago`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} h ago`;
+  return `${Math.floor(seconds / 86400)} d ago`;
+}
+
 // An ISO instant as the local "YYYY-MM-DD HH:mm" an operator reads in a detail view (V16).
 // A raw "2026-10-27T01:00:25.368741Z" says nothing about the operator's clock; unknown reads "–".
 export function stamp(iso) {

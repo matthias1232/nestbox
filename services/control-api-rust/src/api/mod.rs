@@ -755,6 +755,11 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/node/egress-lock",
             get(node_connect::node_egress_lock),
         )
+        // The exit address the node measured for itself (G09).
+        .route(
+            "/api/v1/node/exit-ip",
+            post(node_connect::node_exit_ip),
+        )
         // Network gateways: a node that hubs its own nodes (ADR 0072).
         .route(
             "/api/v1/network-gateways",

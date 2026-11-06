@@ -26,7 +26,7 @@ import NodeStoresTab from './NodeStoresTab.jsx';
 import ScopedSandboxesTab from './ScopedSandboxesTab.jsx';
 import ScopedModelsTab from './ScopedModelsTab.jsx';
 import { useNodeSummary, useTabState } from './useNodeSummary.js';
-import { nodesBelow, gib } from './inventoryTabs.js';
+import { nodesBelow, gib, ageText } from './inventoryTabs.js';
 import '../../styles/inventory.css';
 
 const STATUS_WORD = { online: 'running', degraded: 'degraded', offline: 'offline', unknown: 'unknown' };
@@ -215,6 +215,17 @@ export default function NodePage(props) {
         <button type="button" class="primary" onClick={() => navigate(`${paths.menu('models')}?deploy=1&node=${encodeURIComponent(name())}`)}>Deploy model here</button>
         <button type="button" class="secondary" disabled={busy() === 'probe'} onClick={probe}>Probe</button>
         <button type="button" class="secondary" onClick={() => { setTarget(siblings()[0]?.name || ''); setDialog('drain'); }}>Drain…</button>
+      </Show>
+      {/* The exit address the node measured itself. Not the browser's: the page may be open
+          anywhere, and the node knows where its own traffic leaves (G09). */}
+      <Show when={isOperator()}>
+        <span class="inv-lock" title="Where this node's traffic leaves, measured by the node itself">
+          <span class="muted small">Exit IP</span>
+          <span class="mono small">{summary.data()?.tunnel?.exit_ip || 'not measured yet'}</span>
+          <Show when={summary.data()?.tunnel?.exit_ip}>
+            <span class="muted small">{ageText(summary.data()?.tunnel?.exit_ip_age_seconds)}</span>
+          </Show>
+        </span>
       </Show>
       <Show when={role() === 'admin'}>
         <span class="inv-lock" title="How this node reaches the internet (admin only)">
