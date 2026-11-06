@@ -724,7 +724,10 @@ def check_refusal() -> str:
     )
     message = ""
     if isinstance(answer, dict):
-        message = str(answer.get("message") or "")
+        # The API answers `{"error": {"code", "message"}}`; a bare `message` is
+        # accepted too so the assertion is about the text, not the envelope.
+        error = answer.get("error") if isinstance(answer.get("error"), dict) else {}
+        message = str(answer.get("message") or error.get("message") or "")
         if status in {200, 201} and answer.get("id"):
             # An older control plane accepted it. Do not leave the broken sandbox
             # behind while the assertion below explains what is wrong.
