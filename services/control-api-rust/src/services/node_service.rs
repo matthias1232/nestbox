@@ -36,6 +36,27 @@ const MAX_DISPLAY_NAME_CHARS: usize = 120;
 /// Longest accepted description.
 const MAX_DESCRIPTION_CHARS: usize = 500;
 
+/// Refuse a display name that is empty, too long, or carries a control character.
+///
+/// The name is written into the peer file a gateway applies as root (ADR 0072), so a line
+/// break would start a new `[Peer]` section. The rule lives here rather than in the renderer:
+/// a value that cannot be represented safely is refused at the boundary, not escaped later.
+fn validate_display_name(display_name: &str) -> Result<&str, String> {
+    let display_name = display_name.trim();
+    if display_name.is_empty() {
+        return Err("A node needs a display name.".into());
+    }
+    if display_name.chars().count() > MAX_DISPLAY_NAME_CHARS {
+        return Err(format!(
+            "A display name may be at most {MAX_DISPLAY_NAME_CHARS} characters."
+        ));
+    }
+    if display_name.chars().any(char::is_control) {
+        return Err("A display name cannot contain line breaks or control characters.".into());
+    }
+    Ok(display_name)
+}
+
 /// A node with the numbers a console draws it with.
 ///
 /// The node row, its budget, and whether the budget came from a measurement are
@@ -193,15 +214,8 @@ pub async fn update_display(
 ) -> Result<NodeView, ApiError> {
     require(principal, Permission::NodeManage)?;
 
-    let display_name = display_name.trim();
-    if display_name.is_empty() {
-        return Err(ApiError::validation("A node needs a display name."));
-    }
-    if display_name.chars().count() > MAX_DISPLAY_NAME_CHARS {
-        return Err(ApiError::validation(format!(
-            "A display name may be at most {MAX_DISPLAY_NAME_CHARS} characters."
-        )));
-    }
+    let display_name =
+        validate_display_name(display_name).map_err(|message| ApiError::validation(message))?;
     let description = description.map(str::trim).filter(|text| !text.is_empty());
     if let Some(text) = description {
         if text.chars().count() > MAX_DESCRIPTION_CHARS {
@@ -381,6 +395,28 @@ mod tests {
     use crate::domain::model::GpuDevice;
 
     const GIB: i64 = 1024 * 1024 * 1024;
+
+    #[test]
+    fn a_display_name_with_a_line_break_is_refused() {
+        // The name reaches a peer file that a gateway applies as root; a newline would
+        // start a section of the attacker's choosing.
+        for refused in [
+            "gpu-07\nAddress = 0.0.0.0/0",
+            "gpu-07\r\n[Peer]",
+            "gpu-07\tv2",
+            "gpu\u{0}07",
+        ] {
+            assert!(
+                validate_display_name(refused).is_err(),
+                "accepted {refused:?}"
+            );
+        }
+        assert!(validate_display_name("  ").is_err());
+        assert_eq!(
+            validate_display_name("  gpu-07 (RTX 4090)  "),
+            Ok("gpu-07 (RTX 4090)")
+        );
+    }
 
     fn profile(ram: i64, vram: i64, cores: i32) -> HardwareProfile {
         HardwareProfile {

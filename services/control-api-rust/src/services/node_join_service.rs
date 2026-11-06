@@ -28,6 +28,7 @@ use crate::error::{ApiError, ErrorCode};
 use crate::runtime::router::RemoteNode;
 use crate::security::{node_token, session};
 use crate::store::TenantScope;
+use crate::store::postgres::network_gateways::AddressesInUse;
 
 const SCRIPT: &str = include_str!("node_join/join.sh");
 const COMPOSE: &str = include_str!("node_join/compose.yml");
@@ -440,6 +441,15 @@ pub fn next_free_host(prefix: &str, used: &[String]) -> Option<String> {
     (2..=254u32)
         .map(|n| format!("{prefix}.{n}"))
         .find(|candidate| !used.iter().any(|u| u == candidate))
+}
+
+/// The next free host after every row and every running move that already holds an address.
+///
+/// Allocation must not look at `nodes` alone: a personal profile and a node in the middle of
+/// a move both hold addresses that are not in that table yet. Both callers of
+/// `next_free_host` go through this function so the rule cannot be stated twice.
+pub fn next_free_host_across(prefix: &str, taken: &AddressesInUse) -> Option<String> {
+    next_free_host(prefix, &taken.all())
 }
 
 /// The `10.77.N` prefix of a site network such as `10.77.3.0/24`.
@@ -1028,15 +1038,19 @@ pub async fn join_with_details(
     } else if let Some(gateway) = &gateway {
         let prefix = prefix_of(&gateway.overlay_cidr)
             .ok_or_else(|| ApiError::internal("a gateway network is malformed"))?;
-        let used: Vec<String> = sqlx::query_scalar(
-            "SELECT overlay_ip FROM nodes WHERE overlay_ip IS NOT NULL AND overlay_ip LIKE $1",
+        let taken = crate::store::postgres::network_gateways::addresses_in_use(
+            &mut *tx,
+            environment_id,
+            &prefix,
         )
-        .bind(format!("{prefix}.%"))
-        .fetch_all(&mut *tx)
         .await
-        .map_err(db)?;
-        let address = next_free_host(&prefix, &used)
-            .ok_or_else(|| ApiError::unavailable(ErrorCode::NODE_RUNTIME_UNAVAILABLE, "This gateway's network is full."))?;
+        .map_err(ApiError::from)?;
+        let address = next_free_host_across(&prefix, &taken).ok_or_else(|| {
+            ApiError::unavailable(
+                ErrorCode::NODE_RUNTIME_UNAVAILABLE,
+                "This gateway's network is full.",
+            )
+        })?;
         (address, gateway.overlay_cidr.clone())
     } else {
         // The site's network, made on first use. Locked so two joins do not both make one.
@@ -1058,13 +1072,19 @@ pub async fn join_with_details(
             }
         };
         let prefix = prefix_of(&cidr).ok_or_else(|| ApiError::internal("a site network is malformed"))?;
-        let used: Vec<String> = sqlx::query_scalar("SELECT overlay_ip FROM nodes WHERE overlay_ip LIKE $1")
-            .bind(format!("{prefix}.%"))
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(db)?;
-        let address = next_free_host(&prefix, &used)
-            .ok_or_else(|| ApiError::unavailable(ErrorCode::NODE_RUNTIME_UNAVAILABLE, "This site's network is full."))?;
+        let taken = crate::store::postgres::network_gateways::addresses_in_use(
+            &mut *tx,
+            environment_id,
+            &prefix,
+        )
+        .await
+        .map_err(ApiError::from)?;
+        let address = next_free_host_across(&prefix, &taken).ok_or_else(|| {
+            ApiError::unavailable(
+                ErrorCode::NODE_RUNTIME_UNAVAILABLE,
+                "This site's network is full.",
+            )
+        })?;
         (address, cidr)
     };
 
@@ -1185,6 +1205,23 @@ pub async fn join_with_details(
     .await
     .map_err(db)?;
     sqlx::query("UPDATE node_join_tokens SET node_id = $2 WHERE id = $1").bind(token_id).bind(node_id).execute(&mut *tx).await.map_err(db)?;
+    // Every node has a default data store from the moment it exists (ADR 0073). Migration
+    // 0095 wrote one for the nodes that existed then; a node that joins later gets the same
+    // row here, before anything can point a persistent root at a store that is not there.
+    let default_store = crate::domain::data_store::NewDataStore::default_for(
+        &super::persist_service::persistent_base(),
+    );
+    sqlx::query(
+        "INSERT INTO data_stores (environment_id, node_id, name, kind, path, is_default, state)
+         VALUES ($1, $2, $3, 'local', $4, true, 'ready')",
+    )
+    .bind(environment_id)
+    .bind(node_id)
+    .bind(&default_store.name)
+    .bind(&default_store.path)
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
     // How the gateway reaches this node and how the node should leave: written in the same
     // transaction as the row, so a node never exists half described.
     let dialled = if settings.direction == DialDirection::GatewayDials { endpoint.as_ref() } else { None };
@@ -2238,6 +2275,38 @@ mod tests {
         assert_eq!(next_free_host("10.77.3", &["10.77.3.2".into(), "10.77.3.3".into()]), Some("10.77.3.4".into()));
         let full: Vec<String> = (2..=254).map(|n| format!("10.77.3.{n}")).collect();
         assert_eq!(next_free_host("10.77.3", &full), None);
+    }
+
+    #[test]
+    fn an_address_held_by_a_profile_or_a_running_move_is_not_handed_out() {
+        // The union is the point: a row that only `nodes` knows about would hand out the
+        // address of a client profile or of a node whose move has not committed yet.
+        let taken = AddressesInUse {
+            nodes: vec!["10.77.3.2".into()],
+            clients: vec!["10.77.3.3".into()],
+            moves: vec!["10.77.3.4".into()],
+        };
+        assert_eq!(
+            next_free_host_across("10.77.3", &taken),
+            Some("10.77.3.5".into())
+        );
+        // One source alone still reserves its address.
+        let profiles_only = AddressesInUse {
+            clients: vec!["10.77.3.2".into()],
+            ..AddressesInUse::default()
+        };
+        assert_eq!(
+            next_free_host_across("10.77.3", &profiles_only),
+            Some("10.77.3.3".into())
+        );
+        let moves_only = AddressesInUse {
+            moves: vec!["10.77.3.2".into()],
+            ..AddressesInUse::default()
+        };
+        assert_eq!(
+            next_free_host_across("10.77.3", &moves_only),
+            Some("10.77.3.3".into())
+        );
     }
 
     #[test]

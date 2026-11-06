@@ -188,6 +188,45 @@ fn agent_files_take_the_proxy_from_the_sandbox_runtime() {
     );
 }
 
+/// A provisioning side effect is a POST, never a GET.
+///
+/// `GET /nodes/{id}/access?map=` used to create a public port map. A GET carries no CSRF token
+/// and is issued by browsers, proxies and link previews without anyone asking, so the write was
+/// reachable without the session's consent. The read and the write share a path but not a
+/// method, and the read takes no parameter that can provision.
+#[test]
+fn a_side_effect_is_never_a_get() {
+    let router = read(&src_root().join("api/mod.rs"));
+    let start = router
+        .find("\"/api/v1/nodes/{id}/access\"")
+        .expect("the access route is registered");
+    let rest = &router[start..];
+    let route = &rest[..rest.len().min(240)];
+    assert!(
+        route.contains(".post(node_access::provision)"),
+        "the access write must be a POST: {route}"
+    );
+
+    let handler = read(&src_root().join("api/node_access.rs"));
+    let start = handler
+        .find("pub async fn get(")
+        .expect("the access read handler exists");
+    let rest = &handler[start..];
+    let end = rest[1..]
+        .find("\npub async fn ")
+        .map(|offset| offset + 1)
+        .unwrap_or(rest.len());
+    let body = &rest[..end];
+    assert!(
+        !body.contains("Query<"),
+        "the access read must not take a provisioning parameter"
+    );
+    assert!(
+        !body.contains("ensure_port_map"),
+        "the access read must not provision a port"
+    );
+}
+
 #[test]
 fn adr_index_matches_the_files() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));

@@ -17,6 +17,7 @@ use crate::domain::tenancy::{self, OrganizationKind};
 use crate::error::{ApiError, ErrorCode, StoreError};
 use crate::security::session;
 use crate::store::TenantScope;
+use crate::store::postgres::network_gateways::ensure_hub;
 
 fn db(error: sqlx::Error) -> ApiError {
     ApiError::from(crate::store::map_sqlx_error(error))
@@ -252,6 +253,10 @@ pub async fn onboard(
         .execute(&mut *tx)
         .await
         .map_err(db)?;
+    // The hub row belongs to the data center, not to the first node that joins it (ADR 0072).
+    ensure_hub(&mut tx, environment_id)
+        .await
+        .map_err(ApiError::from)?;
     sqlx::query("INSERT INTO sites (environment_id, name, slug, kind) VALUES ($1, 'Main site', 'main', 'home')")
         .bind(environment_id)
         .execute(&mut *tx)
@@ -316,6 +321,9 @@ pub async fn create_data_center(
         .execute(&mut *tx)
         .await
         .map_err(db)?;
+    // A new data center is usable for nodes from the moment it exists, so its hub row is
+    // written with it rather than left for the first join (ADR 0072).
+    ensure_hub(&mut tx, id).await.map_err(ApiError::from)?;
     sqlx::query("INSERT INTO sites (environment_id, name, slug, kind) VALUES ($1, 'Main site', 'main', 'home')")
         .bind(id)
         .execute(&mut *tx)

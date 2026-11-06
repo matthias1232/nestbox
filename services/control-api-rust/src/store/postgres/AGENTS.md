@@ -40,7 +40,7 @@ the codebase where SQL appears.
 | `gateways.rs` | Gateways, supervisors, sync state |
 | `models.rs` | Model catalog, hardware profiles, inference rows, the catalog-sync upsert |
 | `model_installs.rs` | One model on one node: reservation, state, provider link, its job |
-| `nodes.rs` | Nodes, the local node, seed marks, display fields, sandbox counts per node |
+| `nodes.rs` | Nodes, the local node, seed marks, display fields, sandbox counts per node. N4: the row carries `role`, `attach` and `network_gateway_id`, so the list can say what a node may run and which gateway it is behind |
 | `node_gateway.rs` | A node's tunnel state and egress lock, the gateway columns a join writes, the credentials a node presents (`nodes` has no policy: unscoped reads) |
 | `jobs.rs` | Jobs, targets, schedules; `settle_interrupted` (pool, not scope: the boot has no principal) marks the given kinds' `pending`/`running` rows failed, for the jobs a restart killed; each `UPDATE` names its own `environment_id` beside the scope's row-level policy |
 | `environments.rs` | Environments, clusters, nodes, overview counts |
@@ -156,5 +156,5 @@ test in `tests/control_center.rs` holds them to it.
 | `vault.rs` | Stored secrets: ciphertext in, metadata out. The value never leaves this layer |
 | File | Responsibility |
 |---|---|
-| `network_gateways.rs` | The `network_gateways` row (list, get, hub, create, endpoint update, node attachment, status, delete), its node count, `client_peers` (list, active list, get, insert, revoke), `gateway_port_maps` (list per gateway/node, insert, delete, next free public port) and `node_access_facts`/`forward_target` for the Access tab, and `record_node_lan_address` for the address a gateway reports in its own LAN (G04) and `record_exit_ip` for the exit address a node measured for itself (G09); `tunnels` reads both back. All reads are tenant-scoped; the hub is the row with `node_id IS NULL` and the name `hub` |
+| `network_gateways.rs` | The `network_gateways` row (list, get, hub, create, endpoint update, node attachment, status, delete), its node count, `client_peers` (list, active list, get, insert, revoke), `gateway_port_maps` (list per gateway/node, insert, delete, next free public port) and `node_access_facts`/`forward_target` for the Access tab, and `record_node_lan_address` for the address a gateway reports in its own LAN (G04) and `record_exit_ip` for the exit address a node measured for itself (G09); `tunnels` reads both back. All reads are tenant-scoped; the hub is the row with `node_id IS NULL` and the name `hub`. N4: `ensure_hub` writes a new data center's hub row, and `addresses_in_use` returns every address one `/24` already holds from node rows, client profiles and running moves (it takes the connection because a join allocates in its own transaction) |
 | `data_stores.rs` | `data_stores` (list, list per node, get, default per node, create, measurement, default switch, state, root count, delete) and the per-node store/root-count read the console tab uses |

@@ -41,7 +41,10 @@ Unique `(node_id, name)` and `(node_id, path)`.
 
 Migration `0095_data_stores` creates one `default` store per node with today's
 base, `/var/lib/nestbox/persistent`, and backfills
-`persistent_roots.data_store_id` from it. `host_path` stays as the resolved
+`persistent_roots.data_store_id` from it. A node that joins after that migration
+gets the same row in the transaction that creates it (`NewDataStore::default_for`
+with the runner's `NESTBOX_PERSISTENT_BASE`), so no node exists without a store.
+`host_path` stays as the resolved
 path: it is `<store.path>/<owner>/<kind>--<slug>`. The column is kept nullable
 for a node that joins between the store backfill and the root create, but every
 root written from now on names a store.

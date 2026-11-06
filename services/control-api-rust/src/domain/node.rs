@@ -255,6 +255,12 @@ pub struct Node {
     pub description: Option<String>,
     pub last_seen: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
+    /// What this machine may run: sandboxes, models, both, or only other nodes (ADR 0072).
+    pub role: NodeRole,
+    /// How it reaches its gateway: over its own tunnel, or on the gateway's LAN.
+    pub attach: NodeAttachment,
+    /// The network gateway it is behind. `None` is the hub, the control plane itself.
+    pub network_gateway_id: Option<Uuid>,
 }
 
 /// What a node has left after its installs reserved their share.
@@ -388,6 +394,35 @@ mod tests {
         assert!(!NodeKind::Kubernetes.is_operable());
         assert!(NodeKind::Local.is_operable());
         assert_eq!(NodeKind::parse("bare_metal"), Some(NodeKind::BareMetal));
+    }
+
+    #[test]
+    fn a_node_carries_the_facts_a_list_row_needs() {
+        // The list used to answer none of these, so a console could not tell a gateway from
+        // a sandbox node or say which gateway a node is behind.
+        let gateway = Uuid::new_v4();
+        let node = Node {
+            id: Uuid::nil(),
+            name: "gpu-07".into(),
+            display_name: "GPU 07".into(),
+            kind: NodeKind::Vm,
+            status: NodeStatus::Online,
+            is_local: false,
+            runner_url: String::new(),
+            container_gpu: true,
+            zone: String::new(),
+            region: String::new(),
+            description: None,
+            last_seen: None,
+            created_at: Utc::now(),
+            role: NodeRole::Gateway,
+            attach: NodeAttachment::Lan,
+            network_gateway_id: Some(gateway),
+        };
+        let value = serde_json::to_value(&node).expect("json");
+        assert_eq!(value["role"], "gateway");
+        assert_eq!(value["attach"], "lan");
+        assert_eq!(value["network_gateway_id"], serde_json::json!(gateway));
     }
 
     #[test]

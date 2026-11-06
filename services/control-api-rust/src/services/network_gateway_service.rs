@@ -340,7 +340,6 @@ pub async fn delete(ctx: &ServiceContext, principal: &Principal, id: Uuid) -> Re
 struct MoveRecord {
     node_id: Uuid,
     node_name: String,
-    node_display_name: String,
     from_gateway_id: Option<Uuid>,
     from_gateway_name: String,
     from_overlay_ip: String,
@@ -516,7 +515,6 @@ pub async fn start_move(
     let record = MoveRecord {
         node_id: node.id,
         node_name: node.name.clone(),
-        node_display_name: node.display_name.clone(),
         from_gateway_id: node.network_gateway_id,
         from_gateway_name: from_name(&mut scope, node.network_gateway_id).await?,
         from_overlay_ip,
@@ -765,7 +763,7 @@ pub async fn report_attachment(
     .map_err(ApiError::from)?;
     scope.commit().await.map_err(ApiError::from)?;
     if apply_to_hub {
-        refresh_hub_clients(ctx, config, environment_id).await;
+        refresh_hub_clients(ctx, config).await;
     }
     // A node that says it failed settles the move itself: the detached job may be gone after a
     // restart, and an operator should not see a failed move still running.
@@ -904,7 +902,8 @@ fn staging_peer(record: &MoveRecord) -> Option<(String, String, String, Option<S
         None
     };
     Some((
-        record.node_display_name.clone(),
+        // Same rule as `peer_rows`: a name the schema validated, never free text.
+        record.node_name.clone(),
         key.clone(),
         record.to_overlay_ip.clone(),
         endpoint,
@@ -1036,15 +1035,13 @@ async fn from_name(scope: &mut TenantScope<'_>, id: Option<Uuid>) -> Result<Stri
 async fn next_address_in(scope: &mut TenantScope<'_>, cidr: &str) -> Result<String, ApiError> {
     let prefix = node_join_service::prefix_of(cidr)
         .ok_or_else(|| ApiError::internal("a gateway network is malformed"))?;
-    let used: Vec<String> = sqlx::query_scalar(
-        "SELECT overlay_ip FROM nodes WHERE environment_id = $1 AND overlay_ip LIKE $2",
-    )
-    .bind(scope.environment_id())
-    .bind(format!("{prefix}.%"))
-    .fetch_all(scope.connection())
-    .await
-    .map_err(db)?;
-    node_join_service::next_free_host(&prefix, &used).ok_or_else(|| {
+    let environment_id = scope.environment_id();
+    // Every claimant, not just the node rows: a profile and a running move hold addresses
+    // too, and handing one out again gives two peers the same `/32`.
+    let taken = store::addresses_in_use(scope.connection(), environment_id, &prefix)
+        .await
+        .map_err(ApiError::from)?;
+    node_join_service::next_free_host_across(&prefix, &taken).ok_or_else(|| {
         ApiError::conflict(
             ErrorCode::CONFLICT,
             "The target gateway has no free address left.",
@@ -1277,6 +1274,51 @@ async fn target_gateway_missing(ctx: &ServiceContext, environment_id: Uuid, gate
     missing
 }
 
+/// What a commit does with the job when its guarded `UPDATE` did not hit exactly one row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CommitOutcome {
+    /// The row is the one the move staged: record the commit and settle the job.
+    Commit,
+    /// Someone else changed the node: fail the job instead of leaving it in flight.
+    Conflict,
+}
+
+/// The one rule that keeps a lost race from becoming a job that never ends.
+fn commit_outcome(rows_affected: Option<u64>) -> CommitOutcome {
+    match rows_affected {
+        Some(1) => CommitOutcome::Commit,
+        _ => CommitOutcome::Conflict,
+    }
+}
+
+/// Settle a move as failed after its commit lost the race for the node row.
+///
+/// Best effort and in its own scope: the commit's transaction may already be aborted, and the
+/// job must not stay in flight because of that. A failure to write the failure is logged, not
+/// raised, since nobody is waiting on this function's return value.
+async fn fail_move_after_conflict(
+    ctx: &ServiceContext,
+    environment_id: Uuid,
+    job_id: Uuid,
+    node_id: Uuid,
+    reason: &str,
+) {
+    let Ok(mut scope) = TenantScope::begin(&ctx.pool, environment_id).await else {
+        return;
+    };
+    let _ = job_store::record_target(
+        &mut scope,
+        job_id,
+        node_id,
+        TargetState::Failed,
+        Some(reason),
+    )
+    .await;
+    let _ = job_store::log(&mut scope, job_id, "warn", reason).await;
+    let _ = job_store::finish(&mut scope, job_id, None).await;
+    let _ = scope.commit().await;
+}
+
 /// Commit a move whose new tunnel has answered: the node row becomes the target's, and only now.
 async fn commit_move(
     ctx: &ServiceContext,
@@ -1338,9 +1380,27 @@ async fn commit_move(
     .bind(&record.from_public_key)
     .execute(scope.connection())
     .await;
-    if !matches!(updated, Ok(result) if result.rows_affected() == 1) {
-        tracing::warn!(job = %job_id, "a move's node row changed under it; not committing");
-        let _ = scope.commit().await;
+    let rows_affected = match &updated {
+        Ok(result) => Some(result.rows_affected()),
+        // A failed UPDATE and a zero-row UPDATE are the same outcome for the job: the node
+        // row is not what the move staged any more.
+        Err(_) => None,
+    };
+    if commit_outcome(rows_affected) == CommitOutcome::Conflict {
+        // The row moved under the job (another move or a delete won). Returning here used to
+        // leave the job running forever, so it is finished as a failure with a reason the
+        // operator can read. It is settled in a fresh scope: a failed UPDATE has aborted the
+        // transaction the commit was using, so nothing written there would ever land.
+        tracing::warn!(job = %job_id, "a move's node row changed under it; failing the move");
+        drop(scope);
+        fail_move_after_conflict(
+            ctx,
+            environment_id,
+            job_id,
+            node_id,
+            "the node changed while the move was committing; nothing was changed",
+        )
+        .await;
         return;
     }
     // The row and the record settle together: a gateway that pulls between the two would
@@ -1397,7 +1457,7 @@ async fn commit_move(
     if let Err(error) = node_join_service::write_peers(&ctx.pool, &config.overlay.dir).await {
         tracing::warn!(code = error.code.0, "the hub peer list could not be rewritten after a move");
     }
-    refresh_hub_clients(ctx, config, environment_id).await;
+    refresh_hub_clients(ctx, config).await;
     if let Some(router) = &ctx.router {
         if let Err(error) = node_join_service::sync(ctx, router).await {
             tracing::warn!(code = error.code.0, "the router could not be reloaded after a move");
@@ -1475,7 +1535,7 @@ async fn rollback_move(
         return;
     }
     if record.to_gateway_id.is_none() {
-        refresh_hub_clients(ctx, config, environment_id).await;
+        refresh_hub_clients(ctx, config).await;
     }
     ctx.bus.publish(LiveEvent::NodeTunnelChanged {
         node_id,
@@ -1485,23 +1545,15 @@ async fn rollback_move(
 }
 
 /// Rewrite the hub's client/peer file after a move touched what the hub should apply.
-async fn refresh_hub_clients(ctx: &ServiceContext, config: &Config, environment_id: Uuid) {
+async fn refresh_hub_clients(ctx: &ServiceContext, config: &Config) {
     if config.overlay.dir.as_os_str().is_empty() {
         return;
     }
-    let Ok(mut scope) = TenantScope::begin(&ctx.pool, environment_id).await else {
-        return;
-    };
-    let gateway_id = match store::hub(&mut scope).await {
-        Ok(gateway) => gateway.id,
-        Err(_) => {
-            let _ = scope.commit().await;
-            return;
-        }
-    };
-    let _ = scope.commit().await;
-    if let Err(error) = write_hub_clients(ctx, config, environment_id, gateway_id).await {
-        tracing::warn!(code = error.code.0, "the hub's client file could not be refreshed after a move");
+    if let Err(error) = write_hub_clients(ctx, config).await {
+        tracing::warn!(
+            code = error.code.0,
+            "the hub's client file could not be refreshed after a move"
+        );
     }
 }
 
@@ -1796,7 +1848,9 @@ fn peer_rows(nodes: &[store::GatewayNode]) -> Vec<(String, String, String, Optio
             } else {
                 None
             };
-            Some((node.display_name.clone(), key, ip, endpoint))
+            // The node's *name*, not its display name: the name is a lowercase slug the
+            // schema validates, and this line is applied by a gateway as root.
+            Some((node.name.clone(), key, ip, endpoint))
         })
         .collect()
 }
@@ -1823,31 +1877,6 @@ fn render_gateway_peers(
     let mut out = node_join_service::render_peers(&rows);
     push_client_rules(&mut out, nodes, clients);
     push_map_rules(&mut out, nodes, maps);
-    out
-}
-
-/// The hub's own client file: no node peers, because `peers.conf` already carries them.
-fn render_client_file(
-    nodes: &[store::GatewayNode],
-    pending: &[(String, String, String, Option<String>)],
-    clients: &[ClientPeer],
-    maps: &[PortMap],
-) -> String {
-    let mut out = String::from(
-        "# Written by the control plane. Personal profiles and their rules; do not edit.\n",
-    );
-    push_client_rules(&mut out, nodes, clients);
-    push_map_rules(&mut out, nodes, maps);
-    // A node moving back to the hub is not a node of the hub yet; its peer lives here until
-    // the move commits, because `peers.conf` is written from the node rows alone.
-    for (name, key, ip, endpoint) in pending {
-        out.push_str(&format!(
-            "\n# {name} (moving)\n[Peer]\nPublicKey = {key}\nAllowedIPs = {ip}/32\n"
-        ));
-        if let Some(endpoint) = endpoint {
-            out.push_str(&format!("Endpoint = {endpoint}\nPersistentKeepalive = 25\n"));
-        }
-    }
     out
 }
 
@@ -2008,40 +2037,97 @@ fn client_config(
     )
 }
 
+/// The rows one data center contributes to the hub's client file.
+struct HubClientRows {
+    nodes: Vec<store::GatewayNode>,
+    pending: Vec<(String, String, String, Option<String>)>,
+    clients: Vec<ClientPeer>,
+    maps: Vec<PortMap>,
+}
+
 /// The `[Peer]` file the hub reads beside its node peers, with the same rule comments.
+///
+/// The overlay directory — and therefore this file — belongs to the installation, not to one
+/// data center. A hub row exists per data center (migration 0092), but every one of them is
+/// this same control plane, so the file is rendered from every hub in one pass. Rendering only
+/// the caller's data center used to drop every other data center's profiles on the next write.
+fn render_client_file(groups: &[HubClientRows]) -> String {
+    let mut out = String::from(
+        "# Written by the control plane. Personal profiles and their rules; do not edit.\n",
+    );
+    for group in groups {
+        push_client_rules(&mut out, &group.nodes, &group.clients);
+        push_map_rules(&mut out, &group.nodes, &group.maps);
+        // A node moving back to the hub is not a node of the hub yet; its peer lives here
+        // until the move commits, because `peers.conf` is written from the node rows alone.
+        for (name, key, ip, endpoint) in &group.pending {
+            out.push_str(&format!(
+                "\n# {name} (moving)\n[Peer]\nPublicKey = {key}\nAllowedIPs = {ip}/32\n"
+            ));
+            if let Some(endpoint) = endpoint {
+                out.push_str(&format!("Endpoint = {endpoint}\nPersistentKeepalive = 25\n"));
+            }
+        }
+    }
+    out
+}
+
+/// Write `clients.conf` from every data center at once.
 ///
 /// The hub does not pull a peer list: the control plane writes both files in its overlay
 /// directory, and the hub container applies them on its next tick.
-async fn write_hub_clients(
-    ctx: &ServiceContext,
-    config: &Config,
-    environment_id: Uuid,
-    gateway_id: Uuid,
-) -> Result<(), ApiError> {
+async fn write_hub_clients(ctx: &ServiceContext, config: &Config) -> Result<(), ApiError> {
     if config.overlay.dir.as_os_str().is_empty() {
         return Ok(());
     }
-    let mut scope = TenantScope::begin(&ctx.pool, environment_id)
-        .await
-        .map_err(ApiError::from)?;
-    let clients = store::active_client_peers(&mut scope, gateway_id)
-        .await
-        .map_err(ApiError::from)?;
-    let nodes = store::nodes_of(&mut scope, None)
-        .await
-        .map_err(ApiError::from)?;
-    let maps = store::port_maps(&mut scope, gateway_id)
-        .await
-        .map_err(ApiError::from)?;
-    let pending = pending_hub_peers(&mut scope).await?;
-    scope.commit().await.map_err(ApiError::from)?;
-    let text = render_client_file(&nodes, &pending, &clients, &maps);
+    let environments: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM environments ORDER BY created_at, id")
+            .fetch_all(&ctx.pool)
+            .await
+            .map_err(db)?;
+    let mut groups = Vec::with_capacity(environments.len());
+    for environment_id in environments {
+        let mut scope = TenantScope::begin(&ctx.pool, environment_id)
+            .await
+            .map_err(ApiError::from)?;
+        let hub = match store::hub(&mut scope).await {
+            Ok(hub) => hub,
+            // A data center with no hub row has no profiles to contribute. Migration 0092
+            // made the row for every data center that has nodes; an empty one is skipped
+            // rather than failing the write for every other data center.
+            Err(StoreError::NotFound) => {
+                scope.commit().await.map_err(ApiError::from)?;
+                continue;
+            }
+            Err(error) => return Err(ApiError::from(error)),
+        };
+        let clients = store::active_client_peers(&mut scope, hub.id)
+            .await
+            .map_err(ApiError::from)?;
+        let nodes = store::nodes_of(&mut scope, None)
+            .await
+            .map_err(ApiError::from)?;
+        let maps = store::port_maps(&mut scope, hub.id)
+            .await
+            .map_err(ApiError::from)?;
+        let pending = pending_hub_peers(&mut scope).await?;
+        scope.commit().await.map_err(ApiError::from)?;
+        groups.push(HubClientRows {
+            nodes,
+            pending,
+            clients,
+            maps,
+        });
+    }
+    let text = render_client_file(&groups);
     let dir = &config.overlay.dir;
     let temp = dir.join("clients.conf.tmp");
-    std::fs::write(&temp, text)
-        .map_err(|error| ApiError::internal(format!("cannot write the client peer list: {error}")))?;
-    std::fs::rename(&temp, dir.join("clients.conf"))
-        .map_err(|error| ApiError::internal(format!("cannot replace the client peer list: {error}")))?;
+    std::fs::write(&temp, text).map_err(|error| {
+        ApiError::internal(format!("cannot write the client peer list: {error}"))
+    })?;
+    std::fs::rename(&temp, dir.join("clients.conf")).map_err(|error| {
+        ApiError::internal(format!("cannot replace the client peer list: {error}"))
+    })?;
     Ok(())
 }
 
@@ -2256,7 +2342,7 @@ pub async fn client_peers(
     if gateway.name == "hub" {
         // The hub does not pull a peer list: the control plane writes one beside the node
         // peers, so a profile reaches the running interface on the next hub tick.
-        let _ = write_hub_clients(ctx, config, gateway.environment_id, gateway.id).await;
+        let _ = write_hub_clients(ctx, config).await;
     }
     Ok(peers)
 }
@@ -2312,10 +2398,13 @@ pub async fn create_client_peer(
             "The gateway has not reported its WireGuard key yet. Wait for its first status push.",
         ));
     };
-    let used = store::used_gateway_addresses(&mut scope, gateway.id)
+    let prefix = node_join_service::prefix_of(&gateway.overlay_cidr)
+        .ok_or_else(|| ApiError::internal("a gateway network is malformed"))?;
+    let environment_id = scope.environment_id();
+    let taken = store::addresses_in_use(scope.connection(), environment_id, &prefix)
         .await
         .map_err(ApiError::from)?;
-    let overlay_ip = next_client_address(&gateway, &used)?;
+    let overlay_ip = next_client_address(&gateway, &taken.all())?;
     let (private_key, public_key) = wireguard_keypair();
     let expires_at = Utc::now() + Duration::days(days);
     let peer = store::insert_client_peer(
@@ -2362,7 +2451,7 @@ pub async fn create_client_peer(
         &allowed,
     );
     if gateway.name == "hub" {
-        let _ = write_hub_clients(ctx, config, gateway.environment_id, gateway.id).await;
+        let _ = write_hub_clients(ctx, config).await;
     }
     let filename = format!("nestbox-{}.conf", gateway.name);
     let issued = IssuedProfile {
@@ -2421,7 +2510,7 @@ pub async fn revoke_client_peer(
     .map_err(ApiError::from)?;
     scope.commit().await.map_err(ApiError::from)?;
     if gateway.name == "hub" {
-        let _ = write_hub_clients(ctx, config, gateway.environment_id, gateway.id).await;
+        let _ = write_hub_clients(ctx, config).await;
     }
     Ok(())
 }
@@ -2549,7 +2638,7 @@ pub async fn ensure_port_map(
     .map_err(ApiError::from)?;
     scope.commit().await.map_err(ApiError::from)?;
     if gateway.name == "hub" {
-        let _ = write_hub_clients(ctx, config, gateway.environment_id, gateway.id).await;
+        let _ = write_hub_clients(ctx, config).await;
     }
     Ok(map)
 }
@@ -2744,12 +2833,47 @@ mod tests {
     #[test]
     fn the_hub_client_file_carries_no_node_peer_sections() {
         let nodes = vec![node("a", "node_dials", None)];
-        let text = render_client_file(&nodes, &[], &[client("laptop", "10.77.7.9", 30)], &[]);
+        let text = render_client_file(&[HubClientRows {
+            nodes,
+            pending: Vec::new(),
+            clients: vec![client("laptop", "10.77.7.9", 30)],
+            maps: Vec::new(),
+        }]);
         assert!(text.contains("[Peer]"));
         assert!(text.contains("10.77.7.9/32"));
         assert!(
             !text.contains("10.77.7.2/32\n\n"),
             "the hub's peers.conf already has the node peers: {text}"
+        );
+    }
+
+    #[test]
+    fn a_second_data_center_keeps_the_first_ones_client_rows() {
+        // `clients.conf` is one file per installation while a hub row exists per data center.
+        // Writing the file for one data center used to replace the other's rows with nothing.
+        let text = render_client_file(&[
+            HubClientRows {
+                nodes: vec![node("a", "node_dials", None)],
+                pending: Vec::new(),
+                clients: vec![client("berlin-laptop", "10.77.1.9", 30)],
+                maps: Vec::new(),
+            },
+            HubClientRows {
+                nodes: vec![node("b", "node_dials", None)],
+                pending: Vec::new(),
+                clients: vec![client("zurich-laptop", "10.77.2.9", 30)],
+                maps: Vec::new(),
+            },
+        ]);
+        assert!(text.contains("berlin-laptop"), "first data center dropped: {text}");
+        assert!(
+            text.contains("10.77.1.9/32"),
+            "first data center's profile dropped: {text}"
+        );
+        assert!(text.contains("zurich-laptop"), "second data center missing: {text}");
+        assert!(
+            text.contains("10.77.2.9/32"),
+            "second data center's profile missing: {text}"
         );
     }
 
@@ -2796,7 +2920,6 @@ mod tests {
         MoveRecord {
             node_id: Uuid::nil(),
             node_name: "box".into(),
-            node_display_name: "box".into(),
             from_gateway_id: None,
             from_gateway_name: "hub".into(),
             from_overlay_ip: "10.77.1.2".into(),
@@ -2907,12 +3030,27 @@ mod tests {
     }
 
     #[test]
+    fn a_peer_is_labelled_with_the_nodes_name_not_its_display_name() {
+        // `display_name` is free text a person edits; the peer comment is applied as root.
+        // The label is the validated slug, so no display name can start a new section.
+        let mut boxed = node("box-07", "node_dials", None);
+        boxed.display_name = "Box 07\nAddress = 0.0.0.0/0".into();
+        let text = render_gateway_peers(&[boxed], &[], &[], &[]);
+        assert!(text.contains("# box-07\n"), "{text}");
+        assert!(
+            !text.contains("Address = 0.0.0.0/0"),
+            "the display name reached the peer file: {text}"
+        );
+    }
+
+    #[test]
     fn the_target_peer_list_carries_the_moving_node_and_nothing_after_commit() {
         let nodes = vec![node("a", "node_dials", None)];
         let live = staging_peer(&move_record(NodeMoveState::Applied)).expect("peer");
         let text = render_gateway_peers(&nodes, std::slice::from_ref(&live), &[], &[]);
         assert!(text.contains("NEWKEY"), "{text}");
         assert!(text.contains("10.77.7.2/32"), "{text}");
+        assert!(text.contains("# box\n"), "the staging peer uses the node's name: {text}");
         let committed = render_gateway_peers(&nodes, &[], &[], &[]);
         assert!(!committed.contains("NEWKEY"), "{committed}");
     }
@@ -2920,7 +3058,12 @@ mod tests {
     #[test]
     fn the_hub_client_file_carries_a_node_moving_back_to_it() {
         let live = staging_peer(&move_record(NodeMoveState::Staged)).expect("peer");
-        let text = render_client_file(&[], std::slice::from_ref(&live), &[], &[]);
+        let text = render_client_file(&[HubClientRows {
+            nodes: Vec::new(),
+            pending: vec![live],
+            clients: Vec::new(),
+            maps: Vec::new(),
+        }]);
         assert!(text.contains("PublicKey = NEWKEY"), "{text}");
         assert!(text.contains("AllowedIPs = 10.77.7.2/32"), "{text}");
     }
@@ -2935,6 +3078,13 @@ mod tests {
         assert_eq!(back.state, record.state);
         assert_eq!(back.to_public_key, record.to_public_key);
         assert_eq!(back.to_overlay_ip, record.to_overlay_ip);
+    }
+
+    #[test]
+    fn a_commit_whose_node_row_changed_fails_the_job_instead_of_hanging() {
+        assert_eq!(commit_outcome(Some(1)), CommitOutcome::Commit);
+        assert_eq!(commit_outcome(Some(0)), CommitOutcome::Conflict);
+        assert_eq!(commit_outcome(None), CommitOutcome::Conflict);
     }
 
     #[test]

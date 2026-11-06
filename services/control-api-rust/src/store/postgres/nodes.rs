@@ -8,11 +8,12 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use super::super::TenantScope;
-use crate::domain::node::{Node, NodeKind, NodeStatus};
+use crate::domain::node::{Node, NodeAttachment, NodeKind, NodeRole, NodeStatus};
 use crate::error::StoreError;
 
 const NODE_COLUMNS: &str = "id, name, display_name, kind, status, is_local, runner_url, \
-     container_gpu, zone, region, description, last_seen, created_at";
+     container_gpu, zone, region, description, last_seen, created_at, role, attach, \
+     network_gateway_id";
 
 /// A node is usable by the caller's data center when it is its own, its organisation's, or
 /// shared (migration 0062). `$ENV` is replaced by the placeholder of the environment bind.
@@ -21,6 +22,8 @@ const VISIBLE: &str = "nb_node_usable(environment_id, current_setting('app.envir
 fn row_to_node(row: &sqlx::postgres::PgRow) -> Result<Node, StoreError> {
     let kind_raw: String = row.try_get("kind")?;
     let status_raw: String = row.try_get("status")?;
+    let role_raw: String = row.try_get("role")?;
+    let attach_raw: String = row.try_get("attach")?;
     Ok(Node {
         id: row.try_get("id")?,
         name: row.try_get("name")?,
@@ -35,6 +38,9 @@ fn row_to_node(row: &sqlx::postgres::PgRow) -> Result<Node, StoreError> {
         description: row.try_get("description")?,
         last_seen: row.try_get("last_seen")?,
         created_at: row.try_get("created_at")?,
+        role: NodeRole::parse(&role_raw).unwrap_or(NodeRole::Sandbox),
+        attach: NodeAttachment::parse(&attach_raw).unwrap_or(NodeAttachment::Wireguard),
+        network_gateway_id: row.try_get("network_gateway_id")?,
     })
 }
 

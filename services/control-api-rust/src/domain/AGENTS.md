@@ -49,7 +49,7 @@ microseconds is that it has none.
 | `job.rs` | Job, status, progress, the `JobKind` list (including `Deployment` and `SandboxMove`) |
 | `model.rs` | Model, hardware profile, fit classification, resource bars |
 | `model_install.rs` | One model on one node; reservation rule and the free budget the fit runs against |
-| `node.rs` | Node, kind, status, budget (total / reserved / free) |
+| `node.rs` | Node, kind, status, budget (total / reserved / free). N4: a `Node` also serialises `role`, `attach` and `network_gateway_id` |
 | `pack.rs` | Baseline, agent pack, pack defaults, tool and package-manager resolution |
 | `builder.rs` | Recipe, agent spec, home mode, persistence, resource limits, the supervisor script (one loop per agent, PID file in `/tmp/nestbox-agents`) |
 | `persist.rs` | Persistent root, mount, mount spec, path derivation |
@@ -139,9 +139,9 @@ Control Center (Wave 0; contracts C3-C13 of the plan):
 
 | File | Responsibility |
 |---|---|
-| `network_gateway.rs` | `NetworkGateway`, `ClientPeer`, `NewNetworkGateway` and the pure validation of a gateway name, its `/24` and `.1` address, its WireGuard key, port, endpoint and LAN CIDRs; a client peer is active until it is revoked or expires; `PortMap` is one public gateway port that forwards to a node, with the 23000-23999 range |
-| `data_store.rs` | `DataStore`, `DataStoreKind` (`local`), `DataStoreState`, `RootMove`, `RootMoveState` and `NewDataStore`/`NewRootMove`; `validate_store_path` refuses relative paths, `..` and `/`, `/etc`, `/proc`, `/sys`, `/var/run`, `/var/lib/docker` (the runner checks again with the filesystem) |
-| `node.rs` | `NodeRole` (`sandbox`, `model`, `gateway`, `all`) and `NodePurpose` with `allows`; `NodeAttachment` (`wireguard`, `lan`), `DialDirection` (`node_dials`, `gateway_dials`) and `SshPath` (`via_gateway`, `direct`) |
+| `network_gateway.rs` | `NetworkGateway`, `ClientPeer`, `NewNetworkGateway` and the pure validation of a gateway name, its `/24` and `.1` address, its WireGuard key, port, endpoint and LAN CIDRs; a client peer is active until it is revoked or expires; `PortMap` is one public gateway port that forwards to a node, with the 23000-23999 range. N4: `validate_endpoint` is a whitelist (letters, digits, dots and hyphens, one DNS label each), and `NewNetworkGateway::hub()` is the row a new data center gets |
+| `data_store.rs` | `DataStore`, `DataStoreKind` (`local`), `DataStoreState`, `RootMove`, `RootMoveState` and `NewDataStore`/`NewRootMove`; `validate_store_path` refuses relative paths, `..` and `/`, `/etc`, `/proc`, `/sys`, `/var/run`, `/var/lib/docker` (the runner checks again with the filesystem). N4: `NewDataStore::default_for` is the `default` store a joining node gets |
+| `node.rs` | `NodeRole` (`sandbox`, `model`, `gateway`, `all`) and `NodePurpose` with `allows`; `NodeAttachment` (`wireguard`, `lan`), `DialDirection` (`node_dials`, `gateway_dials`) and `SshPath` (`via_gateway`, `direct`). N4: `Node` carries `role`, `attach` and `network_gateway_id` |
 | `node_tunnel.rs` | `NodeAccess`/`AccessWay`: the up-to-three ways to reach a node, each carrying literal commands; `InstallPlan` renders `/etc/wireguard/nb0.conf` from role, attach, direction, addresses and endpoint (node-dials writes `Endpoint` and a keepalive, gateway-dials writes `ListenPort`, LAN has none) and picks the compose profiles, around a private-key placeholder the node fills in |
 | `job.rs` | `JobKind::RootMove`, whose job id is the `root_moves` row id; `JobKind::NodeGatewayMove` with `NodeMoveState` (staged, applied, committed, rolled back, failed), the payload state of a node moving between gateways |
 | `auth.rs` | `NetworkGatewayRead`/`Write` and `DataStoreRead`/`Write` with their role floors and stable codes |

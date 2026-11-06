@@ -114,6 +114,19 @@ pub struct NewDataStore {
 }
 
 impl NewDataStore {
+    /// The store every node starts with: the runner's `NESTBOX_PERSISTENT_BASE`.
+    ///
+    /// Migration 0095 made one for every node that existed then. A node that joins later gets
+    /// the same row here, in the transaction that creates it, so no node is ever stored
+    /// without a place for its persistent data.
+    pub fn default_for(path: &str) -> Self {
+        Self {
+            name: "default".into(),
+            path: path.to_string(),
+            capacity_bytes: None,
+        }
+    }
+
     /// Refuse a store that could not work, with a sentence naming the field.
     pub fn validate(&self) -> Result<(), String> {
         validate_name(&self.name)?;
@@ -316,6 +329,14 @@ mod tests {
             capacity_bytes: None,
         };
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn a_node_that_joins_later_starts_with_a_default_store() {
+        let store = NewDataStore::default_for("/var/lib/nestbox/persistent");
+        assert_eq!(store.name, "default");
+        assert_eq!(store.path, "/var/lib/nestbox/persistent");
+        assert!(store.validate().is_ok(), "{:?}", store.validate());
     }
 
     #[test]

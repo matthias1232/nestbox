@@ -2699,6 +2699,9 @@ model name\t: NVIDIA GB10
             description: None,
             last_seen: None,
             created_at: chrono::Utc::now(),
+            role: crate::domain::node::NodeRole::All,
+            attach: crate::domain::node::NodeAttachment::Wireguard,
+            network_gateway_id: None,
         }
     }
 

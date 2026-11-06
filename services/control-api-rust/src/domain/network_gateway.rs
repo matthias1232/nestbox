@@ -190,7 +190,33 @@ fn default_wg_port() -> i32 {
     51821
 }
 
+/// The control plane's own overlay. It is the same network in every data center, so the hub's
+/// `/24` repeats by design (migration 0092).
+pub const HUB_OVERLAY_CIDR: &str = "10.77.0.0/24";
+/// The hub's address inside that overlay.
+pub const HUB_OVERLAY_IP: &str = "10.77.0.1";
+/// The UDP port the hub's WireGuard listens on.
+pub const HUB_WG_PORT: i32 = 51821;
+
 impl NewNetworkGateway {
+    /// The row a new data center gets, so that it has a hub to put nodes in.
+    ///
+    /// A data center without this row cannot accept a node, cannot map a port and cannot
+    /// answer an access question, so every path that creates one writes it in the same
+    /// transaction.
+    pub fn hub() -> Self {
+        Self {
+            name: "hub".into(),
+            site_id: None,
+            overlay_cidr: HUB_OVERLAY_CIDR.into(),
+            overlay_ip: HUB_OVERLAY_IP.into(),
+            wg_public_key: None,
+            wg_listen_port: HUB_WG_PORT,
+            public_endpoint: None,
+            lan_cidrs: Vec::new(),
+        }
+    }
+
     /// Refuse a gateway that could not work, with a sentence naming the field.
     pub fn validate(&self) -> Result<(), String> {
         validate_name(&self.name)?;
@@ -297,7 +323,12 @@ pub fn validate_wg_key(key: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A public endpoint is a bare `host`, never a URL: the port lives in `wg_listen_port`.
+/// A public endpoint is a bare host name or IPv4 address: letters, digits, dots and hyphens.
+///
+/// The value is written verbatim into a peer file that a gateway applies as root, so this is
+/// a whitelist rather than a list of refused substrings: nothing that could start a new line,
+/// a comment or a shell word ever passes. A URL, a port and an IPv6 literal all fail, because
+/// the port lives in `wg_listen_port`.
 pub fn validate_endpoint(endpoint: &str) -> Result<(), String> {
     let endpoint = endpoint.trim();
     if endpoint.is_empty() {
@@ -306,10 +337,23 @@ pub fn validate_endpoint(endpoint: &str) -> Result<(), String> {
     if endpoint.len() > 255 {
         return Err("A public endpoint is at most 255 characters.".into());
     }
-    if endpoint.contains("://") || endpoint.contains('/') || endpoint.contains(':') || endpoint.chars().any(char::is_whitespace) {
-        return Err("A public endpoint is a host name or address, without a scheme, port or path.".into());
+    if !endpoint.split('.').all(host_label) {
+        return Err(
+            "A public endpoint is a host name or IPv4 address: letters, digits, dots and hyphens \
+             only."
+                .into(),
+        );
     }
     Ok(())
+}
+
+/// One DNS label: not empty, at most 63 characters, no leading or trailing hyphen.
+fn host_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 63
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
 #[cfg(test)]
@@ -370,6 +414,42 @@ mod tests {
         assert!(validate_endpoint("gw.example.com").is_ok());
         assert!(validate_endpoint("https://gw.example.com").is_err());
         assert!(validate_endpoint("gw.example.com:51821").is_err());
+    }
+
+    #[test]
+    fn an_endpoint_only_takes_host_characters() {
+        // A value that reaches a peer file a gateway applies as root must not be able to
+        // start a second line, a comment or a shell word.
+        for refused in [
+            "gw.example.com\nAddress = 0.0.0.0/0",
+            "gw.example.com\n\n[Peer]\n",
+            "gw example.com",
+            "gw;rm -rf /",
+            "gw#comment",
+            "gw.example.com/admin",
+            "http://gw.example.com",
+            "[::1]",
+            "gw_1.example.com",
+            "-gw.example.com",
+            "gw-.example.com",
+            "gw..example.com",
+        ] {
+            assert!(validate_endpoint(refused).is_err(), "accepted {refused:?}");
+        }
+        assert!(validate_endpoint("10.77.7.9").is_ok());
+        assert!(validate_endpoint("gw-01.example.com").is_ok());
+    }
+
+    #[test]
+    fn a_new_data_centers_hub_row_is_the_control_planes_own_network() {
+        let hub = NewNetworkGateway::hub();
+        assert_eq!(hub.name, "hub");
+        assert_eq!(hub.overlay_cidr, HUB_OVERLAY_CIDR);
+        assert_eq!(hub.overlay_ip, HUB_OVERLAY_IP);
+        assert_eq!(hub.wg_listen_port, HUB_WG_PORT);
+        assert!(hub.site_id.is_none(), "the hub is not tied to a site");
+        assert!(hub.public_endpoint.is_none(), "the hub learns its endpoint");
+        assert!(hub.validate().is_ok(), "{:?}", hub.validate());
     }
 
     #[test]

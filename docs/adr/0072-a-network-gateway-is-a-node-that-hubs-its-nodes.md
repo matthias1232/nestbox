@@ -97,14 +97,23 @@ node `all` while every existing joined node stays `sandbox`. No existing node
 gains a non-`NULL` `network_gateway_id`, so every existing node keeps the hub
 it already talks to.
 
+The migration only covered data centers that had nodes. Every path that creates
+a data center now writes the same hub row in the same transaction
+(`store::postgres::network_gateways::ensure_hub`, from
+`NewNetworkGateway::hub`), so a new data center can accept a node at once
+instead of failing on a hub that is not there.
+
 ### Traffic
 
 Routing, not relaying. Every existing address keeps working and no `socat`
 chain is introduced.
 
 * **Addresses.** One `/24` per network gateway from `overlay_site_seq`; the
-  gateway is `.1`. Nodes of a gateway get the next free host address. Nodes on
-  the hub keep their per-site `/24`.
+  gateway is `.1`. Nodes of a gateway get the next free host address. A host is
+  free only if no node row, no live client profile and no running move holds it:
+  a profile takes an address that `nodes` does not know yet, and a node that is
+  moving holds its target address before its row switches. Nodes on the hub keep
+  their per-site `/24`.
 * **Hub to gateway.** One peer per gateway with
   `AllowedIPs = <gateway /24>, <each LAN node's /32>`. The control API reaches a
   runner at `http://<overlay_ip>:9000` as today; the hub's route already covers
@@ -144,12 +153,20 @@ chain is introduced.
   port mapped on the gateway from `gateway_port_maps`), `overlay` (the address
   plus a personal WireGuard client profile) and `lan` (address and ports, when
   the node has one). Sandbox forwards bind to the node's overlay or LAN address;
-  the sandbox Access tab shows the same ways.
+  the sandbox Access tab shows the same ways. Provisioning a gateway port is
+  `POST /nodes/{id}/access` with `{"map":"ssh"}` or
+  `{"map":"forward","forward":"<id>"}`: it is a write, so it is a `POST` and
+  carries the session's CSRF token. It began as `?map=` on the read, which let a
+  `GET` open a public port (N4).
 * **Client profiles.** `client_peers(id, environment_id, network_gateway_id,
   user_id, name, wg_public_key, overlay_ip, expires_at, revoked_at)`. The
   private key exists once in the download answer (pattern of ADR 0024) and is
   never stored. The gateway opens FORWARD from that client only to the nodes the
-  user may administer. Default expiry is 30 days.
+  user may administer. Default expiry is 30 days. The hub's profiles reach its
+  interface through `<overlay dir>/clients.conf`, which the control plane
+  writes; that file belongs to the installation, while a hub row exists per data
+  center, so it is rendered from every data center in one pass. Writing only the
+  caller's data center erased the others' profiles.
 * **Moving a node to another gateway** is a job: new key material for the
   tunnel, the node's sync timer applies it, the control API waits for the
   handshake, then removes the old peer. A handshake that does not arrive within

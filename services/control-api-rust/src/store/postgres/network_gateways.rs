@@ -87,6 +87,34 @@ pub async fn hub(scope: &mut TenantScope<'_>) -> Result<NetworkGateway, StoreErr
     row_to_gateway(&row)
 }
 
+/// Write the hub row of a data center that has none.
+///
+/// Every path that creates a data center calls this in the same transaction. A data center
+/// without a hub row cannot accept a node, map a port or answer an access question, so the
+/// row is as much a part of a new data center as its first site. It carries no site and no
+/// node: the hub is the control plane itself.
+pub async fn ensure_hub(
+    connection: &mut sqlx::PgConnection,
+    environment_id: Uuid,
+) -> Result<(), StoreError> {
+    let hub = NewNetworkGateway::hub();
+    sqlx::query(
+        "INSERT INTO network_gateways
+            (environment_id, site_id, node_id, name, overlay_cidr, overlay_ip,
+             wg_public_key, wg_listen_port, public_endpoint, lan_cidrs, status, last_seen_at)
+         VALUES ($1, NULL, NULL, $2, $3, $4, NULL, $5, NULL, '{}', 'online', now())
+         ON CONFLICT (environment_id, name) DO NOTHING",
+    )
+    .bind(environment_id)
+    .bind(&hub.name)
+    .bind(&hub.overlay_cidr)
+    .bind(&hub.overlay_ip)
+    .bind(hub.wg_listen_port)
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
 /// Insert a gateway. `node_id` may be `None` while the node is still being installed; the
 /// `hub` row is the only one that is meant to stay without a node.
 pub async fn create(
@@ -606,24 +634,74 @@ pub async fn client_peer(
     })
 }
 
-/// Every address inside a gateway's network that is already taken: its own, its nodes'
-/// overlay addresses and its client profiles'. Used to allocate the next free one.
-pub async fn used_gateway_addresses(
-    scope: &mut TenantScope<'_>,
-    gateway_id: Uuid,
-) -> Result<Vec<String>, StoreError> {
-    let rows: Vec<(Option<String>,)> = sqlx::query_as(
-        "SELECT overlay_ip AS ip FROM nodes
-          WHERE environment_id = $1 AND network_gateway_id = $2 AND overlay_ip IS NOT NULL
-         UNION
-         SELECT overlay_ip FROM client_peers
-          WHERE environment_id = $1 AND network_gateway_id = $2",
+/// Every address inside one `/24` that is already spoken for.
+///
+/// A node's row is not the only claimant: a personal profile takes an address, and a node
+/// that is moving holds its target address before its row switches. Handing any of them out
+/// again would give two peers the same `/32`, so the allocator reads all three sources.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AddressesInUse {
+    /// Addresses of the nodes whose row already says so.
+    pub nodes: Vec<String>,
+    /// Addresses of live personal profiles.
+    pub clients: Vec<String>,
+    /// Target addresses of moves that are still pending or running.
+    pub moves: Vec<String>,
+}
+
+impl AddressesInUse {
+    /// Every address, together, in the shape the allocator consumes.
+    pub fn all(&self) -> Vec<String> {
+        self.nodes
+            .iter()
+            .chain(self.clients.iter())
+            .chain(self.moves.iter())
+            .cloned()
+            .collect()
+    }
+}
+
+/// The addresses one `/24` already holds, from every table that can hold one.
+///
+/// It takes the connection rather than opening a scope, because a node join allocates inside
+/// its own transaction: the node row and its address must appear together or not at all.
+pub async fn addresses_in_use(
+    connection: &mut sqlx::PgConnection,
+    environment_id: Uuid,
+    prefix: &str,
+) -> Result<AddressesInUse, StoreError> {
+    let like = format!("{prefix}.%");
+    let nodes: Vec<String> = sqlx::query_scalar(
+        "SELECT overlay_ip FROM nodes
+          WHERE environment_id = $1 AND overlay_ip LIKE $2",
     )
-    .bind(scope.environment_id())
-    .bind(gateway_id)
-    .fetch_all(scope.connection())
+    .bind(environment_id)
+    .bind(&like)
+    .fetch_all(&mut *connection)
     .await?;
-    Ok(rows.into_iter().filter_map(|(ip,)| ip).collect())
+    let clients: Vec<String> = sqlx::query_scalar(
+        "SELECT overlay_ip FROM client_peers
+          WHERE environment_id = $1 AND overlay_ip LIKE $2",
+    )
+    .bind(environment_id)
+    .bind(&like)
+    .fetch_all(&mut *connection)
+    .await?;
+    let moves: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT payload->>'to_overlay_ip' FROM jobs
+          WHERE environment_id = $1 AND kind = 'node_gateway_move'
+            AND status IN ('pending', 'running')
+            AND payload->>'to_overlay_ip' LIKE $2",
+    )
+    .bind(environment_id)
+    .bind(&like)
+    .fetch_all(&mut *connection)
+    .await?;
+    Ok(AddressesInUse {
+        nodes,
+        clients,
+        moves: moves.into_iter().flatten().collect(),
+    })
 }
 
 /// The port maps of one gateway, the SSH ones first.

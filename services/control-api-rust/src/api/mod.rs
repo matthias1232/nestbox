@@ -748,7 +748,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/nodes/{id}/display", put(nodes::update_display))
         .route("/api/v1/nodes/{id}/probe", post(nodes::probe))
         // How an operator reaches this node: via its gateway, over the overlay, or on its LAN.
-        .route("/api/v1/nodes/{id}/access", get(node_access::get))
+        // Reading is a GET; provisioning a gateway port is a POST, so it carries CSRF.
+        .route(
+            "/api/v1/nodes/{id}/access",
+            get(node_access::get).post(node_access::provision),
+        )
         // The node's admin key: its state, the one-time download, and rotation (ADR 0072).
         .route("/api/v1/nodes/{id}/ssh-key", get(node_access::ssh_key))
         .route(
