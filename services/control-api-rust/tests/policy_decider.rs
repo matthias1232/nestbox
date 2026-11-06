@@ -214,6 +214,81 @@ async fn a_suffix_matcher_allows_the_subdomain_and_denies_the_lookalike() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A wildcard rule cannot reach an internal name (ADR 0074).
+///
+/// The rule allows everything on paper. That is a statement about a
+/// neighbourhood, not the per-destination decision the floor asks for, so the
+/// decider refuses — and the same rule still allows the public internet, which
+/// is what proves the refusal is about the destination and not about the rule.
+#[tokio::test]
+async fn a_wildcard_rule_does_not_reach_an_internal_name() {
+    let Some(pool) = connect().await else {
+        eprintln!("skipping: TEST_DATABASE_URL is not set");
+        return;
+    };
+    let dir = secret_dir();
+    let ctx = context(&pool, &dir);
+    let sandbox_id = sandbox(&pool).await;
+    insert_matcher_rule(&pool, sandbox_id, "host", "*").await;
+
+    let internal = check(&ctx, sandbox_id, "postgres", 5432).await;
+    assert_eq!(
+        internal.response.decision,
+        Decision::Deny,
+        "the control plane's own database is not a website"
+    );
+    assert_eq!(internal.response.reason, DecisionReason::DefaultDeny);
+    assert!(
+        internal.response.explanation.contains("internal destination"),
+        "the refusal names the floor: {}",
+        internal.response.explanation
+    );
+
+    // Refusals are evidence too: the floor's answer is the recorded one.
+    let recorded = recorded(&pool, sandbox_id).await.expect("a recorded decision");
+    assert_eq!(recorded.decision, "deny");
+    assert_eq!(recorded.reason, "default_deny");
+
+    let public = check(&ctx, sandbox_id, "example.com", 443).await;
+    assert_eq!(
+        public.response.decision,
+        Decision::Allow,
+        "the same rule still reaches the public internet"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An exact host rule is the one form that reaches a LAN address (ADR 0074).
+///
+/// An administrator may allow a private destination, and the rule that does it
+/// names that host and nothing else.
+#[tokio::test]
+async fn an_exact_rule_reaches_a_lan_address_and_no_other() {
+    let Some(pool) = connect().await else {
+        eprintln!("skipping: TEST_DATABASE_URL is not set");
+        return;
+    };
+    let dir = secret_dir();
+    let ctx = context(&pool, &dir);
+    let sandbox_id = sandbox(&pool).await;
+    insert_matcher_rule(&pool, sandbox_id, "host", "10.0.0.5").await;
+
+    let lan = check(&ctx, sandbox_id, "10.0.0.5", 8080).await;
+    assert_eq!(
+        lan.response.decision,
+        Decision::Allow,
+        "a LAN model endpoint is a legitimate destination"
+    );
+
+    let other = check(&ctx, sandbox_id, "10.0.0.6", 8080).await;
+    assert_eq!(
+        other.response.decision,
+        Decision::Deny,
+        "the rule names one host, not the neighbourhood"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A legacy rule written into the flat columns keeps meaning what it meant.
 ///
 /// The row carries no matchers; the reader derives them from the flat fields,

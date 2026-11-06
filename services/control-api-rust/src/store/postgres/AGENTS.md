@@ -33,6 +33,7 @@ the codebase where SQL appears.
 | `policies.rs` | Policy documents, versions, network rules, drafts, the compiled rule-set hash, traffic windows (open, list, revoke, the environment's `max_window_minutes`) |
 | `egress.rs` | Compilation hash record, decisions, open windows for the decider, node token locator, deployment comparison |
 | `policies.rs` | Policy documents, versions, network rules, drafts, the compiled rule-set hash |
+| `policies.rs` | `insert_rule` writes an optional `expires_at` in the same INSERT as the rule, so a quick allow cannot become permanent between two transactions (ADR 0074) |
 | `egress.rs` | Compilation hash record, decisions, open windows, node token locator, deployment comparison |
 | `egress_live.rs` | The tenant list and the due revert timers the live-mode revert loop walks before `policies.rs` writes one mode |
 | `telemetry.rs` | Event insert, query, batch insert, ingest's node lookup, MCP tool calls, partition maintenance |

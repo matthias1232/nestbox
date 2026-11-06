@@ -82,6 +82,7 @@ supersedes the old one and note the supersession in both files.
 | [0071](0071-a-deployment-is-planned-then-run.md) | A deployment is planned, then run | Accepted |
 | [0072](0072-a-network-gateway-is-a-node-that-hubs-its-nodes.md) | A network gateway is a node that hubs its nodes | Accepted |
 | [0073](0073-data-lives-in-stores-on-a-node.md) | Data lives in stores on a node, and moving it is a job | Accepted |
+| [0074](0074-an-internal-destination-needs-an-explicit-decision.md) | An internal destination needs an explicit decision | Accepted |
 
 ## Writing a new ADR
 

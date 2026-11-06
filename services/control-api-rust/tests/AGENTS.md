@@ -34,7 +34,8 @@ Two different jobs:
 | `architecture.rs` | Layer boundaries, `AGENTS.md` presence, doc comments, that `write_agent_files` takes the proxy from the sandbox runtime (ADR 0069), and that no deploy script carries a literal `PASSWORD=` value (Z4) |
 | `database.rs` | Schema, row-level security, seed, and the constraints the services rely on (skips without `TEST_DATABASE_URL`) |
 | `recipes.rs` | The builder against a database: drafts, revisions, build outcome, instantiate, capacity |
-| `policy_decider.rs` | The egress check end to end: allow/deny/audit, windows, the compiled hash, the deployment comparison, the node token, and the scoped lookup under the application role (skips without `TEST_DATABASE_URL`) |
+| `rule_expiry.rs` | A rule with an `expires_at` is written with it in one insert, deleted by `quick_allow::expire_due` when its time is up, and audited exactly once with `actor_id = NULL` (ADR 0074) |
+| `policy_decider.rs` | The egress check end to end: allow/deny/audit, windows, the compiled hash, the deployment comparison, the node token, the scoped lookup under the application role, and the destination floor of ADR 0074 (a wildcard rule cannot reach `postgres`; an exact host rule reaches one LAN address and not its neighbour) (skips without `TEST_DATABASE_URL`) |
 | `metrics.rs` | Sample ingest, the hour/day/week reads, rollup idempotency, partition retention, the process table and the inventory snapshot against a database |
 | `telemetry_ingest.rs` | The internal ingest the proxy and broker call against a database: node token fail-closed, network/dns rows, redacted bodies, MCP calls, the batch cap, tenant scope, a batch that names a sandbox on another node, a bound node's batch that names no sandbox in another data center, and a node's refusal and live chat report for a sandbox it does not host (OP A13) (`feat/proxy-telemetry`) |
 | `traffic.rs` | The traffic log: rows, aggregates, the map, and the scoped reads |

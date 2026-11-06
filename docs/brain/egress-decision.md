@@ -51,6 +51,18 @@ before it was written down (ADR 0069).
    window answers it when its channel is `all`, the alert's channel, or the
    `proxy`/`tunnel`/`inspected` family. A `CONNECT` is logged as `tunnel`, which is
    why a window opened on `proxy` alone used to leave the alert standing.
+7. **The destination floor.** After the rules have answered, `check` refuses a
+   request whose host is internal — a compose service name (`postgres`,
+   `control-api`, `egress-proxy`), `localhost`, loopback, link-local (the metadata
+   address lives there), a `.internal`/`.lan` name, or a private address — unless
+   an enabled allow rule names *exactly* that host and covers the request
+   (ADR 0074). A wildcard release, a suffix matcher, a CIDR prefix, a window and
+   "allow everything" never cross it, and the rule writers refuse the same
+   destinations up front: a member cannot create one at all, an administrator may
+   allow RFC 1918 (a LAN model endpoint) but not the platform's own services. The
+   platform's compiled hops (`host.openshell.internal`) are built in `check` and
+   never pass the rule writer, and they pass the floor because they name their
+   host exactly.
 
 ## Where a DNS deny is visible
 
@@ -121,6 +133,12 @@ caller that wants the narrow rule sends `cover: "host"`.
 
 ## Known limits
 
+- **A public name that resolves inward is not caught at the decision.** The decider
+  sees a name, and the proxy resolves after the decision, so no address exists at
+  decision time. The floor therefore classifies what the request names; a name such
+  as `evil.example` whose answer is `172.x.x.x` stays a window for the proxy to
+  close (refuse a private upstream after resolution), next to the gateway identity
+  work. Reason and alternatives: ADR 0074.
 - `desktop-os` on the OpenShell runtime is created in `forward_proxy`; the inspecting
   modes are routed to Docker (ADR 0052). The gateway used to refuse `CONNECT` to the
   proxy at the policy boundary, and the relay in step 2 removes that refusal, so the

@@ -337,16 +337,23 @@ pub async fn rules_for_sandbox(
     Ok(out)
 }
 
-/// Insert a network rule.
+/// Insert a network rule, optionally with its end already attached.
 ///
 /// The matchers column carries the authoritative conditions; the flat fields
 /// are written from it so a reader that predates 0032 sees the same rule.
 /// Deriving the flat host/port/protocol from the matchers is honest for every
 /// form the console and the projection produce: one host, one port, one
 /// protocol word.
+///
+/// `expires_at` is a column of the same row, so an expiring rule is one insert
+/// and one transaction. Writing the deadline afterwards is what once left a
+/// permanent rule behind when the process stopped between the two: the caller
+/// had written "for fifteen minutes" and the store had written "forever"
+/// (ADR 0060, ADR 0074).
 pub async fn insert_rule(
     scope: &mut TenantScope<'_>,
     rule: &NetworkRule,
+    expires_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<NetworkRule, StoreError> {
     let mut prepared = rule.clone();
     crate::domain::policy::normalise_matchers(&mut prepared);
@@ -355,8 +362,9 @@ pub async fn insert_rule(
         "WITH inserted AS (
             INSERT INTO network_rules
                 (environment_id, policy_id, sandbox_id, name, action, host, port,
-                 protocol, methods, binaries, matchers, enforcement, priority, enabled)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                 protocol, methods, binaries, matchers, enforcement, priority, enabled,
+                 expires_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
             RETURNING {RULE_COLUMNS}
          )
          SELECT {RULE_COLUMNS} FROM inserted"
@@ -376,6 +384,7 @@ pub async fn insert_rule(
         .bind(prepared.enforcement.as_str())
         .bind(prepared.priority)
         .bind(prepared.enabled)
+        .bind(expires_at)
         .fetch_one(scope.connection())
         .await?;
     row_to_rule(&row)

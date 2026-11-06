@@ -8,15 +8,15 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use super::{ServiceContext, require};
-use crate::domain::auth::{Permission, Principal};
+use crate::domain::auth::{Permission, Principal, Role};
 use crate::domain::egress::{
     CheckRequest, CheckResponse, CompiledPolicy, Decision, DecisionReason, WindowChannel,
     WindowMode, decide,
 };
 use crate::domain::policy::{
-    ApplyOutcome, DnsRule, EgressMode, EgressModeSetting, Matcher, NetworkRule, Policy,
-    PolicyAssignment, PolicyScope, PolicySection, PolicyTemplate, apply_outcome,
-    rules_from_document, validate_document,
+    ApplyOutcome, DnsRule, EgressMode, EgressModeSetting, MatchSubject, Matcher, MatcherKind,
+    NetworkRule, Policy, PolicyAssignment, PolicyScope, PolicySection, PolicyTemplate, RuleAction,
+    apply_outcome, rules_from_document, validate_document,
 };
 use crate::error::{ApiError, ErrorCode};
 use crate::security::node_token;
@@ -386,7 +386,23 @@ pub async fn create_rule(
     principal: &Principal,
     rule: NetworkRule,
 ) -> Result<NetworkRule, ApiError> {
-    validate_rule(&rule)?;
+    create_rule_expiring(ctx, principal, rule, None).await
+}
+
+/// Create a network rule that already carries its end.
+///
+/// The deadline goes into the same insert as the rule (ADR 0074): a quick allow
+/// that was interrupted between "write the rule" and "write its expiry" used to
+/// leave a permanent rule behind, which is the one outcome a time-limited
+/// release must never have. Everything else is `create_rule`: same validation,
+/// same scope check, same cache invalidation and gateway push path.
+pub async fn create_rule_expiring(
+    ctx: &ServiceContext,
+    principal: &Principal,
+    rule: NetworkRule,
+    expires_at: Option<chrono::DateTime<Utc>>,
+) -> Result<NetworkRule, ApiError> {
+    validate_rule(&rule, principal.role)?;
 
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
         .await
@@ -401,7 +417,7 @@ pub async fn create_rule(
         },
     )
     .await?;
-    let created = store::insert_rule(&mut scope, &rule)
+    let created = store::insert_rule(&mut scope, &rule, expires_at)
         .await
         .map_err(ApiError::from)?;
     scope.commit().await.map_err(ApiError::from)?;
@@ -622,8 +638,8 @@ pub async fn deny_destination(
         enabled: true,
         version: 1,
     };
-    validate_rule(&rule)?;
-    let created = store::insert_rule(&mut scope, &rule)
+    validate_rule(&rule, principal.role)?;
+    let created = store::insert_rule(&mut scope, &rule, None)
         .await
         .map_err(ApiError::from)?;
     scope.commit().await.map_err(ApiError::from)?;
@@ -740,8 +756,8 @@ pub async fn allow_destination(
                     enabled: true,
                     version: 1,
                 };
-                validate_rule(&rule)?;
-                store::insert_rule(&mut scope, &rule)
+                validate_rule(&rule, principal.role)?;
+                store::insert_rule(&mut scope, &rule, None)
                     .await
                     .map_err(ApiError::from)?
             }
@@ -873,7 +889,12 @@ pub async fn decide_draft(
             enabled: true,
             version: 1,
         };
-        store::insert_rule(&mut scope, &rule)
+        // Approving a draft is the second door into the rule table, so it passes
+        // the same floor as a rule written by hand: a draft made from an event
+        // that named `postgres` must not become a rule just because the event
+        // existed.
+        validate_rule(&rule, principal.role)?;
+        store::insert_rule(&mut scope, &rule, None)
             .await
             .map_err(ApiError::from)?;
     }
@@ -1071,7 +1092,20 @@ fn policy_error(error: crate::domain::policy::PolicyError) -> ApiError {
 /// The matchers are what the decider reads, so an unvalidated one would be a
 /// rule that silently matches nothing. The flat host check stays: a rule the
 /// console shows as "host example.com" must not be creatable without one.
-fn validate_rule(rule: &NetworkRule) -> Result<(), ApiError> {
+///
+/// An allow rule also has to pass the destination floor (ADR 0074): a compose
+/// service name, `localhost`, loopback, link-local, a wildcard over a whole
+/// top-level domain, and — outside the administrator role — a private address
+/// are not destinations a rule may name. A deny rule is exempt because naming
+/// an internal destination in order to block it is the opposite of a hole.
+///
+/// The rules the platform compiles for itself (`host.openshell.internal` for the
+/// proxy hop, the MCP and provider endpoints) never reach this function: they
+/// are built in `check` from the code and the store, after the caller's rule
+/// has been validated and written. That is deliberate — the floor asks whether
+/// a person wrote a decision about an internal target, and the platform's own
+/// hops are not a person's decision.
+fn validate_rule(rule: &NetworkRule, role: Role) -> Result<(), ApiError> {
     if rule.host.trim().is_empty() {
         return Err(ApiError::validation("A rule needs a host."));
     }
@@ -1090,7 +1124,37 @@ fn validate_rule(rule: &NetworkRule) -> Result<(), ApiError> {
             }))
         })?;
     }
+    if rule.action == RuleAction::Allow {
+        let admin = role == Role::Admin;
+        for host in destination_patterns(rule) {
+            if let Some(message) = crate::domain::destination::refuse_pattern(host, admin) {
+                return Err(ApiError::validation(message));
+            }
+        }
+    }
     Ok(())
+}
+
+/// Every host-shaped value a rule names: the flat column and the matchers.
+///
+/// The flat column is written from the matchers but the matcher list is what the
+/// decider reads, so both are checked: a row whose flat host is public and whose
+/// host matcher is `postgres` would otherwise slip through.
+fn destination_patterns(rule: &NetworkRule) -> Vec<&str> {
+    let mut out = Vec::new();
+    if !rule.host.trim().is_empty() {
+        out.push(rule.host.as_str());
+    }
+    for matcher in &rule.matchers {
+        if matches!(
+            matcher.kind,
+            MatcherKind::Host | MatcherKind::HostSuffix | MatcherKind::Cidr
+        ) && let Some(value) = matcher.value.as_deref()
+        {
+            out.push(value);
+        }
+    }
+    out
 }
 
 /// Sections a document touches, for the console's warning label.
@@ -1845,6 +1909,34 @@ pub async fn check(ctx: &ServiceContext, input: CheckInput) -> Result<CheckOutco
     if allows_everything {
         response = crate::domain::egress::allow_everything(response);
     }
+    // The destination floor (ADR 0074). A request aimed inside the platform — a
+    // compose service name, `localhost`, loopback, link-local, a private address
+    // — passes only when an allow rule names exactly that host and covers this
+    // request. The forms that are cheap to write and wide to mean (a site
+    // release, a suffix matcher, a CIDR prefix, a temporary window, "allow
+    // everything") never cross it. The check runs after the rule set has
+    // answered so the refusal can say what it overrode, and after
+    // `allow_everything` on purpose: switching the proxy off is a statement
+    // about the internet, not about the control plane's own database.
+    if response.decision != Decision::Deny
+        && crate::domain::destination::is_internal(&request.host)
+    {
+        let subject = MatchSubject {
+            host: &request.host,
+            port: request.port,
+            protocol: request.protocol.as_deref(),
+            method: request.method.as_deref(),
+            binary: None,
+        };
+        if !crate::domain::destination::explicit_allow(&subject, &policy.rules) {
+            response.decision = Decision::Deny;
+            response.reason = DecisionReason::DefaultDeny;
+            response.rule_id = None;
+            response.window_id = None;
+            response.explanation =
+                crate::domain::destination::refusal_explanation(&request.host);
+        }
+    }
     // A rule compiled from a document has no row; a decision must not cite an id
     // that points at nothing.
     if response.rule_id == Some(Uuid::nil()) {
@@ -2555,5 +2647,144 @@ mod site_pattern_tests {
             vec!["192.168.55.50".to_string()]
         );
         assert_eq!(site_patterns("localhost"), vec!["localhost".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod destination_floor_tests {
+    use super::*;
+
+    /// One allow rule for a host, in the shape `create_rule` receives.
+    fn rule(host: &str, action: RuleAction) -> NetworkRule {
+        let mut matchers = vec![Matcher {
+            kind: MatcherKind::Host,
+            value: Some(host.to_string()),
+        }];
+        matchers.push(Matcher {
+            kind: MatcherKind::Port,
+            value: Some("443".to_string()),
+        });
+        let rule = NetworkRule {
+            id: Uuid::nil(),
+            environment_id: Uuid::nil(),
+            policy_id: None,
+            sandbox_id: Some(Uuid::nil()),
+            name: format!("{} {host}", action.as_str()),
+            action,
+            host: host.to_string(),
+            port: Some(443),
+            protocol: crate::domain::policy::RuleProtocol::Rest,
+            methods: vec![],
+            binaries: vec![],
+            matchers,
+            enforcement: crate::domain::policy::Enforcement::Enforced,
+            priority: 100,
+            enabled: true,
+            version: 1,
+        };
+        rule
+    }
+
+    #[test]
+    fn a_member_cannot_write_a_rule_for_an_internal_destination() {
+        for host in [
+            "postgres",
+            "control-api",
+            "egress-proxy",
+            "localhost",
+            "127.0.0.1",
+            "169.254.169.254",
+            "*.com",
+            "10.0.0.5",
+        ] {
+            assert!(
+                validate_rule(&rule(host, RuleAction::Allow), Role::Member).is_err(),
+                "{host:?} must not be allowed by a member"
+            );
+        }
+    }
+
+    #[test]
+    fn an_operator_cannot_write_a_private_address_either() {
+        // The shared-policy permission is still not the network owner's.
+        assert!(
+            validate_rule(
+                &rule("10.90.92.30", RuleAction::Allow),
+                Role::Operator
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn an_administrator_may_allow_a_lan_model_endpoint() {
+        for host in ["10.90.92.30", "192.168.55.50", "172.16.4.2"] {
+            assert!(
+                validate_rule(&rule(host, RuleAction::Allow), Role::Admin).is_ok(),
+                "{host} is a legitimate LAN destination"
+            );
+        }
+    }
+
+    #[test]
+    fn an_administrator_may_not_allow_the_platform_itself() {
+        for host in ["postgres", "localhost", "127.0.0.1", "169.254.169.254", "*.com"] {
+            assert!(
+                validate_rule(&rule(host, RuleAction::Allow), Role::Admin).is_err(),
+                "{host:?} must stay refused for an administrator"
+            );
+        }
+    }
+
+    #[test]
+    fn a_public_name_is_still_accepted_for_everyone() {
+        for host in ["example.com", "api.example.com", "*.example.com"] {
+            assert!(validate_rule(&rule(host, RuleAction::Allow), Role::Member).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_deny_rule_may_name_an_internal_destination() {
+        // Blocking the platform's own service is the opposite of a hole, and a
+        // member who cannot allow it may still say "never".
+        assert!(
+            validate_rule(
+                &rule("postgres", RuleAction::Deny),
+                Role::Member
+            )
+            .is_ok()
+        );
+    }
+
+    /// The rules the platform compiles for itself are not user rules.
+    ///
+    /// `check` appends the proxy hop, the provider endpoints and the attached MCP
+    /// servers to the compiled set after the caller's rule has been validated,
+    /// and never calls `validate_rule` on them. This test pins both halves of
+    /// that: the compiled hop is exactly the host the floor would refuse as a
+    /// user rule, and the decider's exact-host exception accepts it.
+    #[test]
+    fn the_compiled_proxy_hop_bypasses_the_floor_and_is_read_by_the_decider() {
+        let sandbox_id = Uuid::new_v4();
+        let compiled = crate::domain::policy::rules_for_egress_proxy(
+            "host.openshell.internal",
+            18087,
+            sandbox_id,
+            Uuid::nil(),
+        );
+        assert_eq!(compiled.len(), 1);
+
+        // As a user rule it is refused, which is why it must not take this path.
+        assert!(validate_rule(&compiled[0], Role::Admin).is_err());
+
+        // As a compiled rule the decider reads it: the host is named exactly.
+        let subject = MatchSubject {
+            host: "host.openshell.internal",
+            port: 18087,
+            protocol: Some("tcp"),
+            method: None,
+            binary: None,
+        };
+        assert!(crate::domain::destination::explicit_allow(&subject, &compiled));
     }
 }
