@@ -744,6 +744,13 @@ pub fn router(state: AppState) -> Router {
         // A machine joined by address, its tunnel state, and how it reaches the internet.
         .route("/api/v1/nodes/connect", post(node_connect::connect))
         .route("/api/v1/nodes/tunnels", get(node_connect::tunnels))
+        // A node moving to another gateway (ADR 0072): the operator's start, and the two
+        // node-token routes its sync timer uses.
+        .route("/api/v1/nodes/{id}/gateway", post(network_gateways::move_node))
+        .route(
+            "/api/v1/node/attachment",
+            get(network_gateways::node_attachment).post(network_gateways::report_attachment),
+        )
         // A network gateway's own two routes: the peers it applies and the tunnel it reports.
         .route("/api/v1/gateway/peers", get(network_gateways::gateway_peers))
         .route("/api/v1/gateway/status", post(network_gateways::gateway_status))

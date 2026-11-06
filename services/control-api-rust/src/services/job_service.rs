@@ -24,13 +24,14 @@ const INTERRUPTED: &str = "interrupted by a restart";
 /// names it as unfinished rather than pretending nothing happened (ADR 0071).
 /// A move is settled by `move_service` first with the node it was left on; this
 /// list is the safety net for a move row that is gone but its job is not.
-const INTERRUPTED_KINDS: [JobKind; 6] = [
+const INTERRUPTED_KINDS: [JobKind; 7] = [
     JobKind::SandboxBulkAction,
     JobKind::ModelBulkInstall,
     JobKind::NodeDrain,
     JobKind::NodeQuickDeploy,
     JobKind::Deployment,
     JobKind::SandboxMove,
+    JobKind::NodeGatewayMove,
 ];
 
 /// What a move's job says after a restart, naming the state it fell back to.
