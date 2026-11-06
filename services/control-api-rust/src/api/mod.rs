@@ -731,6 +731,16 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/nodes/{id}/probe", post(nodes::probe))
         // How an operator reaches this node: via its gateway, over the overlay, or on its LAN.
         .route("/api/v1/nodes/{id}/access", get(node_access::get))
+        // The node's admin key: its state, the one-time download, and rotation (ADR 0072).
+        .route("/api/v1/nodes/{id}/ssh-key", get(node_access::ssh_key))
+        .route(
+            "/api/v1/nodes/{id}/ssh-key/download",
+            get(node_access::download_ssh_key),
+        )
+        .route(
+            "/api/v1/nodes/{id}/ssh-key/rotate",
+            post(node_access::rotate_ssh_key),
+        )
         // A machine joined by address, its tunnel state, and how it reaches the internet.
         .route("/api/v1/nodes/connect", post(node_connect::connect))
         .route("/api/v1/nodes/tunnels", get(node_connect::tunnels))

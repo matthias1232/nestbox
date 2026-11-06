@@ -17,11 +17,12 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use super::{require, secret_service, ServiceContext};
+use super::{access_service, require, secret_service, ServiceContext};
 use crate::config::Config;
 use crate::domain::auth::{Permission, Principal};
 use crate::domain::node::{DialDirection, NodeAttachment, NodeRole, SshPath};
-use crate::domain::node_tunnel::{InstallPlan, DEFAULT_WG_PORT};
+use crate::domain::node_tunnel::{AccessWay, InstallPlan, NodeAccess, DEFAULT_WG_PORT};
+use crate::domain::runtime::{ExecResult, RemoteSshRun, SshJump};
 use crate::domain::tenancy;
 use crate::error::{ApiError, ErrorCode};
 use crate::runtime::router::RemoteNode;
@@ -242,6 +243,41 @@ pub const GATEWAY_COMPOSE: &str = include_str!("node_join/gateway/compose.yml");
 /// with the `NB_*` environment an answer from [`join_with_key`] produces (ADR 0057).
 pub const APPLY_SCRIPT: &str = include_str!("node_join/apply.sh");
 
+/// The one script that puts a node's admin public key where only a login can read it.
+///
+/// Two callers, one text: [`script`] appends it to the join script, where the join answer is
+/// already in `$ANSWER`; the connect path runs it over the SSH connection it still has, with
+/// `NB_ADMIN_PUBKEY` in the environment. The public half is not a secret, and the private half
+/// never reaches the machine as a file — the control plane keeps it in its vault.
+pub const ADMIN_KEY_SCRIPT: &str = r#"
+# The control plane made this node's admin key when it joined (ADR 0072, section 3). Only the
+# public half is here: `nestbox-admin` logs in with a key, never a password, and sudo needs none.
+set -eu
+
+PUB=${NB_ADMIN_PUBKEY:-}
+if [ -z "$PUB" ] && [ -n "${ANSWER:-}" ]; then
+  PUB=$(printf '%s' "$ANSWER" | python3 -c 'import json,sys
+print(json.load(sys.stdin).get("admin_public_key") or "")')
+fi
+if [ -z "$PUB" ]; then
+  # A control plane from before ADR 0072 sends no key; the account keeps the keys it has.
+  exit 0
+fi
+case "$PUB" in
+  ssh-ed25519\ *) ;;
+  *) echo "The admin key is not an ssh-ed25519 public key." >&2; exit 1 ;;
+esac
+id -u nestbox-admin >/dev/null 2>&1 || {
+  echo "There is no nestbox-admin account; run prepare.sh first." >&2
+  exit 1
+}
+install -d -m 700 -o nestbox-admin -g nestbox-admin /home/nestbox-admin/.ssh
+printf '%s\n' "$PUB" > /home/nestbox-admin/.ssh/authorized_keys
+chown nestbox-admin:nestbox-admin /home/nestbox-admin/.ssh/authorized_keys
+chmod 600 /home/nestbox-admin/.ssh/authorized_keys
+echo "The admin key is in place for nestbox-admin."
+"#;
+
 fn db(error: sqlx::Error) -> ApiError {
     ApiError::from(crate::store::map_sqlx_error(error))
 }
@@ -304,6 +340,9 @@ pub struct JoinAnswer {
     /// `/etc/wireguard/nb0.conf` with a placeholder for the key the node made itself.
     /// Absent for a LAN-attached node.
     pub wireguard_config: Option<String>,
+    /// The public half of this node's admin key (ADR 0072, section 3). The private half stays in
+    /// the control plane's vault, so this is the only half that ever travels.
+    pub admin_public_key: String,
 }
 
 /// Whether joining is set up on this installation: a hub directory and an endpoint.
@@ -607,25 +646,17 @@ pub async fn script(ctx: &ServiceContext, config: &Config, token: &str) -> Resul
     let role = settings_from_token(token)
         .map(|settings| settings.role)
         .unwrap_or(crate::domain::node::NodeRole::Sandbox);
-    let (prepare, apply, compose) = package_for(role);
+    let (prepare, apply_script, compose) = package_for(role);
     let compose = if role == crate::domain::node::NodeRole::Gateway { compose } else { compose_text() };
+    // The admin key follows the apply half in the same script: by then the join answer exists,
+    // and the fragment reads the public half out of it. One text serves both install paths (G05).
+    let apply = format!("{}\n{}", without_shebang(apply_script), ADMIN_KEY_SCRIPT);
     Ok(SCRIPT
         .replace("__CONTROL_URL__", &base)
         .replace("__TOKEN__", token)
         .replace("__COMPOSE__", &compose)
         .replace("__PREPARE__", without_shebang(prepare))
-        .replace("__APPLY__", without_shebang(apply)))
-}
-
-/// The three files a join line carries for a role: prepare half, apply half, compose.
-///
-/// A gateway runs its own package (ADR 0072); every other role runs the runner node package.
-fn package_for(role: crate::domain::node::NodeRole) -> (&'static str, &'static str, &'static str) {
-    if role == crate::domain::node::NodeRole::Gateway {
-        (GATEWAY_PREPARE_SCRIPT, GATEWAY_APPLY_SCRIPT, GATEWAY_COMPOSE)
-    } else {
-        (PREPARE_SCRIPT, APPLY_SCRIPT, "")
-    }
+        .replace("__APPLY__", &apply))
 }
 
 fn nonempty(value: &str) -> Option<String> {
@@ -917,14 +948,21 @@ pub async fn join_with_details(
     } else {
         Some(format!("db://node-{node_name}"))
     };
-    let node_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO nodes (name, display_name, kind, status, is_local, runner_url, environment_id, site_id,
+    // The admin key is made here, once per node, before the row exists so the locator can be
+    // written with it. Only the public half leaves the control plane (ADR 0072, section 3); the
+    // private half goes into the vault below and its locator is all the database keeps.
+    let node_id = Uuid::new_v4();
+    let ssh_key_name = ssh_key_name(node_id);
+    let (admin_public_key, admin_private_key, _admin_fingerprint) =
+        access_service::generate_pair(&format!("nestbox:{node_name}"))?;
+    sqlx::query(
+        "INSERT INTO nodes (id, name, display_name, kind, status, is_local, runner_url, environment_id, site_id,
                             overlay_ip, wg_public_key, runner_token_ref, node_token_ref, joined_at, zone, region, description,
-                            role, attach, dial_direction, ssh_path, network_gateway_id, lan_address)
-         VALUES ($1, $1, 'vm', 'unknown', false, $2, $3, $4, $5, $6, $7, $8, now(), $9, 'overlay', $10,
-                 $11, $12, $13, $14, $15, $16::inet)
-         RETURNING id",
+                            role, attach, dial_direction, ssh_path, network_gateway_id, lan_address, ssh_key_ref)
+         VALUES ($1, $2, $2, 'vm', 'unknown', false, $3, $4, $5, $6, $7, $8, $9, now(), $10, 'overlay', $11,
+                 $12, $13, $14, $15, $16, $17::inet, $18)",
     )
+    .bind(node_id)
     .bind(&node_name)
     .bind(&runner_url)
     .bind(environment_id)
@@ -941,7 +979,8 @@ pub async fn join_with_details(
     .bind(settings.ssh_path.as_str())
     .bind(gateway.as_ref().map(|row| row.id))
     .bind(lan_address.as_deref())
-    .fetch_one(&mut *tx)
+    .bind(ssh_key_locator(node_id))
+    .execute(&mut *tx)
     .await
     .map_err(db)?;
     sqlx::query("UPDATE node_join_tokens SET node_id = $2 WHERE id = $1").bind(token_id).bind(node_id).execute(&mut *tx).await.map_err(db)?;
@@ -981,9 +1020,11 @@ pub async fn join_with_details(
     }
     tx.commit().await.map_err(db)?;
 
-    // The vault holds the token the control plane presents to this node's runner. If this
-    // fails the node row exists without a way in; the join is reported as failed and the row
-    // stays visible as offline for an administrator to remove, rather than being half hidden.
+    // The vault holds the token the control plane presents to this node's runner and the private
+    // half of its admin key. If this fails the node row exists without a way in; the join is
+    // reported as failed and the row stays visible as offline for an administrator to remove,
+    // rather than being half hidden.
+    secret_service::put_system(ctx, environment_id, created_by, &ssh_key_name, "token", &admin_private_key).await?;
     secret_service::put_system(ctx, environment_id, created_by, &format!("node-{node_name}"), "token", &node_token).await?;
     write_peers(&ctx.pool, &config.overlay.dir).await?;
     if let Some(router) = &ctx.router {
@@ -1014,6 +1055,7 @@ pub async fn join_with_details(
         gateway_lan_ip,
         listen_port,
         wireguard_config,
+        admin_public_key,
     })
 }
 
@@ -1032,6 +1074,699 @@ pub async fn compose_for(ctx: &ServiceContext, node_id: Uuid, presented: &str) -
     };
     node_token::verify(&locator, &ctx.secret_dir, presented).map_err(|e| e.to_api())?;
     Ok(format!("{}\n", COMPOSE.trim_end()))
+}
+
+/// The login a node's admin key opens (ADR 0072, section 3). Never root, never a password.
+pub const NODE_ADMIN_USER: &str = "nestbox-admin";
+
+/// The vault name of a node's admin key: `node-ssh-<id>`.
+///
+/// One function for the join and the delete, so the name a node's key is stored under can never
+/// drift away from the name the delete looks for.
+pub fn ssh_key_name(node_id: Uuid) -> String {
+    format!("node-ssh-{node_id}")
+}
+
+/// The locator written to `nodes.ssh_key_ref`: a pointer, never the key (ADR 0037).
+pub fn ssh_key_locator(node_id: Uuid) -> String {
+    format!("db://{}", ssh_key_name(node_id))
+}
+
+/// One node as the SSH and access work needs it: the addresses, the path and where its key is.
+struct SshNode {
+    id: Uuid,
+    name: String,
+    overlay_ip: Option<String>,
+    lan_address: Option<String>,
+    attach: String,
+    ssh_path: String,
+    is_local: bool,
+    network_gateway_id: Option<Uuid>,
+    ssh_key_ref: Option<String>,
+    environment_id: Uuid,
+}
+
+/// The gateway a node belongs to, and what is known about reaching it.
+struct GatewayJump {
+    name: String,
+    /// The address `ssh -J` jumps through, when the gateway publishes one.
+    address: Option<String>,
+    /// The gateway's own node, when it runs on one: its key opens the jump.
+    node_id: Option<Uuid>,
+}
+
+/// Where an SSH login to one node lands, and through which host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshTarget {
+    /// The node's own address: its LAN address on a LAN-attached node, its overlay address
+    /// otherwise.
+    pub host: String,
+    /// The jump host, only when the node's path says `via_gateway` and the gateway has one.
+    pub jump: Option<String>,
+    /// The only login a node's admin key opens.
+    pub user: String,
+}
+
+/// A node's admin key, read once: the vault name, the material for this call, and what the
+/// database and the console may see.
+struct NodeKey {
+    /// The vault name behind the `db://` locator.
+    name: String,
+    material: String,
+    public_key: String,
+    fingerprint: String,
+    /// When the key was made or last rotated; this is what "already downloaded" is measured
+    /// against.
+    updated_at: Option<DateTime<Utc>>,
+}
+
+/// A node's admin key as the console shows it: the public half, never the material.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct NodeSshKey {
+    pub node_id: Uuid,
+    pub node_name: String,
+    /// `nestbox-admin`.
+    pub username: String,
+    /// The public half; a public key is not a secret.
+    pub public_key: String,
+    /// `SHA256:...`, the identifier the audit trail uses.
+    pub fingerprint: String,
+    /// Whether the single download is still available for this key.
+    pub downloadable: bool,
+    /// When the key was made or last rotated.
+    pub issued_at: Option<DateTime<Utc>>,
+}
+
+/// The one-time private-key download for a node (ADR 0024's pattern, applied to this key).
+///
+/// Separate from [`NodeSshKey`] so no list or detail answer can serialise the material by
+/// accident. Only an admin may ask for it, and only once per key.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct NodeSshKeyDownload {
+    pub node_id: Uuid,
+    pub node_name: String,
+    pub username: String,
+    pub fingerprint: String,
+    /// The OpenSSH private key, ready to be saved as a 0600 file.
+    pub private_key_pem: String,
+    /// The name to save it under.
+    pub filename: String,
+    /// The address the key logs in at.
+    pub host: String,
+    /// The jump host an `ssh -J` needs, when the node's path says `via_gateway`.
+    pub jump: Option<String>,
+}
+
+/// The host part of `host:port`, `[v6]:port` or a bare host.
+///
+/// The hub's endpoint is a WireGuard address with a UDP port; an SSH jump host takes the host
+/// alone. A gateway's `public_endpoint` may carry a port, so a plain host is left as it is.
+fn host_only(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    if let Some(rest) = value.strip_prefix('[') {
+        return rest
+            .split_once(']')
+            .map(|(host, _rest)| host.to_string())
+            .filter(|host| !host.is_empty());
+    }
+    match value.rsplit_once(':') {
+        Some((host, port)) if !host.is_empty() && !host.contains(':') && port.parse::<u16>().is_ok() => {
+            Some(host.to_string())
+        }
+        _ => Some(value.to_string()),
+    }
+}
+
+/// Choose the SSH target a node's row names.
+///
+/// `via_gateway` jumps through the gateway's endpoint; `direct` does not. A LAN-attached node is
+/// reached at its LAN address, because it has no tunnel to reach the overlay through
+/// (ADR 0072, section 3).
+pub fn ssh_target(
+    ssh_path: &str,
+    attach: &str,
+    overlay_ip: Option<&str>,
+    lan_address: Option<&str>,
+    gateway_jump: Option<&str>,
+) -> Option<SshTarget> {
+    let clean = |value: Option<&str>| {
+        value
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    let host = if attach == NodeAttachment::Lan.as_str() {
+        clean(lan_address)?
+    } else {
+        clean(overlay_ip).or_else(|| clean(lan_address))?
+    };
+    let jump = if ssh_path == SshPath::ViaGateway.as_str() {
+        clean(gateway_jump)
+    } else {
+        None
+    };
+    Some(SshTarget {
+        host,
+        jump,
+        user: NODE_ADMIN_USER.to_string(),
+    })
+}
+
+/// Build the ways an operator reaches one node, each with a literal command.
+///
+/// Only ways that exist are named: a node without a tunnel has no overlay way, and a node whose
+/// path is `direct` has no gateway way. The commands are what the Access tab shows and what an
+/// acceptance run types.
+pub fn access_ways(
+    attach: &str,
+    ssh_path: &str,
+    overlay_ip: Option<&str>,
+    lan_address: Option<&str>,
+    gateway_name: &str,
+    gateway_jump: Option<&str>,
+) -> Vec<AccessWay> {
+    let mut ways = Vec::new();
+    let Some(target) = ssh_target(ssh_path, attach, overlay_ip, lan_address, gateway_jump) else {
+        return ways;
+    };
+    if let Some(jump) = &target.jump {
+        ways.push(AccessWay {
+            kind: "via_gateway".to_string(),
+            address: Some(target.host.clone()),
+            commands: vec![format!(
+                "ssh -J {}@{} {}@{}",
+                target.user, jump, target.user, target.host
+            )],
+            note: Some(format!(
+                "Jumps through {gateway_name}. Use this node's admin key for the node, and a key the gateway accepts for the jump."
+            )),
+        });
+    }
+    if attach != NodeAttachment::Lan.as_str() {
+        if let Some(address) = overlay_ip.map(str::trim).filter(|value| !value.is_empty()) {
+            ways.push(AccessWay {
+                kind: "overlay".to_string(),
+                address: Some(address.to_string()),
+                commands: vec![format!("ssh {}@{address}", target.user)],
+                note: Some(format!(
+                    "Needs a route into the overlay; a client profile on {gateway_name} provides one."
+                )),
+            });
+        }
+    }
+    if let Some(address) = lan_address.map(str::trim).filter(|value| !value.is_empty()) {
+        ways.push(AccessWay {
+            kind: "lan".to_string(),
+            address: Some(address.to_string()),
+            commands: vec![format!("ssh {}@{address}", target.user)],
+            note: Some(format!("Only from the {gateway_name} LAN.")),
+        });
+    }
+    ways
+}
+
+/// Load one node of the caller's data center, or say that it does not exist.
+async fn load_ssh_node(
+    ctx: &ServiceContext,
+    principal: &Principal,
+    node_id: Uuid,
+) -> Result<SshNode, ApiError> {
+    let mut scope = TenantScope::begin_for(&ctx.pool, principal).await.map_err(ApiError::from)?;
+    let row: Option<(
+        Uuid,
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+        String,
+        bool,
+        Option<Uuid>,
+        Option<String>,
+        Uuid,
+    )> = sqlx::query_as(
+        "SELECT id, name, overlay_ip, lan_address::text, attach, ssh_path, is_local,
+                network_gateway_id, ssh_key_ref, environment_id
+           FROM nodes
+          WHERE id = $1 AND environment_id = $2",
+    )
+    .bind(node_id)
+    .bind(scope.environment_id())
+    .fetch_optional(scope.connection())
+    .await
+    .map_err(db)?;
+    scope.commit().await.map_err(ApiError::from)?;
+    let Some((
+        id,
+        name,
+        overlay_ip,
+        lan_address,
+        attach,
+        ssh_path,
+        is_local,
+        network_gateway_id,
+        ssh_key_ref,
+        environment_id,
+    )) = row
+    else {
+        return Err(ApiError::not_found(ErrorCode::NODE_NOT_FOUND, "node"));
+    };
+    Ok(SshNode {
+        id,
+        name,
+        overlay_ip,
+        lan_address,
+        attach,
+        ssh_path,
+        is_local,
+        network_gateway_id,
+        ssh_key_ref,
+        environment_id,
+    })
+}
+
+/// The gateway a node belongs to and what is known about jumping through it.
+///
+/// A node without a gateway sits on the hub, which is the control plane itself: its public
+/// endpoint is the address an operator would jump through.
+async fn jump_for(
+    ctx: &ServiceContext,
+    principal: &Principal,
+    node: &SshNode,
+    config: &Config,
+) -> Result<GatewayJump, ApiError> {
+    if let Some(gateway_id) = node.network_gateway_id {
+        let mut scope = TenantScope::begin_for(&ctx.pool, principal).await.map_err(ApiError::from)?;
+        let row: Option<(String, Option<String>, Option<Uuid>)> = sqlx::query_as(
+            "SELECT name, public_endpoint, node_id
+               FROM network_gateways
+              WHERE id = $1 AND environment_id = $2",
+        )
+        .bind(gateway_id)
+        .bind(scope.environment_id())
+        .fetch_optional(scope.connection())
+        .await
+        .map_err(db)?;
+        scope.commit().await.map_err(ApiError::from)?;
+        let Some((name, endpoint, node_id)) = row else {
+            return Err(ApiError::not_found(ErrorCode::GATEWAY_NOT_FOUND, "network gateway"));
+        };
+        return Ok(GatewayJump {
+            name,
+            address: endpoint.as_deref().and_then(host_only),
+            node_id,
+        });
+    }
+    Ok(GatewayJump {
+        name: "hub".to_string(),
+        address: host_only(&config.overlay.endpoint),
+        node_id: None,
+    })
+}
+
+/// How to reach a node: up to three ways, each with literal commands.
+pub async fn access(
+    ctx: &ServiceContext,
+    config: &Config,
+    principal: &Principal,
+    node_id: Uuid,
+) -> Result<NodeAccess, ApiError> {
+    require(principal, Permission::NodeRead)?;
+    let node = load_ssh_node(ctx, principal, node_id).await?;
+    // The control plane itself is not reached with a node key: the operator is already on it.
+    if node.is_local {
+        return Ok(NodeAccess::none(node.id, node.name));
+    }
+    let gateway = jump_for(ctx, principal, &node, config).await?;
+    let ways = access_ways(
+        &node.attach,
+        &node.ssh_path,
+        node.overlay_ip.as_deref(),
+        node.lan_address.as_deref(),
+        &gateway.name,
+        gateway.address.as_deref(),
+    );
+    Ok(NodeAccess {
+        node_id: node.id,
+        node_name: node.name,
+        ways,
+    })
+}
+
+/// The public half and fingerprint of an OpenSSH private key.
+///
+/// Pure, so the one place that turns stored material into something displayable can be tested
+/// without a vault, and so no caller invents a second fingerprint format.
+fn key_facts(material: &str) -> Result<(String, String), ApiError> {
+    let key = ssh_key::PrivateKey::from_openssh(material).map_err(|_| {
+        ApiError::unprocessable(
+            ErrorCode::SSH_KEY_UNREADABLE,
+            "The node's admin key could not be read.",
+        )
+    })?;
+    let public = key.public_key().to_openssh().map_err(|error| {
+        ApiError::internal("The node's admin key could not be encoded.")
+            .with_internal(error.to_string())
+    })?;
+    let fingerprint = key
+        .public_key()
+        .fingerprint(ssh_key::HashAlg::Sha256)
+        .to_string();
+    Ok((public, fingerprint))
+}
+
+/// Read a node's admin key: the vault name behind its locator, the material for this call, and
+/// the facts that may be shown.
+async fn load_node_key(
+    ctx: &ServiceContext,
+    environment_id: Uuid,
+    locator: Option<&str>,
+) -> Result<NodeKey, ApiError> {
+    let locator = locator.ok_or_else(|| {
+        ApiError::not_found(
+            ErrorCode::SSH_KEY_NOT_FOUND,
+            "This node has no admin key. Join it again to give it one.",
+        )
+    })?;
+    let name = locator
+        .strip_prefix("db://")
+        .ok_or_else(|| ApiError::internal("a node's SSH key locator is not a db:// locator"))?
+        .to_string();
+    let material = secret_service::reveal(ctx, environment_id, &name).await?;
+    let (public_key, fingerprint) = key_facts(&material)?;
+    let mut scope = TenantScope::begin(&ctx.pool, environment_id).await.map_err(ApiError::from)?;
+    let updated_at: Option<DateTime<Utc>> =
+        sqlx::query_scalar(
+            "SELECT updated_at FROM stored_secrets WHERE name = $1 AND environment_id = $2",
+        )
+        .bind(&name)
+        .bind(environment_id)
+        .fetch_optional(scope.connection())
+        .await
+        .map_err(db)?;
+    scope.commit().await.map_err(ApiError::from)?;
+    Ok(NodeKey {
+        name,
+        material,
+        public_key,
+        fingerprint,
+        updated_at,
+    })
+}
+
+/// Whether the single download was already spent for the key as it stands now.
+///
+/// The key's `updated_at` is the start of a key's life: a download before it belonged to the
+/// previous key, and rotation is therefore also the way to get a new download. The audit trail
+/// is the record of the download, so no second column has to be kept in step with it.
+async fn download_exists(
+    scope: &mut TenantScope<'_>,
+    node_id: Uuid,
+    since: DateTime<Utc>,
+) -> Result<bool, ApiError> {
+    let spent: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM audit_events
+             WHERE environment_id = $1
+               AND kind = 'node.ssh_key_downloaded'
+               AND subject_id = $2
+               AND created_at >= $3
+         )",
+    )
+    .bind(scope.environment_id())
+    .bind(node_id)
+    .bind(since)
+    .fetch_one(scope.connection())
+    .await
+    .map_err(db)?;
+    Ok(spent)
+}
+
+/// A node's admin key as the Access tab shows it, including whether it can still be downloaded.
+pub async fn ssh_key(
+    ctx: &ServiceContext,
+    principal: &Principal,
+    node_id: Uuid,
+) -> Result<NodeSshKey, ApiError> {
+    require(principal, Permission::NodeRead)?;
+    let node = load_ssh_node(ctx, principal, node_id).await?;
+    let key = load_node_key(ctx, node.environment_id, node.ssh_key_ref.as_deref()).await?;
+    let downloadable = principal.can(Permission::EnvironmentManage)
+        && match key.updated_at {
+            Some(since) => {
+                let mut scope = TenantScope::begin_for(&ctx.pool, principal).await.map_err(ApiError::from)?;
+                let spent = download_exists(&mut scope, node.id, since).await?;
+                scope.commit().await.map_err(ApiError::from)?;
+                !spent
+            }
+            None => false,
+        };
+    Ok(NodeSshKey {
+        node_id: node.id,
+        node_name: node.name,
+        username: NODE_ADMIN_USER.to_string(),
+        public_key: key.public_key,
+        fingerprint: key.fingerprint,
+        downloadable,
+        issued_at: key.updated_at,
+    })
+}
+
+/// The one-time private half of a node's admin key. Admin only, once per key, audited.
+///
+/// The material is read before the download is claimed, so an unreadable key does not burn the
+/// single chance. The claim itself is a `FOR UPDATE` on the key's vault row plus the audit
+/// insert in one transaction: two clicks race on that lock, and the loser gets 410.
+pub async fn download_ssh_key(
+    ctx: &ServiceContext,
+    config: &Config,
+    principal: &Principal,
+    node_id: Uuid,
+) -> Result<NodeSshKeyDownload, ApiError> {
+    // A shell on a node is the same privilege class as an environment-wide setting.
+    require(principal, Permission::EnvironmentManage)?;
+    let node = load_ssh_node(ctx, principal, node_id).await?;
+    let key = load_node_key(ctx, node.environment_id, node.ssh_key_ref.as_deref()).await?;
+    let gateway = jump_for(ctx, principal, &node, config).await?;
+    let target = ssh_target(
+        &node.ssh_path,
+        &node.attach,
+        node.overlay_ip.as_deref(),
+        node.lan_address.as_deref(),
+        gateway.address.as_deref(),
+    )
+    .ok_or_else(|| {
+        ApiError::conflict(
+            ErrorCode::GATEWAY_NOT_READY,
+            "This node has no address to log in at yet.",
+        )
+    })?;
+
+    let mut scope = TenantScope::begin_for(&ctx.pool, principal).await.map_err(ApiError::from)?;
+    let since: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT updated_at FROM stored_secrets WHERE name = $1 AND environment_id = $2 FOR UPDATE",
+    )
+    .bind(&key.name)
+    .bind(scope.environment_id())
+    .fetch_optional(scope.connection())
+    .await
+    .map_err(db)?;
+    let since = since.ok_or_else(|| {
+        ApiError::not_found(
+            ErrorCode::SSH_KEY_NOT_FOUND,
+            "The node's admin key is not in the vault. Rotate it to make a new one.",
+        )
+    })?;
+    if download_exists(&mut scope, node.id, since).await? {
+        return Err(ApiError::gone(
+            ErrorCode::SSH_KEY_ALREADY_DOWNLOADED,
+            "This key was already downloaded. Rotate it to get a new one.",
+        ));
+    }
+    crate::store::postgres::audit::record(
+        &mut scope,
+        crate::store::postgres::audit::NewAuditEvent {
+            actor_id: Some(principal.user_id),
+            actor_label: &principal.display_name,
+            kind: "node.ssh_key_downloaded",
+            subject_type: Some("node"),
+            subject_id: Some(node.id),
+            // The fingerprint identifies the key without being the key.
+            detail: &serde_json::json!({
+                "fingerprint": &key.fingerprint,
+                "username": NODE_ADMIN_USER,
+                "host": &target.host,
+                "jump": &target.jump,
+            }),
+            request_id: None,
+        },
+    )
+    .await
+    .map_err(ApiError::from)?;
+    scope.commit().await.map_err(ApiError::from)?;
+
+    Ok(NodeSshKeyDownload {
+        node_id: node.id,
+        node_name: node.name.clone(),
+        username: NODE_ADMIN_USER.to_string(),
+        fingerprint: key.fingerprint,
+        private_key_pem: key.material,
+        filename: format!("nestbox-{}-admin.key", node.name),
+        host: target.host,
+        jump: target.jump,
+    })
+}
+
+/// Install a new admin public key on a node, using the key that still works.
+///
+/// The new half is pushed with the old credential before the vault changes, so a node that
+/// cannot be reached keeps a working key instead of a vault entry that no machine accepts.
+async fn install_admin_key(
+    ctx: &ServiceContext,
+    config: &Config,
+    principal: &Principal,
+    node: &SshNode,
+    private_key: &str,
+    admin_public_key: &str,
+) -> Result<(), ApiError> {
+    let gateway = jump_for(ctx, principal, node, config).await?;
+    let target = ssh_target(
+        &node.ssh_path,
+        &node.attach,
+        node.overlay_ip.as_deref(),
+        node.lan_address.as_deref(),
+        gateway.address.as_deref(),
+    )
+    .ok_or_else(|| {
+        ApiError::conflict(
+            ErrorCode::GATEWAY_NOT_READY,
+            "This node has no address to log in at yet.",
+        )
+    })?;
+
+    // The jump itself is a login on the gateway, so it needs the gateway's own admin key rather
+    // than this node's. Only a gateway that runs on a node has one; the hub is the control plane
+    // itself, and the control plane reaches the overlay directly, so it does not jump through
+    // its own public address.
+    let mut jump = None;
+    if let (Some(address), Some(gateway_node)) = (target.jump.as_ref(), gateway.node_id) {
+        let mut scope = TenantScope::begin(&ctx.pool, node.environment_id).await.map_err(ApiError::from)?;
+        let locator: Option<String> = sqlx::query_scalar(
+            "SELECT ssh_key_ref FROM nodes WHERE id = $1 AND environment_id = $2",
+        )
+        .bind(gateway_node)
+        .bind(scope.environment_id())
+        .fetch_optional(scope.connection())
+        .await
+        .map_err(db)?
+        .flatten();
+        scope.commit().await.map_err(ApiError::from)?;
+        if let Some(name) = locator.as_deref().and_then(|locator| locator.strip_prefix("db://")) {
+            // A gateway without a readable key is not a reason to fail the rotation: the direct
+            // path from the hub still reaches the node.
+            if let Ok(material) = secret_service::reveal(ctx, node.environment_id, name).await {
+                jump = Some(SshJump {
+                    host: address.clone(),
+                    port: 22,
+                    user: NODE_ADMIN_USER.to_string(),
+                    private_key: Some(material),
+                });
+            }
+        }
+    }
+
+    let request = RemoteSshRun {
+        host: target.host,
+        port: 22,
+        user: target.user,
+        password: None,
+        private_key: Some(private_key.to_string()),
+        script: ADMIN_KEY_SCRIPT.to_string(),
+        env: std::collections::BTreeMap::from([(
+            "NB_ADMIN_PUBKEY".to_string(),
+            admin_public_key.to_string(),
+        )]),
+        timeout_seconds: 120,
+        jump,
+    };
+    let result: ExecResult = ctx.runtime.remote_ssh_run(request).await.map_err(|error| {
+        ApiError::unavailable(
+            ErrorCode::GATEWAY_NOT_READY,
+            format!("The node could not be reached over SSH: {error}"),
+        )
+    })?;
+    if result.exit_code != Some(0) {
+        return Err(ApiError::unavailable(
+            ErrorCode::GATEWAY_NOT_READY,
+            format!(
+                "The node refused the new admin key: {}",
+                result.output.chars().take(300).collect::<String>()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Replace a node's admin key: push a new public half, then put the new private half in the
+/// vault. The old key keeps working until the node has accepted the new one.
+pub async fn rotate_ssh_key(
+    ctx: &ServiceContext,
+    config: &Config,
+    principal: &Principal,
+    node_id: Uuid,
+) -> Result<NodeSshKey, ApiError> {
+    require(principal, Permission::EnvironmentManage)?;
+    let node = load_ssh_node(ctx, principal, node_id).await?;
+    let current = load_node_key(ctx, node.environment_id, node.ssh_key_ref.as_deref()).await?;
+    let (public_key, private_key, fingerprint) =
+        access_service::generate_pair(&format!("nestbox:{}", node.name))?;
+    install_admin_key(ctx, config, principal, &node, &current.material, &public_key).await?;
+
+    secret_service::put_system(
+        ctx,
+        node.environment_id,
+        Some(principal.user_id),
+        &current.name,
+        "token",
+        &private_key,
+    )
+    .await?;
+    let mut scope = TenantScope::begin_for(&ctx.pool, principal).await.map_err(ApiError::from)?;
+    let issued_at: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT updated_at FROM stored_secrets WHERE name = $1 AND environment_id = $2",
+    )
+    .bind(&current.name)
+    .bind(scope.environment_id())
+    .fetch_optional(scope.connection())
+    .await
+    .map_err(db)?;
+    crate::store::postgres::audit::record(
+        &mut scope,
+        crate::store::postgres::audit::NewAuditEvent {
+            actor_id: Some(principal.user_id),
+            actor_label: &principal.display_name,
+            kind: "node.ssh_key_rotated",
+            subject_type: Some("node"),
+            subject_id: Some(node.id),
+            detail: &serde_json::json!({ "fingerprint": fingerprint }),
+            request_id: None,
+        },
+    )
+    .await
+    .map_err(ApiError::from)?;
+    scope.commit().await.map_err(ApiError::from)?;
+    Ok(NodeSshKey {
+        node_id: node.id,
+        node_name: node.name,
+        username: NODE_ADMIN_USER.to_string(),
+        public_key,
+        fingerprint,
+        // A rotated key has not been downloaded yet.
+        downloadable: true,
+        issued_at,
+    })
 }
 
 /// Rewrite the hub's peer list from the nodes table. Atomic: written beside and renamed, so the
@@ -1169,11 +1904,13 @@ pub async fn remove_if_empty(ctx: &ServiceContext, config: &Config, environment_
     if let Some(name) = name {
         // `stored_secrets` is row-level secured: delete inside the data center's scope.
         let mut scope = TenantScope::begin(&ctx.pool, environment_id).await.map_err(ApiError::from)?;
-        sqlx::query("DELETE FROM stored_secrets WHERE name = $1")
-            .bind(format!("node-{name}"))
-            .execute(scope.connection())
-            .await
-            .map_err(db)?;
+        for secret in [format!("node-{name}"), ssh_key_name(node_id)] {
+            sqlx::query("DELETE FROM stored_secrets WHERE name = $1")
+                .bind(secret)
+                .execute(scope.connection())
+                .await
+                .map_err(db)?;
+        }
         scope.commit().await.map_err(ApiError::from)?;
     }
     if let Some(router) = &ctx.router {
@@ -1269,6 +2006,14 @@ pub async fn remove(ctx: &ServiceContext, config: &Config, principal: &Principal
     sqlx::query("DELETE FROM nodes WHERE id = $1").bind(node_id).execute(scope.connection()).await.map_err(db)?;
     sqlx::query("DELETE FROM stored_secrets WHERE name = $1 AND environment_id = $2")
         .bind(format!("node-{name}"))
+        .bind(scope.environment_id())
+        .execute(scope.connection())
+        .await
+        .map_err(db)?;
+    // The admin key belongs to the machine that is gone: leaving it in the vault would leave a
+    // shell credential for a node that no longer exists.
+    sqlx::query("DELETE FROM stored_secrets WHERE name = $1 AND environment_id = $2")
+        .bind(ssh_key_name(node_id))
         .bind(scope.environment_id())
         .execute(scope.connection())
         .await
@@ -1459,5 +2204,147 @@ mod tests {
         assert!(COMPOSE.contains("profiles:"));
         assert!(APPLY_SCRIPT.contains("COMPOSE_PROFILES"));
         assert!(COMPOSE.contains("nestbox-sandbox-runner"));
+    }
+
+    fn sample_answer(admin_public_key: String) -> JoinAnswer {
+        JoinAnswer {
+            node_id: Uuid::nil(),
+            node_name: "gpu-1".into(),
+            environment_id: Uuid::nil(),
+            overlay_ip: "10.77.9.2".into(),
+            hub_public_key: "HUB=".into(),
+            hub_endpoint: "hub.example.net:51821".into(),
+            hub_ip: "10.77.0.1".into(),
+            registry: "registry.example.net:5000".into(),
+            control_url: "http://10.77.0.1:8000".into(),
+            node_token: "token".into(),
+            egress_lock: "strict".into(),
+            gateway_id: None,
+            gateway_name: "hub".into(),
+            gateway_public_key: "GW=".into(),
+            gateway_endpoint: Some("hub.example.net:51821".into()),
+            gateway_overlay_ip: "10.77.0.1".into(),
+            attach: "wireguard".into(),
+            dial_direction: "node_dials".into(),
+            ssh_path: "via_gateway".into(),
+            role: "sandbox".into(),
+            lan_address: None,
+            gateway_lan_ip: None,
+            listen_port: None,
+            wireguard_config: None,
+            admin_public_key,
+        }
+    }
+
+    #[test]
+    fn the_join_answer_carries_the_public_half_and_nothing_else() {
+        let (public, private, _fingerprint) =
+            access_service::generate_pair("nestbox:unit").expect("a pair");
+        let text = serde_json::to_string(&sample_answer(public.clone())).expect("json");
+        assert!(text.contains(&public));
+        // The whole point of ADR 0072's key paragraph: the private half stays in the vault.
+        assert!(!text.contains("PRIVATE KEY"));
+        assert!(!text.contains(&private));
+    }
+
+    #[test]
+    fn a_node_key_is_a_vault_locator_and_never_the_key() {
+        let id = Uuid::parse_str("6f9619ff-8b86-d011-b42d-00c04fc964ff").expect("uuid");
+        assert_eq!(ssh_key_name(id), "node-ssh-6f9619ff-8b86-d011-b42d-00c04fc964ff");
+        assert_eq!(ssh_key_locator(id), "db://node-ssh-6f9619ff-8b86-d011-b42d-00c04fc964ff");
+        assert!(!ssh_key_locator(id).contains("PRIVATE KEY"));
+    }
+
+    #[test]
+    fn the_stored_private_half_yields_the_public_half_and_its_fingerprint() {
+        let (public, private, fingerprint) =
+            access_service::generate_pair("nestbox:unit").expect("a pair");
+        let (read_public, read_fingerprint) = key_facts(&private).expect("facts");
+        assert_eq!(read_public, public);
+        assert_eq!(read_fingerprint, fingerprint);
+        assert!(read_fingerprint.starts_with("SHA256:"));
+    }
+
+    #[test]
+    fn the_ssh_path_decides_whether_a_jump_is_used() {
+        let via = ssh_target(
+            "via_gateway",
+            "wireguard",
+            Some("10.77.9.2"),
+            None,
+            Some("gw.example.net"),
+        )
+        .expect("target");
+        assert_eq!(via.host, "10.77.9.2");
+        assert_eq!(via.jump.as_deref(), Some("gw.example.net"));
+        assert_eq!(via.user, NODE_ADMIN_USER);
+
+        let direct = ssh_target(
+            "direct",
+            "wireguard",
+            Some("10.77.9.2"),
+            None,
+            Some("gw.example.net"),
+        )
+        .expect("target");
+        assert_eq!(direct.jump, None, "a direct node takes no jump, whatever the gateway says");
+
+        // A gateway with no published endpoint still leaves the overlay as a way.
+        let no_endpoint =
+            ssh_target("via_gateway", "wireguard", Some("10.77.9.2"), None, None).expect("target");
+        assert_eq!(no_endpoint.jump, None);
+        // Nothing reachable at all is no target, not an empty command.
+        assert_eq!(ssh_target("direct", "wireguard", None, None, None), None);
+    }
+
+    #[test]
+    fn a_lan_node_is_reached_at_its_lan_address_not_its_overlay_address() {
+        let target = ssh_target(
+            "via_gateway",
+            "lan",
+            Some("10.77.9.2"),
+            Some("192.168.10.9"),
+            Some("192.168.10.1"),
+        )
+        .expect("target");
+        assert_eq!(target.host, "192.168.10.9");
+        assert_eq!(target.jump.as_deref(), Some("192.168.10.1"));
+    }
+
+    #[test]
+    fn the_gateway_way_is_the_literal_command_the_design_prints() {
+        let ways = access_ways(
+            "wireguard",
+            "via_gateway",
+            Some("10.77.9.2"),
+            None,
+            "berlin",
+            Some("gw.example.net"),
+        );
+        let gateway = ways.iter().find(|way| way.kind == "via_gateway").expect("gateway way");
+        assert_eq!(
+            gateway.commands[0],
+            "ssh -J nestbox-admin@gw.example.net nestbox-admin@10.77.9.2"
+        );
+        assert!(ways.iter().any(|way| way.kind == "overlay"));
+        assert!(!ways.iter().any(|way| way.kind == "lan"));
+
+        let direct = access_ways("wireguard", "direct", Some("10.77.9.2"), None, "hub", None);
+        assert!(!direct.iter().any(|way| way.kind == "via_gateway"));
+        let lan = access_ways("lan", "via_gateway", None, Some("192.168.10.9"), "berlin", Some("192.168.10.1"));
+        assert!(lan.iter().any(|way| way.kind == "lan"));
+        assert!(
+            !lan.iter().any(|way| way.kind == "overlay"),
+            "a LAN node has no overlay route to offer"
+        );
+    }
+
+    #[test]
+    fn the_admin_key_script_writes_only_the_authorized_keys_file() {
+        assert!(ADMIN_KEY_SCRIPT.contains("/home/nestbox-admin/.ssh/authorized_keys"));
+        assert!(ADMIN_KEY_SCRIPT.contains("chmod 600"));
+        assert!(ADMIN_KEY_SCRIPT.contains("NB_ADMIN_PUBKEY"));
+        // It is told the public half only; it never names a private key file.
+        assert!(!ADMIN_KEY_SCRIPT.contains("PRIVATE KEY"));
     }
 }

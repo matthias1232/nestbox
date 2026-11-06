@@ -32,6 +32,10 @@ const PREPARE_TIMEOUT_SECONDS: u32 = 900;
 /// How long the apply script may take: images are pulled from the control plane's registry.
 const APPLY_TIMEOUT_SECONDS: u32 = 1800;
 
+/// How long installing the admin public key may take: three file writes over the connection the
+/// install already holds.
+const ADMIN_KEY_TIMEOUT_SECONDS: u32 = 60;
+
 /// Who asked for an install, kept for the audit trail after the request has returned.
 struct Actor {
     user_id: Uuid,
@@ -273,6 +277,21 @@ async fn install(
         step: "join",
         output: tail(&error.message),
     })?;
+    // The key the control plane made at join goes onto the machine before the rest of the
+    // package: from now on the operator (and the control plane) logs in as `nestbox-admin`
+    // instead of using the one-time credentials this install started with (ADR 0072).
+    must_run(
+        ctx,
+        login,
+        "admin_key",
+        node_join_service::ADMIN_KEY_SCRIPT,
+        BTreeMap::from([(
+            "NB_ADMIN_PUBKEY".to_string(),
+            answer.admin_public_key.clone(),
+        )]),
+        ADMIN_KEY_TIMEOUT_SECONDS,
+    )
+    .await?;
     let env = nb_env(&answer);
     must_run(
         ctx,
@@ -304,6 +323,9 @@ async fn must_run(
         user: login.user.clone(),
         password: login.password.clone(),
         private_key: login.private_key.clone(),
+        // A machine that is not a node yet is reached directly: the install credentials are the
+        // only path, and there is no gateway peer to jump through until the join succeeds.
+        jump: None,
         script: script.to_string(),
         env,
         timeout_seconds,

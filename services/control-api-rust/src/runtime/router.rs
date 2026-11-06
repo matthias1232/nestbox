@@ -283,8 +283,10 @@ impl RuntimeAdapter for RuntimeRouter {
         &self,
         request: crate::domain::runtime::RemoteSshRun,
     ) -> Result<crate::domain::runtime::ExecResult, RuntimeError> {
-        // Only the appliance's own runner reaches other machines: the node that
-        // is being installed does not exist yet, so there is no adapter for it.
+        // Only the appliance's own runner reaches other machines: the node that is being
+        // installed does not exist yet, so there is no adapter for it. Which path the command
+        // takes is the request's business: a direct address, or a jump host for a node behind
+        // its gateway (ADR 0072). The runner opens the next hop and runs the same script.
         self.local.remote_ssh_run(request).await
     }
     async fn live_view(&self, name: &str, kind: &str) -> Result<serde_json::Value, RuntimeError> {

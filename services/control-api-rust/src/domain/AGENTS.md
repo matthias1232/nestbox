@@ -128,7 +128,7 @@ Control Center (Wave 0; contracts C3-C13 of the plan):
 | `mod.rs` | Module root: declares and re-exports the submodules. |
 | `provider.rs` | Provider profiles: the shape that makes local and cloud models the same |
 | `proxy.rs` | Exit proxies: where traffic leaves the node. |
-| `runtime.rs` | Observed state of a sandbox as the runtime adapter reports it, including the running and currently served image ids and whether a restart would update the former; `RootUsageFact` is the bytes `du` counted for one persistent root on its node. |
+| `runtime.rs` | Observed state of a sandbox as the runtime adapter reports it, including the running and currently served image ids and whether a restart would update the former; `RootUsageFact` is the bytes `du` counted for one persistent root on its node. `RemoteSshRun` carries a script and its one-time or stored key plus an optional `SshJump` (host, port, login, own key), which is how a node behind its gateway is reached (ADR 0072). |
 | `ssh_access.rs` | Extra ways into a sandbox's SSH door: operator keys and temporary passwords. |
 
 ## Network gateways and data stores (F0)
