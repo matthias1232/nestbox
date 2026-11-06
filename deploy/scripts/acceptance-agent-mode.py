@@ -587,6 +587,19 @@ def login_path(agent: str) -> str:
     return LOGIN_COMMAND.get(agent, f"{agent} auth login")
 
 
+def account_name(account: object) -> str:
+    """The account as a sentence can use it, or a neutral word when it names none.
+
+    The probe says "signed in" when the agent's own status command confirms a login
+    but does not say who; printing "signed in as signed in" is noise, not evidence.
+    """
+    if isinstance(account, str):
+        name = account.strip()
+        if name and name.lower() not in ("signed in", "an account"):
+            return name
+    return "an account"
+
+
 def prompt_script(agent: str) -> str:
     """A shell script that asks the real agent one tiny question through its launcher.
 
@@ -687,7 +700,7 @@ def assert_subscription_login(sandbox_id: str, agent: str) -> None:
               f"not signed in; sign in with `{path}` in the sandbox{inside} and rerun. "
               "The switch itself worked, but a subscription cannot answer without its own login")
     elif signed is True:
-        check("subscription login", True, f"signed in as {account or 'an account'}", "")
+        check("subscription login", True, f"signed in as {account_name(account)}", "")
     else:
         skip("subscription login",
              f"the login probe did not answer ({failure or 'no signed_in value'}), so this run cannot say "

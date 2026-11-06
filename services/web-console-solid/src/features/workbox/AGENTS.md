@@ -12,7 +12,7 @@ evaluation windows, plus live chats, the topology and the shared terminals.
 | `MyBoxesPage.jsx` | the sandboxes of the signed-in user |
 | `useWorkbox.js` | `useWorkbox` (sandbox row + control summary, polling and events) and `useMyBoxes` (the list plus the cheap overview); `splitByOwner` for "Mine" |
 | `AgentsCard.jsx` | one row per agent: subscription ↔ gateway, sessions, restart, and the "not signed in" state with the command that signs the agent in |
-| `agents.js` | its pure logic: agent labels, the busy sentence of the switch dialog, the login line, and the per-agent login command (`claude auth login`, `codex login`, `opencode auth login`); a subscription without a login or with an unreadable probe names the command instead of leaving a dead end |
+| `agents.js` | its pure logic: agent labels, the busy sentence of the switch dialog, the login line (a probe that names no account is not printed twice), and the per-agent login command (`claude auth login`, `codex login`, `opencode auth login`); a subscription without a login or with an unreadable probe names the command instead of leaving a dead end |
 | `NetworkCard.jsx` | the mode in one sentence, the one switch out of "allow everything", the evaluation windows and the recreate hint |
 | `AllowAllBanner.jsx` | the loud banner while everything is allowed |
 | `network.js` | the proxy modes, durations and banner sentence; pure, tested with `node --test network.test.js` |

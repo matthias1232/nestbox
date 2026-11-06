@@ -19,11 +19,11 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use super::{
-    agent_activity_service, agent_launch_service, policy_service, require, sandbox_service,
-    session_service, ServiceContext,
+    ServiceContext, agent_activity_service, agent_launch_service, policy_service, require,
+    sandbox_service, session_service,
 };
 use crate::domain::agent_auth::{
-    login_hosts, AgentAuthMode, AgentKind, AgentRuntimeState, AgentSession, RestartPolicy,
+    AgentAuthMode, AgentKind, AgentRuntimeState, AgentSession, RestartPolicy, login_hosts,
 };
 use crate::domain::auth::{Permission, Principal};
 use crate::domain::sandbox::{Sandbox, SandboxStatus};
@@ -86,6 +86,10 @@ pub async fn modes_for(
 }
 
 /// Every switchable agent with its mode, sessions and login state.
+///
+/// `signed_in` is a fact, not a file: it comes from the agent's own status command
+/// where one answers (`session_service::agent_accounts`), so `Some(false)` means the
+/// agent said it is not signed in, and only `None` means the probe could not ask.
 pub async fn list(
     ctx: &ServiceContext,
     principal: &Principal,
@@ -741,8 +745,7 @@ async fn finish_restart(
     let sessions = agent_sessions(ctx, &sandbox.name, agent).await;
     let busy_pane = sessions.iter().any(|session| session.busy);
     let servers = agent_servers(ctx, &sandbox, agent).await;
-    let busy_server =
-        !servers.is_empty() && recent_traffic(ctx, environment_id, sandbox_id).await;
+    let busy_server = !servers.is_empty() && recent_traffic(ctx, environment_id, sandbox_id).await;
 
     let mut respawned = respawned_of(sandbox_id, agent);
     for session in sessions.iter().filter(|session| !session.busy) {
@@ -820,10 +823,7 @@ async fn finish_restart(
 /// The panes of one waiting agent that were already respawned.
 fn respawned_of(sandbox_id: Uuid, agent: AgentKind) -> HashSet<i64> {
     match respawned_while_waiting().lock() {
-        Ok(guard) => guard
-            .get(&(sandbox_id, agent))
-            .cloned()
-            .unwrap_or_default(),
+        Ok(guard) => guard.get(&(sandbox_id, agent)).cloned().unwrap_or_default(),
         Err(poisoned) => poisoned
             .into_inner()
             .get(&(sandbox_id, agent))
@@ -939,8 +939,14 @@ mod tests {
     fn a_failing_restart_is_logged_at_most_once_per_ten_minutes() {
         let start = Instant::now();
         assert!(may_warn_failure(None, start));
-        assert!(!may_warn_failure(Some(start), start + Duration::from_secs(5)));
-        assert!(!may_warn_failure(Some(start), start + Duration::from_secs(9 * 60)));
+        assert!(!may_warn_failure(
+            Some(start),
+            start + Duration::from_secs(5)
+        ));
+        assert!(!may_warn_failure(
+            Some(start),
+            start + Duration::from_secs(9 * 60)
+        ));
         assert!(may_warn_failure(Some(start), start + RESTART_WARN_INTERVAL));
     }
 
@@ -950,7 +956,11 @@ mod tests {
         let now = Instant::now();
         for attempt in 1..RESTART_GIVE_UP_AFTER {
             let outcome = record_runtime_unavailable(sandbox_id, AgentKind::Claude, now);
-            assert_ne!(outcome, FailedAttempt::GiveUp, "attempt {attempt} must not give up");
+            assert_ne!(
+                outcome,
+                FailedAttempt::GiveUp,
+                "attempt {attempt} must not give up"
+            );
         }
         let twelfth = record_runtime_unavailable(sandbox_id, AgentKind::Claude, now);
         assert_eq!(twelfth, FailedAttempt::GiveUp);
