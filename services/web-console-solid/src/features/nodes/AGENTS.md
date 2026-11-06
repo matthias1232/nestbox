@@ -61,6 +61,33 @@ the only place those two facts are shown together.
 - **A row can be probed without opening it.** PROBE in ACTIONS calls
   `POST /nodes/{id}/probe` and reloads the list; the button is disabled while the
   runner answers, so a slow node is not asked twice.
+- **The wizard asks the four join fields, not a shortcut.** Gateway, attachment, dial
+  direction and SSH path are questions of their own (ADR 0072); the gateway starts at the
+  site's own and falls back to the control plane's hub, and a gateway node must name the
+  gateway row it runs (the API refuses one without). The direction wording is the
+  contract: "Node dials the gateway" works behind NAT, "Gateway dials the node" needs one
+  open UDP port. A LAN node sends its address and no direction.
+- **Only what the API reads is offered.** The listen port is editable for `connect`
+  (its source carries `wg_port`); for `script` and `rent` the wizard states the fixed
+  51820 instead of pretending a choice travels. The hub and a gateway that has not
+  reported its key leave the profile's `PublicKey` marked `<the gateway public key, read
+  at join>`, and the review says which values are not known yet.
+- **The review writes nothing.** It names the call (`POST /nodes/quick` with the masked
+  body), the exact line with `<token>` (the token is issued on Finish, one use, 15
+  minutes) and the rendered `/etc/wireguard/nb0.conf`; a LAN node gets "no profile" and
+  its runner port instead.
+- **The join is proven, not assumed.** After Finish the wizard polls the node (4 s,
+  never more often) and each row says what the evidence is: token traded, handshake up
+  (or the runner answering on the LAN), `load` non-null, `hardware.known`. A failed job
+  never leaves a row looking active.
+- **`pending_validation` is a state, not an error.** When the installation holds a new
+  node back, the wizard shows that state and one `Accept node …` button
+  (`api/nodeOps.js` `accept`). The console only reacts to the server's status; the
+  setting that produces it is not read here.
+- **The site scope is remembered, never a token.** The wizard starts on the site in the
+  topbar's scope switcher and writes the site it used back there
+  (`nestbox:site-scope:<environment>`, UI preference only). Other screens do not filter
+  by it yet.
 
 ## Files
 
@@ -68,8 +95,8 @@ the only place those two facts are shown together.
 |---|---|
 | `NodesPage.jsx` | The table: name and key, kind, status, tunnel state, egress lock, container GPU, sandbox count, budget; fixed column widths (V25), a PROBE action per row for `NodeManage` roles and ADD NODE for admin; opens the drawer; keeps the tunnel list fresh (a 10 s poll plus the shared state stream's `node` event with `type: node_tunnel_changed` — no stream of its own) |
 | `NodeDrawer.jsx` | One node: facts, budget, probe and display rename (both `NodeManage`), its sandboxes |
-| `NodeWizard.jsx` | Add node wizard (admin): source (script, connect by IP, rent), placement, details, optional model, review; Finish makes one `POST /nodes/quick` and follows the job |
-| `nodeWizard.js` | Pure wizard logic: `steps`, `validate`, `bodyFor`, `reviewLines`, `progressStates`; no JSX |
+| `NodeWizard.jsx` | Add node wizard (admin): source (script, connect by IP, rent), site and name, role (sandbox, model, gateway), gateway (the site's first, else the hub), connection (WireGuard with the dial direction, or the gateway LAN), the source's machine detail, SSH path, optional model, review with the exact line and the rendered WireGuard profile; Finish makes one `POST /nodes/quick`. Afterwards it follows the job and proves the four join facts (token used, tunnel up or LAN reachable, runner healthy, hardware measured) from `GET /nodes/{id}/summary`, and offers `Accept node` while the node is `pending_validation` |
+| `nodeWizard.js` | Pure wizard logic: `steps`, `validate`, `bodyFor`, `reviewLines`, `wireguardProfile`, `joinCommand`, `gatewayChoices`, `defaultGatewayId`, `joinStatuses`, `progressStates`, and the site-scope storage; no JSX |
 | `nodeWizard.test.js` | Its rules, run with `node --test` |
 | `JobProgress.jsx` | A job's step ticks, last log line and optional join-command copy box; polls every 3 s plus live `job` events |
 | `DeleteNodeDialog.jsx` | Delete a node (`NodeManage`): loads the summary and offers to drain first (move or stop only) when it is not empty |

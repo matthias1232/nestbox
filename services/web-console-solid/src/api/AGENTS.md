@@ -63,7 +63,8 @@ Workbox modules: `control.js` (one summary per sandbox, one overview), `agentAut
 `policies.js` gained `bulkDrafts` and the revert timer.
 
 Control Center modules (Wave 0): `inventory.js` (tree), `search.js`, `bulk.js` (sandbox bulk job),
-`clusters.js` (model clusters), `nodeOps.js` (summary, drain, quick deploy), `alerts.js`, `mounts.js`,
+`clusters.js` (model clusters), `nodeOps.js` (summary, drain, quick deploy with the four join
+fields, and `accept` for a node the installation holds in `pending_validation`), `alerts.js`, `mounts.js`,
 `quick.js` (one-click controls), `permissions.js`, `tours.js`, `events.js` (the only opener of the shared
 streams; every screen subscribes through `state/live.jsx`), `help.js` (static help files; the one module besides `client.js` that calls `fetch`).
 `models.js` gained `installBulk`, `policies.js` gained `preview` and `compiled`.
