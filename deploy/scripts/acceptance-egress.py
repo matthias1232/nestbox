@@ -1164,6 +1164,9 @@ def main(url):
     sock = connect(pages[0]["webSocketDebuggerUrl"])
     send(sock, {"id": 1, "method": "Page.enable"})
     send(sock, {"id": 2, "method": "Network.enable"})
+    # A page cached from an earlier run loads without a request, so the proxy logs
+    # no decision and the step would fail although the chain works. Force a fetch.
+    send(sock, {"id": 22, "method": "Network.setCacheDisabled", "params": {"cacheDisabled": True}})
     send(sock, {"id": 3, "method": "Page.navigate", "params": {"url": url}})
     result = {"navigate": None, "loaded": False, "url": None, "title": None, "failures": []}
     deadline = time.time() + 45
