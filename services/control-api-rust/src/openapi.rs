@@ -143,6 +143,8 @@ pub const OPERATIONS: &[Operation] = &[
     op("GET", "/api/v1/internal/accounting/models/{sandbox}", "The models a sandbox may use, for the accounting proxy", "internal", "admin", false, StreamKind::None),
     op("POST", "/api/v1/nodes/connect", "Join an existing machine by address and SSH", "nodes", "admin", true, StreamKind::None),
     op("GET", "/api/v1/nodes/tunnels", "The WireGuard tunnel of every node", "nodes", "viewer", false, StreamKind::None),
+    op("GET", "/api/v1/gateway/peers", "The peers a gateway node applies (node token)", "network", "operator", false, StreamKind::None),
+    op("POST", "/api/v1/gateway/status", "A gateway node reports its WireGuard dump (node token)", "network", "operator", true, StreamKind::None),
     op("PUT", "/api/v1/nodes/{id}/egress-lock", "Choose how a node reaches the internet", "nodes", "admin", true, StreamKind::None),
     op("GET", "/api/v1/node/egress-lock", "The lock a node should apply", "internal", "admin", false, StreamKind::None),
     op("GET", "/api/v1/rule-drafts", "Pending rule drafts", "policies", "viewer", false, StreamKind::None),

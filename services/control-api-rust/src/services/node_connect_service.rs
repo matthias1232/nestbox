@@ -544,6 +544,9 @@ pub async fn refresh_tunnels(ctx: &ServiceContext, config: &Config) -> Result<()
             });
         }
     }
+    // The gateways behind the hub see their own nodes; their push is the only report,
+    // so the loop is what lets that state age and go `down` when a gateway stops.
+    crate::services::network_gateway_service::refresh_pushed_tunnels(ctx, config).await?;
     Ok(())
 }
 

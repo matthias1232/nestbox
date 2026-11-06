@@ -734,6 +734,9 @@ pub fn router(state: AppState) -> Router {
         // A machine joined by address, its tunnel state, and how it reaches the internet.
         .route("/api/v1/nodes/connect", post(node_connect::connect))
         .route("/api/v1/nodes/tunnels", get(node_connect::tunnels))
+        // A network gateway's own two routes: the peers it applies and the tunnel it reports.
+        .route("/api/v1/gateway/peers", get(network_gateways::gateway_peers))
+        .route("/api/v1/gateway/status", post(network_gateways::gateway_status))
         .route(
             "/api/v1/nodes/{id}/egress-lock",
             put(node_connect::set_egress_lock),
