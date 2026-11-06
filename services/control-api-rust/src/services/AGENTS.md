@@ -507,6 +507,6 @@ sentences the tool would print, and records the result.
 
 | File | Responsibility |
 |---|---|
-| `network_gateway_service.rs` | List and get of `network-gateways` with `NetworkGatewayRead`; create, edit, delete and client peers answer `not_implemented` until G02/G08 land (the `/24` allocation, join token, peer push and move) |
+| `network_gateway_service.rs` | The network gateway's whole control-plane side (ADR 0072): list and get with `NetworkGatewayRead`, create (one `/24` from `overlay_site_seq`, the gateway's `.1`, and a one-time join token for role `gateway`), edit (endpoint, UDP port, LANs — never the `/24`), delete (refused while nodes hang on it, never the hub), and the two node-token routes: `peers_for_node` answers that gateway's own `peers.conf`, `record_status` takes its `wg show dump` and applies it to the nodes behind it (`refresh_pushed_tunnels` re-reads the files). Client peers still answer `not_implemented` until G08 |
 | `data_store_service.rs` | List and get of `data-stores` with `DataStoreRead`; create, edit, default, state and delete answer `not_implemented` until D01 lands the runner probe |
 | `root_move_service.rs` | The `root_move` contract (list, get, start with `DataStoreWrite`); every body is `not_implemented` until D03/D04 |

@@ -1015,16 +1015,23 @@ pub async fn write_peers(pool: &sqlx::PgPool, dir: &Path) -> Result<(), ApiError
     //
     // This reads `nodes` only, not `network_gateways`: the peer list is written for the whole
     // installation and therefore cannot carry a tenant scope, and `network_gateways` is
-    // row-level secured. A gateway's /24 follows from its `.1` address.
+    // row-level secured. Both facts a gateway row would add follow from its node instead:
+    // its `.1` address names its `/24`, and every node of a gateway — the gateway's own
+    // machine gets its `.1` — stands in that same network, so a LAN node of a gateway is
+    // the LAN node whose address starts with the gateway's prefix. Matching on
+    // `network_gateway_id` would be wrong here: that column of a gateway *node* names the
+    // gateway above it, which is the hub.
     let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
         "SELECT n.name, n.wg_public_key,
                 CASE WHEN n.role = 'gateway'
                      THEN regexp_replace(n.overlay_ip, '\\.[0-9]+$', '.0/24') || COALESCE(
                           (SELECT string_agg(', ' || lan.overlay_ip || '/32', '' ORDER BY lan.overlay_ip)
                              FROM nodes lan
-                            WHERE lan.network_gateway_id = n.network_gateway_id
+                            WHERE lan.network_gateway_id IS NOT NULL
+                              AND lan.role <> 'gateway'
                               AND lan.attach = 'lan'
-                              AND lan.overlay_ip IS NOT NULL), '')
+                              AND lan.overlay_ip IS NOT NULL
+                              AND lan.overlay_ip LIKE regexp_replace(n.overlay_ip, '\\.[0-9]+$', '') || '.%'), '')
                      ELSE n.overlay_ip || '/32' END,
                 CASE WHEN n.public_endpoint IS NOT NULL
                      THEN n.public_endpoint || ':' || n.wg_listen_port END

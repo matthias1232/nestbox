@@ -46,7 +46,7 @@ pub async fn list(scope: &mut TenantScope<'_>) -> Result<Vec<NetworkGateway>, St
     let sql = format!(
         "SELECT {GATEWAY_COLUMNS} FROM network_gateways
           WHERE environment_id = $1
-          ORDER BY (node_id IS NULL) DESC, name"
+          ORDER BY (name = 'hub') DESC, name"
     );
     let rows = sqlx::query(&sql)
         .bind(scope.environment_id())
@@ -221,6 +221,210 @@ pub async fn node_count(scope: &mut TenantScope<'_>, id: Uuid) -> Result<i64, St
     .fetch_one(scope.connection())
     .await?;
     Ok(count)
+}
+
+/// The next `/24` number a gateway may own (ADR 0072).
+///
+/// The sequence is shared with site networks, so a gateway network can never collide with a
+/// site's. The service turns the number into an address and refuses one above 254; the store
+/// only hands out the number.
+pub async fn next_overlay_number(scope: &mut TenantScope<'_>) -> Result<i64, StoreError> {
+    let number: i64 = sqlx::query_scalar("SELECT nextval('overlay_site_seq')")
+        .fetch_one(scope.connection())
+        .await?;
+    Ok(number)
+}
+
+/// The gateway row a node runs, if it runs one.
+///
+/// A node presents its own token, and a token speaks for its machine only: this is what makes
+/// `GET /gateway/peers` and `POST /gateway/status` scoped to that gateway instead of to the
+/// installation.
+pub async fn for_node(scope: &mut TenantScope<'_>, node_id: Uuid) -> Result<NetworkGateway, StoreError> {
+    let sql = format!(
+        "SELECT {GATEWAY_COLUMNS} FROM network_gateways
+          WHERE environment_id = $1 AND node_id = $2"
+    );
+    let row = sqlx::query(&sql)
+        .bind(scope.environment_id())
+        .bind(node_id)
+        .fetch_optional(scope.connection())
+        .await?
+        .ok_or(StoreError::NotFound)?;
+    row_to_gateway(&row)
+}
+
+/// One node that belongs to a gateway, with what its tunnel last reported.
+///
+/// Read for the gateway's page, its peer list and the pushed status: the console needs the
+/// node rows, and the node-token answer needs the key and the direction of each of them.
+#[derive(Debug, Clone)]
+pub struct GatewayNode {
+    pub id: Uuid,
+    pub name: String,
+    pub display_name: String,
+    pub role: String,
+    pub attach: String,
+    pub dial_direction: String,
+    pub overlay_ip: Option<String>,
+    pub lan_address: Option<String>,
+    pub wg_public_key: Option<String>,
+    pub public_endpoint: Option<String>,
+    pub wg_listen_port: Option<i32>,
+    pub tunnel_state: String,
+    pub tunnel_handshake_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub tunnel_rx_bytes: i64,
+    pub tunnel_tx_bytes: i64,
+}
+
+const ATTACHED_NODE_COLUMNS: &str = "id, name, display_name, role, attach, dial_direction, \
+     overlay_ip, host(lan_address) AS lan_address, wg_public_key, public_endpoint, \
+     wg_listen_port, tunnel_state, tunnel_handshake_at, tunnel_rx_bytes, tunnel_tx_bytes";
+
+fn row_to_gateway_node(row: &sqlx::postgres::PgRow) -> Result<GatewayNode, StoreError> {
+    Ok(GatewayNode {
+        id: row.try_get("id")?,
+        name: row.try_get("name")?,
+        display_name: row.try_get("display_name")?,
+        role: row.try_get("role")?,
+        attach: row.try_get("attach")?,
+        dial_direction: row.try_get("dial_direction")?,
+        overlay_ip: row.try_get("overlay_ip")?,
+        lan_address: row.try_get("lan_address")?,
+        wg_public_key: row.try_get("wg_public_key")?,
+        public_endpoint: row.try_get("public_endpoint")?,
+        wg_listen_port: row.try_get("wg_listen_port")?,
+        tunnel_state: row.try_get("tunnel_state")?,
+        tunnel_handshake_at: row.try_get("tunnel_handshake_at")?,
+        tunnel_rx_bytes: row.try_get("tunnel_rx_bytes")?,
+        tunnel_tx_bytes: row.try_get("tunnel_tx_bytes")?,
+    })
+}
+
+/// The nodes that belong to a gateway. `None` means the hub.
+///
+/// The hub is "no gateway chosen" (`network_gateway_id IS NULL`), exactly as the column means
+/// it everywhere else. A gateway node is not a node *of* the hub and the control plane's own
+/// host is not a node *of* the hub either, so both stay out of the hub's list.
+pub async fn nodes_of(
+    scope: &mut TenantScope<'_>,
+    gateway_id: Option<Uuid>,
+) -> Result<Vec<GatewayNode>, StoreError> {
+    let sql = format!(
+        "SELECT {ATTACHED_NODE_COLUMNS} FROM nodes
+          WHERE environment_id = $1
+            AND (network_gateway_id = $2
+                 OR ($2::uuid IS NULL AND network_gateway_id IS NULL
+                     AND role <> 'gateway' AND NOT is_local))
+          ORDER BY name"
+    );
+    let rows = sqlx::query(&sql)
+        .bind(scope.environment_id())
+        .bind(gateway_id)
+        .fetch_all(scope.connection())
+        .await?;
+    rows.iter().map(row_to_gateway_node).collect()
+}
+
+/// The gateway's own uplink as the control plane last saw it.
+#[derive(Debug, Clone)]
+pub struct GatewayUplink {
+    pub state: String,
+    pub handshake_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub rx_bytes: i64,
+    pub tx_bytes: i64,
+    pub endpoint: Option<String>,
+}
+
+/// One node's tunnel row, for the gateway's page. A gateway node has no runner, so its own
+/// tunnel is the only health signal it can give.
+pub async fn tunnel_of(
+    scope: &mut TenantScope<'_>,
+    node_id: Uuid,
+) -> Result<Option<GatewayUplink>, StoreError> {
+    let row = sqlx::query(
+        "SELECT tunnel_state, tunnel_handshake_at, tunnel_rx_bytes, tunnel_tx_bytes,
+                public_endpoint
+           FROM nodes
+          WHERE environment_id = $1 AND id = $2",
+    )
+    .bind(scope.environment_id())
+    .bind(node_id)
+    .fetch_optional(scope.connection())
+    .await?;
+    let Some(row) = row else { return Ok(None) };
+    Ok(Some(GatewayUplink {
+        state: row.try_get("tunnel_state")?,
+        handshake_at: row.try_get("tunnel_handshake_at")?,
+        rx_bytes: row.try_get("tunnel_rx_bytes")?,
+        tx_bytes: row.try_get("tunnel_tx_bytes")?,
+        endpoint: row.try_get("public_endpoint")?,
+    }))
+}
+
+/// A node's name, for the sentence that refuses deleting the gateway it runs.
+pub async fn node_name(scope: &mut TenantScope<'_>, node_id: Uuid) -> Result<Option<String>, StoreError> {
+    let name: Option<String> =
+        sqlx::query_scalar("SELECT name FROM nodes WHERE environment_id = $1 AND id = $2")
+            .bind(scope.environment_id())
+            .bind(node_id)
+            .fetch_optional(scope.connection())
+            .await?;
+    Ok(name)
+}
+
+/// What a node that presents a token is: its data center and the locator of its token.
+///
+/// Unscoped on purpose: the caller is a node, which has no session, and the answer is what
+/// lets the scope be opened at all. `nodes` carries no row-level security (ADR 0034).
+pub async fn node_credentials(
+    pool: &sqlx::PgPool,
+    node_id: Uuid,
+) -> Result<Option<(Option<Uuid>, Option<String>)>, StoreError> {
+    let row: Option<(Option<Uuid>, Option<String>)> = sqlx::query_as(
+        "SELECT environment_id, node_token_ref FROM nodes
+          WHERE id = $1 AND wg_public_key IS NOT NULL",
+    )
+    .bind(node_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row)
+}
+
+/// The nodes of one gateway as the pushed status needs them: key, tenant and last state.
+///
+/// Unscoped: the status push of a gateway speaks for one machine at a time, and `nodes` has no
+/// row-level security. The caller passes the gateway id the node token proved.
+pub async fn nodes_for_gateway_refresh(
+    pool: &sqlx::PgPool,
+    gateway_id: Uuid,
+) -> Result<Vec<super::node_gateway::TunnelNode>, StoreError> {
+    let rows: Vec<(Uuid, Option<Uuid>, String, String)> = sqlx::query_as(
+        "SELECT id, environment_id, wg_public_key, tunnel_state FROM nodes
+          WHERE network_gateway_id = $1 AND wg_public_key IS NOT NULL",
+    )
+    .bind(gateway_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, environment_id, wg_public_key, tunnel_state)| super::node_gateway::TunnelNode {
+            id,
+            environment_id,
+            wg_public_key,
+            tunnel_state,
+        })
+        .collect())
+}
+
+/// Mark a gateway's own node online. A gateway runs no runner, so the sync loop can never see
+/// it answer; its status push is the only proof that the machine is there.
+pub async fn mark_node_online(pool: &sqlx::PgPool, node_id: Uuid) -> Result<(), StoreError> {
+    sqlx::query("UPDATE nodes SET status = 'online', last_seen = now(), updated_at = now() WHERE id = $1")
+        .bind(node_id)
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 /// The client profiles of one gateway, newest first. Revoked and expired rows stay for the

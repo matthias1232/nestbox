@@ -207,6 +207,6 @@ Control Center routes (Wave 0 stubs; each handler calls a service that answers 5
 
 | File | Routes |
 |---|---|
-| `network_gateways.rs` | `/network-gateways` (list, create), `/network-gateways/{id}` (get, update, delete), `/network-gateways/{id}/peers` and `/network-gateways/{id}/peers/{peer_id}`. List and get answer; the writes are 501 until their package lands. This is the new network gateway, not the OpenShell gateway in `cluster.rs` |
+| `network_gateways.rs` | `/network-gateways` (list, create), `/network-gateways/{id}` (get, update, delete), `/network-gateways/{id}/peers` and `/network-gateways/{id}/peers/{peer_id}`. List, get, create, update and delete answer with the gateway plus `kind`, `status`, `node_count`, `nodes`, `peers` and `tunnel`; create also answers `join_token`/`join_command`. Client profiles are 501 until G08. The two node-token routes `GET /gateway/peers` (`peers.conf`) and `POST /gateway/status` (raw `wg show dump` plus `x-nestbox-wg-public-key`) live in the same file and authenticate the gateway's own token. This is the new network gateway, not the OpenShell gateway in `cluster.rs` |
 | `node_access.rs` | `GET /nodes/{id}/access`, the three ways to reach a node; registered and authenticated, 501 until G08 |
 | `data_stores.rs` | `/data-stores` (list with `?node_id=`, create), `/data-stores/{id}` (get, update, delete) and `/data-stores/{id}/default`; list and get answer, the writes are 501 until D01 |
