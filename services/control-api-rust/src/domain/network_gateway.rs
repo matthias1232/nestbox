@@ -101,6 +101,73 @@ impl ClientPeer {
     }
 }
 
+/// The first and last public port a gateway hands out for its port maps (ADR 0072).
+///
+/// The range is separate from a node's sandbox pool (22000-22999), so a map can never be
+/// confused with a port the node itself publishes.
+pub const PORT_MAP_FIRST: i32 = 23000;
+/// See [`PORT_MAP_FIRST`].
+pub const PORT_MAP_LAST: i32 = 23999;
+
+/// A public port on a gateway that forwards to one node or sandbox behind it.
+///
+/// The gateway renders its DNAT and FORWARD rules from these rows; nothing is published on
+/// the node, which has no public address of its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PortMap {
+    pub id: Uuid,
+    pub environment_id: Uuid,
+    pub network_gateway_id: Uuid,
+    pub node_id: Uuid,
+    /// Set for a sandbox port, `None` for the node's own SSH port.
+    pub sandbox_id: Option<Uuid>,
+    pub public_port: i32,
+    pub target_port: i32,
+    /// `tcp` or `udp`.
+    pub protocol: String,
+    /// `ssh`, `sandbox` or `custom`.
+    pub purpose: String,
+    pub label: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+impl PortMap {
+    /// The `host:port` an operator dials when the gateway has a public endpoint.
+    pub fn dial(&self, gateway_endpoint: Option<&str>) -> Option<String> {
+        gateway_endpoint
+            .map(|host| format!("{host}:{}", self.public_port))
+    }
+}
+
+/// What a caller may ask a gateway to map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortMapPurpose {
+    Ssh,
+    Sandbox,
+    Custom,
+}
+
+impl PortMapPurpose {
+    /// The wire spelling stored in `gateway_port_maps.purpose`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ssh => "ssh",
+            Self::Sandbox => "sandbox",
+            Self::Custom => "custom",
+        }
+    }
+
+    /// Parse the stored spelling.
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "ssh" => Self::Ssh,
+            "sandbox" => Self::Sandbox,
+            "custom" => Self::Custom,
+            _ => return None,
+        })
+    }
+}
+
 /// What a caller asks for when creating a gateway. The service allocates the CIDR and
 /// address; a request that names its own is still validated so a mismatch is caught early.
 #[derive(Debug, Clone, Deserialize, ToSchema)]

@@ -445,6 +445,7 @@ dependencies = [
  "fiat-crypto",
  "rustc_version",
  "subtle",
+ "zeroize",
 ]
 
 [[package]]
@@ -1354,6 +1355,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
+ "curve25519-dalek",
  "futures",
  "http-body-util",
  "rand 0.8.8",

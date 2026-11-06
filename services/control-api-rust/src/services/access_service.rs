@@ -41,6 +41,7 @@ use crate::security::secrets;
 use crate::store::TenantScope;
 use crate::store::postgres::access as store;
 use crate::store::postgres::audit;
+use crate::store::postgres::network_gateways as network_gateway_store;
 use crate::store::postgres::sandboxes as sandbox_store;
 
 /// The container port `sshd` listens on. Every sandbox gets it published.
@@ -1281,6 +1282,203 @@ pub async fn sessions(
     Ok(sessions)
 }
 
+/// The ways an operator can reach one node (ADR 0072, section 3).
+///
+/// The answer is assembled from the node's own fields, the gateway it belongs to and the
+/// port maps on that gateway. Every way carries commands with the user already filled in,
+/// so a caller can run them verbatim; the UI never builds a command of its own.
+pub async fn node_access(
+    ctx: &ServiceContext,
+    config: &crate::config::Config,
+    principal: &Principal,
+    node_id: Uuid,
+) -> Result<crate::domain::node_tunnel::NodeAccess, ApiError> {
+    require(principal, Permission::NodeRead)?;
+    let mut scope = TenantScope::begin_for(&ctx.pool, principal)
+        .await
+        .map_err(ApiError::from)?;
+    let facts = network_gateway_store::node_access_facts(&mut scope, node_id)
+        .await
+        .map_err(|error| match error {
+            StoreError::NotFound => ApiError::not_found(
+                ErrorCode::NODE_NOT_FOUND,
+                "No such node in this data center.",
+            ),
+            other => ApiError::from(other),
+        })?;
+    let gateway = match facts.network_gateway_id {
+        Some(id) => Some(
+            network_gateway_store::get(&mut scope, id)
+                .await
+                .map_err(ApiError::from)?,
+        ),
+        None => match network_gateway_store::hub(&mut scope).await {
+            Ok(hub) => Some(hub),
+            Err(StoreError::NotFound) => None,
+            Err(error) => return Err(ApiError::from(error)),
+        },
+    };
+    let maps = network_gateway_store::port_maps_for_node(&mut scope, node_id)
+        .await
+        .map_err(ApiError::from)?;
+    scope.commit().await.map_err(ApiError::from)?;
+    let endpoint = gateway.as_ref().and_then(|gateway| {
+        if gateway.name == "hub" {
+            config
+                .overlay
+                .endpoint
+                .split(':')
+                .next()
+                .map(str::trim)
+                .filter(|host| !host.is_empty())
+                .map(str::to_string)
+        } else {
+            gateway.public_endpoint.clone()
+        }
+    });
+    Ok(build_node_access(NodeAccessInput {
+        node_id: facts.id,
+        node_name: facts.display_name,
+        overlay_ip: facts.overlay_ip,
+        lan_address: facts.lan_address,
+        public_address: facts.public_address,
+        attach: facts.attach,
+        gateway: gateway.as_ref(),
+        endpoint,
+        maps: &maps,
+    }))
+}
+
+/// What [`build_node_access`] needs; a struct so a test names each fact.
+pub struct NodeAccessInput<'a> {
+    pub node_id: Uuid,
+    pub node_name: String,
+    pub overlay_ip: Option<String>,
+    pub lan_address: Option<String>,
+    /// The address an operator set for the node itself, when it is dialled directly.
+    pub public_address: Option<String>,
+    pub attach: String,
+    pub gateway: Option<&'a crate::domain::network_gateway::NetworkGateway>,
+    /// The host an operator dials for the gateway, without a port.
+    pub endpoint: Option<String>,
+    pub maps: &'a [crate::domain::network_gateway::PortMap],
+}
+
+/// Assemble the three ways and their literal commands. Pure, so the wording is unit tested.
+pub fn build_node_access(input: NodeAccessInput<'_>) -> crate::domain::node_tunnel::NodeAccess {
+    use crate::domain::node_tunnel::{
+        AccessGateway, AccessPortMap, AccessWay, NodeAccess, NODE_ADMIN_USER,
+    };
+
+    let user = NODE_ADMIN_USER;
+    let mut ways = Vec::new();
+    let gateway_name = input
+        .gateway
+        .map(|gateway| gateway.name.clone())
+        .unwrap_or_else(|| "hub".to_string());
+    let gateway_endpoint = input.endpoint.as_deref();
+    let destination = if input.attach == "lan" {
+        input.lan_address.as_deref()
+    } else {
+        input.overlay_ip.as_deref()
+    };
+    let ssh_map = input.maps.iter().find(|map| map.purpose == "ssh");
+
+    // 1. Through the gateway: a mapped port when one exists, otherwise an SSH jump host.
+    if let Some(map) = ssh_map {
+        if let Some(endpoint) = gateway_endpoint {
+            ways.push(AccessWay {
+                kind: "via_gateway".into(),
+                address: Some(format!("{endpoint}:{}", map.public_port)),
+                commands: vec![format!("ssh -p {} {user}@{endpoint}", map.public_port)],
+                note: Some(format!(
+                    "The gateway forwards port {} to {gateway_name}. No WireGuard client is needed.",
+                    map.public_port
+                )),
+            });
+        }
+    } else if let (Some(endpoint), Some(destination)) = (gateway_endpoint, destination) {
+        ways.push(AccessWay {
+            kind: "via_gateway".into(),
+            address: Some(endpoint.to_string()),
+            commands: vec![format!("ssh -J {user}@{endpoint} {user}@{destination}")],
+            note: Some(format!(
+                "The jump host is {gateway_name}; it reaches the node over its own network."
+            )),
+        });
+    } else if let Some(address) = input.public_address.as_deref() {
+        // A node with its own reachable address needs no jump host; the kind stays
+        // `via_gateway` because the answer has exactly three kinds (ADR 0072).
+        ways.push(AccessWay {
+            kind: "via_gateway".into(),
+            address: Some(address.to_string()),
+            commands: vec![format!("ssh {user}@{address}")],
+            note: Some(
+                "The node has its own reachable address; no jump host is needed.".into(),
+            ),
+        });
+    }
+
+    // 2. Over the overlay, with the personal WireGuard profile the Access tab issues.
+    if input.attach != "lan" {
+        if let Some(overlay) = input.overlay_ip.as_deref() {
+            ways.push(AccessWay {
+                kind: "overlay".into(),
+                address: Some(overlay.to_string()),
+                commands: vec![
+                    format!("wg-quick up ./nestbox-{gateway_name}.conf"),
+                    format!("ssh {user}@{overlay}"),
+                ],
+                note: Some(format!(
+                    "Needs your WireGuard profile for {gateway_name}, saved as ./nestbox-{gateway_name}.conf. Create it under WireGuard profiles below."
+                )),
+            });
+        }
+    }
+
+    // 3. On the node's LAN, when it has an address there.
+    if let Some(lan) = input.lan_address.as_deref() {
+        ways.push(AccessWay {
+            kind: "lan".into(),
+            address: Some(lan.to_string()),
+            commands: vec![format!("ssh {user}@{lan}")],
+            note: Some(
+                "Only from the gateway's LAN or a machine routed into it; this is the trusted segment."
+                    .into(),
+            ),
+        });
+    }
+
+    let gateway = input.gateway.map(|gateway| AccessGateway {
+        id: gateway.id,
+        name: gateway.name.clone(),
+        is_hub: gateway.name == "hub",
+        endpoint: gateway_endpoint.map(str::to_string),
+        overlay_ip: gateway.overlay_ip.clone(),
+        overlay_cidr: gateway.overlay_cidr.clone(),
+    });
+    let port_maps = input
+        .maps
+        .iter()
+        .map(|map| AccessPortMap {
+            public_port: map.public_port,
+            target_port: map.target_port,
+            protocol: map.protocol.clone(),
+            purpose: map.purpose.clone(),
+            label: map.label.clone(),
+            dial: gateway_endpoint.map(|host| format!("{host}:{}", map.public_port)),
+        })
+        .collect();
+    NodeAccess {
+        node_id: input.node_id,
+        node_name: input.node_name,
+        ssh_user: user.to_string(),
+        gateway,
+        ways,
+        port_maps,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1436,6 +1634,146 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&replaced).expect("read"), "material-three");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn gateway(name: &str, endpoint: Option<&str>) -> crate::domain::network_gateway::NetworkGateway {
+        crate::domain::network_gateway::NetworkGateway {
+            id: Uuid::nil(),
+            environment_id: Uuid::nil(),
+            site_id: None,
+            node_id: Some(Uuid::nil()),
+            name: name.into(),
+            overlay_cidr: "10.77.7.0/24".into(),
+            overlay_ip: "10.77.7.1".into(),
+            wg_public_key: None,
+            wg_listen_port: 51821,
+            public_endpoint: endpoint.map(str::to_string),
+            lan_cidrs: Vec::new(),
+            status: crate::domain::network_gateway::NetworkGatewayStatus::Online,
+            last_seen_at: None,
+            created_at: chrono::Utc::now(),
+        }
+    }
+
+    fn map(public_port: i32, purpose: &str) -> crate::domain::network_gateway::PortMap {
+        crate::domain::network_gateway::PortMap {
+            id: Uuid::nil(),
+            environment_id: Uuid::nil(),
+            network_gateway_id: Uuid::nil(),
+            node_id: Uuid::nil(),
+            sandbox_id: None,
+            public_port,
+            target_port: 22,
+            protocol: "tcp".into(),
+            purpose: purpose.into(),
+            label: None,
+            created_at: chrono::Utc::now(),
+        }
+    }
+
+    fn access(
+        attach: &str,
+        overlay: Option<&str>,
+        lan: Option<&str>,
+        gateway: Option<&crate::domain::network_gateway::NetworkGateway>,
+        endpoint: Option<&str>,
+        maps: &[crate::domain::network_gateway::PortMap],
+    ) -> crate::domain::node_tunnel::NodeAccess {
+        build_node_access(NodeAccessInput {
+            node_id: Uuid::nil(),
+            node_name: "gpu-07".into(),
+            overlay_ip: overlay.map(str::to_string),
+            lan_address: lan.map(str::to_string),
+            public_address: None,
+            attach: attach.into(),
+            gateway,
+            endpoint: endpoint.map(str::to_string),
+            maps,
+        })
+    }
+
+    #[test]
+    fn a_node_behind_a_gateway_gets_the_jump_host_command() {
+        let gateway = gateway("berlin", Some("gw.example.com"));
+        let answer = access("wireguard", Some("10.77.7.9"), None, Some(&gateway), Some("gw.example.com"), &[]);
+        let way = &answer.ways[0];
+        assert_eq!(way.kind, "via_gateway");
+        assert_eq!(
+            way.commands,
+            vec!["ssh -J nestbox-admin@gw.example.com nestbox-admin@10.77.7.9"]
+        );
+        assert_eq!(way.address.as_deref(), Some("gw.example.com"));
+        assert_eq!(answer.ssh_user, "nestbox-admin");
+        assert_eq!(answer.gateway.as_ref().map(|gateway| gateway.is_hub), Some(false));
+    }
+
+    #[test]
+    fn a_mapped_ssh_port_replaces_the_jump_command() {
+        let gateway = gateway("berlin", Some("gw.example.com"));
+        let maps = [map(23000, "ssh")];
+        let answer = access("wireguard", Some("10.77.7.9"), None, Some(&gateway), Some("gw.example.com"), &maps);
+        assert_eq!(answer.ways[0].kind, "via_gateway");
+        assert_eq!(
+            answer.ways[0].commands,
+            vec!["ssh -p 23000 nestbox-admin@gw.example.com"]
+        );
+        assert_eq!(answer.ways[0].address.as_deref(), Some("gw.example.com:23000"));
+        assert_eq!(answer.port_maps.len(), 1);
+        assert_eq!(answer.port_maps[0].dial.as_deref(), Some("gw.example.com:23000"));
+    }
+
+    #[test]
+    fn the_overlay_way_names_the_profile_file_and_the_ssh_line() {
+        let gateway = gateway("berlin", Some("gw.example.com"));
+        let answer = access("wireguard", Some("10.77.7.9"), None, Some(&gateway), Some("gw.example.com"), &[]);
+        let overlay = answer.ways.iter().find(|way| way.kind == "overlay").expect("overlay way");
+        assert_eq!(
+            overlay.commands,
+            vec![
+                "wg-quick up ./nestbox-berlin.conf",
+                "ssh nestbox-admin@10.77.7.9"
+            ]
+        );
+        assert!(overlay.note.as_deref().unwrap_or_default().contains("nestbox-berlin.conf"));
+    }
+
+    #[test]
+    fn a_lan_node_has_no_overlay_way_but_a_lan_command() {
+        let answer = access("lan", Some("10.77.7.9"), Some("192.168.10.9"), None, None, &[]);
+        assert!(answer.ways.iter().all(|way| way.kind != "overlay"));
+        let lan = answer.ways.iter().find(|way| way.kind == "lan").expect("lan way");
+        assert_eq!(lan.commands, vec!["ssh nestbox-admin@192.168.10.9"]);
+        // A LAN node behind a gateway is reachable through it, and the jump goes to the LAN
+        // address rather than to an overlay address it does not have.
+        let gateway = gateway("berlin", Some("gw.example.com"));
+        let through = access(
+            "lan",
+            Some("10.77.7.9"),
+            Some("192.168.10.9"),
+            Some(&gateway),
+            Some("gw.example.com"),
+            &[],
+        );
+        assert_eq!(
+            through.ways[0].commands,
+            vec!["ssh -J nestbox-admin@gw.example.com nestbox-admin@192.168.10.9"]
+        );
+    }
+
+    #[test]
+    fn the_hub_needs_its_public_endpoint_for_a_jump_command() {
+        let mut hub = gateway("hub", None);
+        hub.node_id = None;
+        // No endpoint and no map: there is no way in from outside, and the answer says so by
+        // having no `via_gateway` way rather than by inventing one.
+        let answer = access("wireguard", Some("10.77.7.9"), None, Some(&hub), None, &[]);
+        assert!(answer.ways.iter().all(|way| way.kind != "via_gateway"));
+        assert!(answer.gateway.as_ref().expect("gateway").is_hub);
+        let reachable = access("wireguard", Some("10.77.7.9"), None, Some(&hub), Some("hub.example.com"), &[]);
+        assert_eq!(
+            reachable.ways[0].commands,
+            vec!["ssh -J nestbox-admin@hub.example.com nestbox-admin@10.77.7.9"]
+        );
     }
 }
 

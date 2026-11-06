@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::super::TenantScope;
 use crate::domain::network_gateway::{
-    ClientPeer, NetworkGateway, NetworkGatewayStatus, NewNetworkGateway,
+    ClientPeer, NetworkGateway, NetworkGatewayStatus, NewNetworkGateway, PortMap,
 };
 use crate::error::StoreError;
 
@@ -469,11 +469,13 @@ pub async fn insert_client_peer(
     name: &str,
     wg_public_key: &str,
     overlay_ip: &str,
+    expires_at: chrono::DateTime<chrono::Utc>,
 ) -> Result<ClientPeer, StoreError> {
     let sql = format!(
         "INSERT INTO client_peers
-            (environment_id, network_gateway_id, user_id, name, wg_public_key, overlay_ip)
-         VALUES ($1, $2, $3, $4, $5, $6)
+            (environment_id, network_gateway_id, user_id, name, wg_public_key, overlay_ip,
+             expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
          RETURNING {PEER_COLUMNS}"
     );
     let row = sqlx::query(&sql)
@@ -483,6 +485,7 @@ pub async fn insert_client_peer(
         .bind(name)
         .bind(wg_public_key)
         .bind(overlay_ip)
+        .bind(expires_at)
         .fetch_one(scope.connection())
         .await?;
     Ok(ClientPeer {
@@ -519,4 +522,301 @@ pub async fn revoke_client_peer(
     } else {
         Ok(())
     }
+}
+
+/// The client profiles a gateway may still apply: neither revoked nor expired.
+pub async fn active_client_peers(
+    scope: &mut TenantScope<'_>,
+    gateway_id: Uuid,
+) -> Result<Vec<ClientPeer>, StoreError> {
+    let sql = format!(
+        "SELECT {PEER_COLUMNS} FROM client_peers
+          WHERE environment_id = $1 AND network_gateway_id = $2
+            AND revoked_at IS NULL AND expires_at > now()
+          ORDER BY overlay_ip"
+    );
+    let rows = sqlx::query(&sql)
+        .bind(scope.environment_id())
+        .bind(gateway_id)
+        .fetch_all(scope.connection())
+        .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(ClientPeer {
+                id: row.try_get("id")?,
+                environment_id: row.try_get("environment_id")?,
+                network_gateway_id: row.try_get("network_gateway_id")?,
+                user_id: row.try_get("user_id")?,
+                name: row.try_get("name")?,
+                wg_public_key: row.try_get("wg_public_key")?,
+                overlay_ip: row.try_get("overlay_ip")?,
+                expires_at: row.try_get("expires_at")?,
+                revoked_at: row.try_get("revoked_at")?,
+            })
+        })
+        .collect()
+}
+
+/// One client profile of a gateway, or `NotFound`.
+pub async fn client_peer(
+    scope: &mut TenantScope<'_>,
+    gateway_id: Uuid,
+    peer_id: Uuid,
+) -> Result<ClientPeer, StoreError> {
+    let sql = format!(
+        "SELECT {PEER_COLUMNS} FROM client_peers
+          WHERE environment_id = $1 AND network_gateway_id = $2 AND id = $3"
+    );
+    let row = sqlx::query(&sql)
+        .bind(scope.environment_id())
+        .bind(gateway_id)
+        .bind(peer_id)
+        .fetch_optional(scope.connection())
+        .await?
+        .ok_or(StoreError::NotFound)?;
+    Ok(ClientPeer {
+        id: row.try_get("id")?,
+        environment_id: row.try_get("environment_id")?,
+        network_gateway_id: row.try_get("network_gateway_id")?,
+        user_id: row.try_get("user_id")?,
+        name: row.try_get("name")?,
+        wg_public_key: row.try_get("wg_public_key")?,
+        overlay_ip: row.try_get("overlay_ip")?,
+        expires_at: row.try_get("expires_at")?,
+        revoked_at: row.try_get("revoked_at")?,
+    })
+}
+
+/// Every address inside a gateway's network that is already taken: its own, its nodes'
+/// overlay addresses and its client profiles'. Used to allocate the next free one.
+pub async fn used_gateway_addresses(
+    scope: &mut TenantScope<'_>,
+    gateway_id: Uuid,
+) -> Result<Vec<String>, StoreError> {
+    let rows: Vec<(Option<String>,)> = sqlx::query_as(
+        "SELECT overlay_ip AS ip FROM nodes
+          WHERE environment_id = $1 AND network_gateway_id = $2 AND overlay_ip IS NOT NULL
+         UNION
+         SELECT overlay_ip FROM client_peers
+          WHERE environment_id = $1 AND network_gateway_id = $2",
+    )
+    .bind(scope.environment_id())
+    .bind(gateway_id)
+    .fetch_all(scope.connection())
+    .await?;
+    Ok(rows.into_iter().filter_map(|(ip,)| ip).collect())
+}
+
+/// The port maps of one gateway, the SSH ones first.
+pub async fn port_maps(
+    scope: &mut TenantScope<'_>,
+    gateway_id: Uuid,
+) -> Result<Vec<PortMap>, StoreError> {
+    let rows = sqlx::query(
+        "SELECT id, environment_id, network_gateway_id, node_id, sandbox_id, public_port,
+                target_port, protocol, purpose, label, created_at
+           FROM gateway_port_maps
+          WHERE environment_id = $1 AND network_gateway_id = $2
+          ORDER BY (purpose = 'ssh') DESC, public_port",
+    )
+    .bind(scope.environment_id())
+    .bind(gateway_id)
+    .fetch_all(scope.connection())
+    .await?;
+    rows.iter().map(row_to_port_map).collect()
+}
+
+/// The port maps that lead to one node.
+pub async fn port_maps_for_node(
+    scope: &mut TenantScope<'_>,
+    node_id: Uuid,
+) -> Result<Vec<PortMap>, StoreError> {
+    let rows = sqlx::query(
+        "SELECT id, environment_id, network_gateway_id, node_id, sandbox_id, public_port,
+                target_port, protocol, purpose, label, created_at
+           FROM gateway_port_maps
+          WHERE environment_id = $1 AND node_id = $2
+          ORDER BY (purpose = 'ssh') DESC, public_port",
+    )
+    .bind(scope.environment_id())
+    .bind(node_id)
+    .fetch_all(scope.connection())
+    .await?;
+    rows.iter().map(row_to_port_map).collect()
+}
+
+fn row_to_port_map(row: &sqlx::postgres::PgRow) -> Result<PortMap, StoreError> {
+    Ok(PortMap {
+        id: row.try_get("id")?,
+        environment_id: row.try_get("environment_id")?,
+        network_gateway_id: row.try_get("network_gateway_id")?,
+        node_id: row.try_get("node_id")?,
+        sandbox_id: row.try_get("sandbox_id")?,
+        public_port: row.try_get("public_port")?,
+        target_port: row.try_get("target_port")?,
+        protocol: row.try_get("protocol")?,
+        purpose: row.try_get("purpose")?,
+        label: row.try_get("label")?,
+        created_at: row.try_get("created_at")?,
+    })
+}
+
+/// Store one gateway port map. The caller allocated the public port and checked the target.
+pub async fn insert_port_map(
+    scope: &mut TenantScope<'_>,
+    gateway_id: Uuid,
+    node_id: Uuid,
+    sandbox_id: Option<Uuid>,
+    public_port: i32,
+    target_port: i32,
+    protocol: &str,
+    purpose: &str,
+    label: Option<&str>,
+    created_by: Option<Uuid>,
+) -> Result<PortMap, StoreError> {
+    let row = sqlx::query(
+        "INSERT INTO gateway_port_maps
+            (environment_id, network_gateway_id, node_id, sandbox_id, public_port,
+             target_port, protocol, purpose, label, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         RETURNING id, environment_id, network_gateway_id, node_id, sandbox_id, public_port,
+                   target_port, protocol, purpose, label, created_at",
+    )
+    .bind(scope.environment_id())
+    .bind(gateway_id)
+    .bind(node_id)
+    .bind(sandbox_id)
+    .bind(public_port)
+    .bind(target_port)
+    .bind(protocol)
+    .bind(purpose)
+    .bind(label)
+    .bind(created_by)
+    .fetch_one(scope.connection())
+    .await?;
+    row_to_port_map(&row)
+}
+
+/// Delete one port map of a gateway.
+pub async fn delete_port_map(
+    scope: &mut TenantScope<'_>,
+    gateway_id: Uuid,
+    map_id: Uuid,
+) -> Result<(), StoreError> {
+    let affected = sqlx::query(
+        "DELETE FROM gateway_port_maps
+          WHERE environment_id = $1 AND network_gateway_id = $2 AND id = $3",
+    )
+    .bind(scope.environment_id())
+    .bind(gateway_id)
+    .bind(map_id)
+    .execute(scope.connection())
+    .await?
+    .rows_affected();
+    if affected == 0 {
+        Err(StoreError::NotFound)
+    } else {
+        Ok(())
+    }
+}
+
+/// The first free public port in `[first, last]` for a gateway and protocol.
+///
+/// `generate_series` plus `NOT EXISTS` leaves the choice to the database in one statement, so
+/// two concurrent requests cannot both see the same port as free and one unique violation is
+/// the worst that happens.
+pub async fn next_public_port(
+    scope: &mut TenantScope<'_>,
+    gateway_id: Uuid,
+    protocol: &str,
+    first: i32,
+    last: i32,
+) -> Result<Option<i32>, StoreError> {
+    let port: Option<i32> = sqlx::query_scalar(
+        "SELECT candidate FROM generate_series($3, $4) AS candidate
+          WHERE NOT EXISTS (
+                SELECT 1 FROM gateway_port_maps m
+                 WHERE m.environment_id = $1 AND m.network_gateway_id = $2
+                   AND m.protocol = $5 AND m.public_port = candidate)
+          ORDER BY candidate LIMIT 1",
+    )
+    .bind(scope.environment_id())
+    .bind(gateway_id)
+    .bind(first)
+    .bind(last)
+    .bind(protocol)
+    .fetch_optional(scope.connection())
+    .await?;
+    Ok(port)
+}
+
+/// The sandbox and node port one published forward points at, when it belongs to that node.
+pub async fn forward_target(
+    scope: &mut TenantScope<'_>,
+    node_id: Uuid,
+    forward_id: Uuid,
+) -> Result<Option<(Uuid, i32, String)>, StoreError> {
+    let row: Option<(Uuid, i32, String)> = sqlx::query_as(
+        "SELECT f.sandbox_id, f.local_port, COALESCE(f.label, s.name)
+           FROM forwards f
+           JOIN sandboxes s ON s.id = f.sandbox_id
+          WHERE f.environment_id = $1 AND f.id = $2 AND s.node_id = $3",
+    )
+    .bind(scope.environment_id())
+    .bind(forward_id)
+    .bind(node_id)
+    .fetch_optional(scope.connection())
+    .await?;
+    Ok(row)
+}
+
+/// What the Access tab needs about one node and the gateway it belongs to.
+#[derive(Debug, Clone)]
+pub struct NodeAccessFacts {
+    pub id: Uuid,
+    pub name: String,
+    pub display_name: String,
+    pub role: String,
+    pub attach: String,
+    pub ssh_path: String,
+    pub overlay_ip: Option<String>,
+    pub lan_address: Option<String>,
+    pub network_gateway_id: Option<Uuid>,
+    /// The address clients dial, when an operator set one.
+    pub public_address: Option<String>,
+    pub is_local: bool,
+}
+
+/// Read the fields a node's access answer is built from.
+///
+/// `nodes` carries no row-level security (ADR 0034), so the tenant check is the same
+/// `nb_node_usable` predicate the node page uses; another data center's node is a 404.
+pub async fn node_access_facts(
+    scope: &mut TenantScope<'_>,
+    node_id: Uuid,
+) -> Result<NodeAccessFacts, StoreError> {
+    let row = sqlx::query(
+        "SELECT id, name, display_name, role, attach, ssh_path, overlay_ip,
+                host(lan_address) AS lan_address, network_gateway_id, public_address, is_local
+           FROM nodes
+          WHERE id = $1
+            AND nb_node_usable(environment_id, current_setting('app.environment_id', true)::uuid)",
+    )
+    .bind(node_id)
+    .fetch_optional(scope.connection())
+    .await?
+    .ok_or(StoreError::NotFound)?;
+    Ok(NodeAccessFacts {
+        id: row.try_get("id")?,
+        name: row.try_get("name")?,
+        display_name: row.try_get("display_name")?,
+        role: row.try_get("role")?,
+        attach: row.try_get("attach")?,
+        ssh_path: row.try_get("ssh_path")?,
+        overlay_ip: row.try_get("overlay_ip")?,
+        lan_address: row.try_get("lan_address")?,
+        network_gateway_id: row.try_get("network_gateway_id")?,
+        public_address: row.try_get("public_address")?,
+        is_local: row.try_get("is_local")?,
+    })
 }

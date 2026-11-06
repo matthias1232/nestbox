@@ -137,7 +137,7 @@ test in `tests/control_center.rs` holds them to it.
 
 | File | Purpose |
 |---|---|
-| `access.rs` | How an operator reaches a sandbox: SSH keys, published ports, sessions. |
+| `access.rs` | How an operator reaches a sandbox: SSH keys, published ports, sessions. The port pool address is the node's own address first, then its LAN address, then its overlay address, so a remote node publishes where a gateway can reach it. |
 | `accounting.rs` | Accounting rows (including the `detail` jsonb of migration 0087), price list, daily rollup, and retention settings |
 | `agent_auth.rs` | Rows of `sandbox_agent_auth`: the chosen sign-in mode per agent of a sandbox. |
 | `backups.rs` | The catalogue of root backups. The archives are files on the node; this layer holds |
@@ -154,5 +154,5 @@ test in `tests/control_center.rs` holds them to it.
 | `vault.rs` | Stored secrets: ciphertext in, metadata out. The value never leaves this layer |
 | File | Responsibility |
 |---|---|
-| `network_gateways.rs` | The `network_gateways` row (list, get, hub, create, endpoint update, node attachment, status, delete), its node count and `client_peers` (list, insert, revoke). All reads are tenant-scoped; the hub is the row with `node_id IS NULL` and the name `hub` |
+| `network_gateways.rs` | The `network_gateways` row (list, get, hub, create, endpoint update, node attachment, status, delete), its node count, `client_peers` (list, active list, get, insert, revoke), `gateway_port_maps` (list per gateway/node, insert, delete, next free public port) and `node_access_facts`/`forward_target` for the Access tab. All reads are tenant-scoped; the hub is the row with `node_id IS NULL` and the name `hub` |
 | `data_stores.rs` | `data_stores` (list, list per node, get, default per node, create, measurement, default switch, state, root count, delete) and the per-node store/root-count read the console tab uses |

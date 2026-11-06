@@ -126,8 +126,13 @@ pub async fn peers(
     auth: Auth,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let peers: Vec<ClientPeer> =
-        network_gateway_service::client_peers(&state.services, &auth.principal, id).await?;
+    let peers: Vec<ClientPeer> = network_gateway_service::client_peers(
+        &state.services,
+        &state.config,
+        &auth.principal,
+        id,
+    )
+    .await?;
     Ok(Json(serde_json::json!({ "items": peers })))
 }
 
@@ -135,6 +140,9 @@ pub async fn peers(
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreatePeerRequest {
     pub name: String,
+    /// How many days the profile lasts; 30 when absent, at most 365.
+    #[serde(default)]
+    pub days: Option<i64>,
 }
 
 /// Issue a one-time client profile download; G08 holds the private key in the answer only.
@@ -146,9 +154,11 @@ pub async fn create_peer(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let answer = network_gateway_service::create_client_peer(
         &state.services,
+        &state.config,
         &auth.principal,
         id,
         body.name,
+        body.days,
     )
     .await?;
     Ok(Json(answer))
@@ -162,6 +172,7 @@ pub async fn revoke_peer(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     network_gateway_service::revoke_client_peer(
         &state.services,
+        &state.config,
         &auth.principal,
         id,
         peer_id,

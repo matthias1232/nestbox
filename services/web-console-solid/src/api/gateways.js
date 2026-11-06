@@ -42,8 +42,8 @@ export function peers(id) {
 }
 
 /** Issue a profile; the private key exists only in the answer (ADR 0024's pattern). */
-export function createPeer(id, name) {
-  return request(`network-gateways/${id}/peers`, { method: 'POST', body: { name } });
+export function createPeer(id, name, days = 30) {
+  return request(`network-gateways/${id}/peers`, { method: 'POST', body: { name, days } });
 }
 
 /** Revoke a profile. */
