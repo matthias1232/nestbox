@@ -230,6 +230,19 @@ impl RuntimeAdapter for RuntimeRouter {
         self.adapter_for(name).await.exec(name, command, timeout_seconds).await
     }
 
+    async fn exec_with_stdin(
+        &self,
+        name: &str,
+        command: &[String],
+        stdin: &str,
+        timeout_seconds: u32,
+    ) -> Result<ExecResult, RuntimeError> {
+        self.adapter_for(name)
+            .await
+            .exec_with_stdin(name, command, stdin, timeout_seconds)
+            .await
+    }
+
     async fn model_logs(
         &self,
         node_id: Option<Uuid>,

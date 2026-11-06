@@ -342,6 +342,28 @@ impl RuntimeAdapter for HttpRunner {
         Ok(result)
     }
 
+    async fn exec_with_stdin(
+        &self,
+        name: &str,
+        command: &[String],
+        stdin: &str,
+        timeout_seconds: u32,
+    ) -> Result<ExecResult, RuntimeError> {
+        let payload = serde_json::json!({
+            "command": command,
+            "stdin": stdin,
+            "timeout_seconds": timeout_seconds.clamp(1, 600),
+        });
+        let result: ExecResult = self
+            .send(
+                reqwest::Method::POST,
+                &format!("/v1/sandboxes/{name}/exec"),
+                Some(&payload),
+            )
+            .await?;
+        Ok(result)
+    }
+
     async fn remote_ssh_run(
         &self,
         request: crate::domain::runtime::RemoteSshRun,

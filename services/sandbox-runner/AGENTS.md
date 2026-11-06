@@ -21,7 +21,7 @@ control plane.
 | `GET` | `/v1/sandboxes/{name}` | Live facts for one |
 | `POST` | `/v1/sandboxes/{name}/{start,stop,restart,remove}` | Lifecycle |
 | `GET` | `/v1/sandboxes/{name}/logs?tail=` | Last lines of stdout/stderr |
-| `POST` | `/v1/sandboxes/{name}/exec` | Run one argument vector, return output |
+| `POST` | `/v1/sandboxes/{name}/exec` | Run one argument vector, return output; an optional `stdin` field carries bytes that must not become an argument (ADR 0075) |
 | `GET` | `/v1/hardware` | Raw `/proc` and `nvidia-smi` text for the control plane to parse |
 | `POST` | `/v1/builds` | Build a recipe image from a generated Dockerfile (the body may carry the desktop pack's embedded scripts; `MAX_DOCKERFILE_BYTES` is 1 MiB). It logs `build started tag=… bytes=…` and every `Step n/m` at INFO, because the access line only appears when the build is over |
 | `POST` | `/v1/catalogue` | Search a baseline image's native package index in a throwaway container |
@@ -53,7 +53,10 @@ control plane.
    limit, a CPU limit, and a PID limit. No privileged mode, no host network, no
    host mounts; the request model has no field for them.
 3. A command for `exec` is an argument vector. There is no field that takes a
-   shell string, and the adapter never builds one.
+   shell string, and the adapter never builds one. The one exception carries
+   *data*, not code: an optional `stdin` field feeds the process's standard
+   input, for a value that must not be readable from a process list (the proxy
+   credential, ADR 0075).
 4. Exec output is capped (default 64 KiB) and the call has a timeout, so one
    command cannot exhaust the API's memory or hold a worker forever.
 5. The runner's API (port 9000) listens only on the internal `control` network and

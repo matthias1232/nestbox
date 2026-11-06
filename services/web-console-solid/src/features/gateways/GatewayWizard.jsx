@@ -1,9 +1,8 @@
 // The add-gateway wizard: where it runs, its name and site, its network, then the exact
 // line the machine runs. Nothing is written before Finish.
 //
-// The create endpoint answers 501 until the gateway package lands it. That answer is
-// shown as "not built yet" with the reason, and the wizard stays on its review step with
-// the fields still filled in: a save that did not happen must never look like one.
+// A refusal keeps the wizard on its review step with the fields still filled in, and
+// shows the server's sentence: a save that did not happen must never look like one.
 
 import { For, Show, createSignal } from 'solid-js';
 
@@ -16,9 +15,7 @@ import {
   blankDraft,
   bodyFor,
   firstProblem,
-  isNotBuilt,
   joinCommand,
-  notBuiltText,
   reviewLines,
   validateStep,
 } from './gatewayModel.js';
@@ -51,7 +48,7 @@ export default function GatewayWizard(props) {
     const problem = firstProblem(draft(), props.sites || []);
     if (problem) {
       setStep(problem.step);
-      setFailure({ notBuilt: false, message: problem.message });
+      setFailure(problem.message);
       return;
     }
     setBusy(true);
@@ -61,9 +58,7 @@ export default function GatewayWizard(props) {
       setCreated(answer);
       props.onDone?.(answer);
     } catch (error) {
-      setFailure(isNotBuilt(error)
-        ? { notBuilt: true, message: notBuiltText() }
-        : { notBuilt: false, message: error.message || 'The gateway could not be created.' });
+      setFailure(error.message || 'The gateway could not be created.');
     } finally {
       setBusy(false);
     }
@@ -87,15 +82,7 @@ export default function GatewayWizard(props) {
           busy={busy()}
         >
           <Show when={failure()}>
-            <Show
-              when={failure().notBuilt}
-              fallback={<p class="error">{failure().message}</p>}
-            >
-              <div class="gw-not-built">
-                <strong>Not built yet</strong>
-                <p>{failure().message}</p>
-              </div>
-            </Show>
+            <p class="error">{failure()}</p>
           </Show>
 
           <Show when={step() === 'where'}>

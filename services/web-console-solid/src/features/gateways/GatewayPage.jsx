@@ -15,10 +15,8 @@ import {
   endpointProblem,
   endpointText,
   isHub,
-  isNotBuilt,
   lanProblem,
   nodeCountText,
-  notBuiltText,
   overlayText,
   parseLanCidrs,
   peerRows,
@@ -60,7 +58,6 @@ export default function GatewayPage(props) {
   const [editing, setEditing] = createSignal(false);
   const [form, setForm] = createSignal({ endpoint: '', port: '', lanCidrs: '' });
   const [editError, setEditError] = createSignal(null);
-  const [editNotBuilt, setEditNotBuilt] = createSignal(false);
   const [editNotice, setEditNotice] = createSignal(null);
 
   // Changing the endpoint, port or LANs is NetworkGatewayWrite: admin work (ADR 0072).
@@ -82,7 +79,6 @@ export default function GatewayPage(props) {
       lanCidrs: (current.lan_cidrs || []).join(', '),
     });
     setEditError(null);
-    setEditNotBuilt(false);
     setEditNotice(null);
     setEditing(true);
   }
@@ -90,10 +86,9 @@ export default function GatewayPage(props) {
   function closeEdit() {
     setEditing(false);
     setEditError(null);
-    setEditNotBuilt(false);
   }
 
-  /** Save the three operator fields; a 501 is "not built yet" and never a saved form. */
+  /** Save the three operator fields; a refusal is shown as the server's sentence. */
   async function saveEdit() {
     const draft = form();
     const problem = endpointProblem(draft.endpoint) || portProblem(draft.port) || lanProblem(draft.lanCidrs);
@@ -102,7 +97,6 @@ export default function GatewayPage(props) {
       return;
     }
     setEditError(null);
-    setEditNotBuilt(false);
     setEditNotice(null);
     const result = await state.save({
       public_endpoint: String(draft.endpoint || '').trim() || null,
@@ -112,8 +106,6 @@ export default function GatewayPage(props) {
     if (result.ok) {
       setEditNotice('Saved.');
       setEditing(false);
-    } else if (isNotBuilt(result.error)) {
-      setEditNotBuilt(true);
     } else {
       setEditError(result.error?.message || 'The settings could not be saved.');
     }
@@ -196,12 +188,6 @@ export default function GatewayPage(props) {
               />
             </label>
             <Show when={editError()}><p class="error">{editError()}</p></Show>
-            <Show when={editNotBuilt()}>
-              <div class="gw-not-built">
-                <strong>Not built yet</strong>
-                <p>{notBuiltText('Editing a gateway')}</p>
-              </div>
-            </Show>
             <div class="actions">
               <button class="primary" onClick={saveEdit} disabled={state.saving()}>
                 {state.saving() ? 'Saving…' : 'Save settings'}

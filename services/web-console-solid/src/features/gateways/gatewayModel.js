@@ -531,25 +531,3 @@ export function reviewLines(draft, siteName) {
     : 'No LAN is routed behind it; its nodes use its overlay.');
   return lines;
 }
-
-/**
- * Whether a failure is the server saying "this is not built yet".
- *
- * Every write of the gateway package answers 501 `server.not_implemented` until G02
- * lands it. A bare 422 is the body extractor refusing the request before any handler ran,
- * because the create contract does not exist yet either; it carries no error code from
- * the API, so a real validation refusal (a `validation.*` code) is still shown as one.
- * The wizard shows both as a state of the product, not as a save.
- */
-export function isNotBuilt(error) {
-  if (!error) return false;
-  if (Number(error.status) === 501) return true;
-  if (error.code === 'server.not_implemented') return true;
-  if (Number(error.status) === 422 && (error.code === 'request.failed' || !error.code)) return true;
-  return false;
-}
-
-/** The sentence shown when a write endpoint is still a stub. */
-export function notBuiltText(what = 'Creating a gateway') {
-  return `${what} is not built yet, so nothing was saved. The list and the detail page already answer.`;
-}

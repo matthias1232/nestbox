@@ -34,6 +34,7 @@ from app import catalogue as package_catalogue
 from app import registry_images
 from app import snapshots as root_snapshots
 from app import ca_bundle
+from app.ssh_gateway import run_in_sandbox
 from app.model_metrics import parse_prometheus
 from app import openshell_backend as osh
 from app.images import image_allowed, image_update_available
@@ -1575,6 +1576,10 @@ class ExecRequest(BaseModel):
     workdir: str | None = None
     timeout_seconds: int = Field(default=60, ge=1, le=600)
     max_output_bytes: int = Field(default=65536, ge=1024, le=1_048_576)
+    # Bytes for the command's standard input. A value that must not be readable
+    # from a process list travels here instead of in the argument vector; the
+    # cap keeps one request from buffering a file.
+    stdin: str | None = Field(default=None, max_length=262_144)
 
 
 @app.post("/v1/sandboxes/{name}/exec")
@@ -1595,6 +1600,24 @@ def exec_in_sandbox(name: str, body: ExecRequest) -> dict[str, Any]:
         raise HTTPException(404, "sandbox not found") from exc
     if container.status != "running":
         raise HTTPException(409, "sandbox is not running")
+
+    if body.stdin is not None:
+        # The argument vector stays what it is; the value that must not be seen
+        # in a process list arrives on stdin (ADR 0075).
+        code, out, err = run_in_sandbox(
+            client,
+            container,
+            body.command,
+            body.stdin.encode(),
+            timeout=body.timeout_seconds,
+        )
+        text = (out + err).decode(errors="replace")
+        return {
+            "name": name,
+            "exit_code": code,
+            "output": text[: body.max_output_bytes],
+            "truncated": len(text) > body.max_output_bytes,
+        }
 
     if openshell_name(container.name):
         # Through the gateway, so the command runs inside the boundary.

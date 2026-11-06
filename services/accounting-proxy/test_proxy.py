@@ -19,6 +19,8 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
+import socket
+import struct
 import threading
 import time
 import unittest
@@ -85,7 +87,10 @@ class UpstreamHandler(_Quiet):
             return
         if path == "/v1/chat/completions":
             if request.get("stream") is True:
-                self._stream()
+                if model == "gpt-slow-stream":
+                    self._stream(slow=True)
+                else:
+                    self._stream()
                 return
             self._json(
                 {
@@ -113,14 +118,21 @@ class UpstreamHandler(_Quiet):
         self.end_headers()
         self.wfile.write(body)
 
-    def _stream(self) -> None:
+    def _stream(self, slow: bool = False) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Connection", "close")
         self.end_headers()
-        for event in (b'data: {"chunk":1}\n\n', b'data: {"chunk":2}\n\n'):
+        events = (
+            (b'data: {"chunk":%d}\n\n' % index for index in range(40))
+            if slow
+            else (b'data: {"chunk":1}\n\n', b'data: {"chunk":2}\n\n')
+        )
+        for event in events:
             self.wfile.write(event)
             self.wfile.flush()
+            if slow:
+                time.sleep(0.02)
         self.close_connection = True
 
 
@@ -618,6 +630,32 @@ class ProxyTest(unittest.TestCase):
         row = self.wait_row(model="gpt-stream")
         self.assertIsNone(row["usage"])
         self.assertEqual(row["status"], 200)
+
+    def test_a_stream_that_breaks_off_still_writes_its_row(self) -> None:
+        # A client that hangs up mid-stream must still appear in the account:
+        # the request reached the provider, so the row is the only trace of it.
+        body = json.dumps(
+            {
+                "model": "gpt-slow-stream",
+                "stream": True,
+                "messages": [{"role": "user", "content": "hi"}],
+            }
+        ).encode()
+        client = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+        head = (
+            b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            b"Content-Type: application/json\r\nContent-Length: "
+            + str(len(body)).encode()
+            + b"\r\n\r\n"
+        )
+        client.sendall(head + body)
+        time.sleep(0.3)  # the stream has started; the client never reads it
+        client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        client.close()
+
+        row = self.wait_row(model="gpt-slow-stream")
+        self.assertEqual(row["status"], 200)
+        self.assertIsNone(row["usage"])
 
     def test_no_row_carries_content(self) -> None:
         self.post(

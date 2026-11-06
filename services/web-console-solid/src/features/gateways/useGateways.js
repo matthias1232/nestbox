@@ -12,7 +12,7 @@ import * as gatewaysApi from '../../api/gateways.js';
 import * as nodesApi from '../../api/nodes.js';
 import * as nodesConnect from '../../api/nodesConnect.js';
 import * as tenancy from '../../api/tenancy.js';
-import { asRows, isNotBuilt, peerTunnels } from './gatewayModel.js';
+import { asRows, peerTunnels } from './gatewayModel.js';
 
 /**
  * The gateway list with sites and tunnels.
@@ -76,8 +76,8 @@ export function useGateways() {
 /**
  * One gateway, its peers and the two reads that make them readable.
  *
- * Client profiles answer 501 until G08 lands them; that is kept as a note rather than an
- * error, because the rest of the page is not broken by a feature that is not built yet.
+ * A client-profile read that fails is a note, not a broken page: the node peers and the
+ * facts are still shown, and the note names the read that did not answer.
  */
 export function useGatewayDetail(gatewayId) {
   const [gateway, setGateway] = createSignal(null);
@@ -129,9 +129,6 @@ export function useGatewayDetail(gatewayId) {
     if (peerAnswer.status === 'fulfilled') {
       setClientPeers(asRows(peerAnswer.value));
       setClientNote(null);
-    } else if (isNotBuilt(peerAnswer.reason)) {
-      setClientPeers([]);
-      setClientNote('Client profiles are not built yet. Node peers are listed above them once the gateway reports them.');
     } else {
       setClientPeers([]);
       setClientNote(peerAnswer.reason?.message || 'The client profiles could not be read.');

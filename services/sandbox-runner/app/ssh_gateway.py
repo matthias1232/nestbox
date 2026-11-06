@@ -591,6 +591,27 @@ def shell_for(client: Any, container: Any) -> Any:
     gateway = openshell_name(container.name)
     return _GatewayShell(gateway) if gateway else _DockerShell(client, container)
 
+def run_in_sandbox(
+    client: Any,
+    container: Any,
+    argv: list[str],
+    stdin: bytes | None = None,
+    timeout: int = 60,
+) -> tuple[int, bytes, bytes]:
+    """Run one argv in a sandbox and return `(exit code, stdout, stderr)`.
+
+    The exec endpoint uses this when a value must not appear in the argument
+    vector — the proxy credential of ADR 0075 — because both transports here
+    can feed stdin. The ordinary case stays on `container.exec_run`, which is
+    one call less.
+    """
+    from app.workload import openshell_name
+
+    gateway = openshell_name(container.name)
+    if gateway:
+        return _GatewayShell(gateway).run(argv, stdin, timeout=timeout)
+    return _DockerShell(client, container).run(argv, stdin)
+
 
 def _oserror(err: bytes, path: str) -> OSError:
     """Turn the shell's one-line complaint into the error SFTP has a status for."""

@@ -14,7 +14,7 @@ a new colour asks for a token; it does not invent a hex value.
 | `tokens.test.js` | A guard (`node --test src/styles/tokens.test.js`): fails on any hex colour in a `.css`, `.js` or `.jsx` under `src/` outside `tokens.css`, and checks that the token file defines the chart, terminal, scrim and shadow colours |
 | `app.css` | Reset, shell layout, tables, forms, drawer, graph |
 | `nodes.css` | The node table's fixed columns, the budget bars and the node drawer; imported by `features/nodes/NodesPage.jsx` |
-| `gateways.css` | The gateway table, the add wizard (options, fields, one-liner, "not built yet"), the peer/nodes/port-map tables and the attachment drawing; imported by `features/gateways/GatewaysPage.jsx` and `GatewayPage.jsx` |
+| `gateways.css` | The gateway table, the add wizard (options, fields, one-liner), the peer/nodes/port-map tables and the attachment drawing; imported by `features/gateways/GatewaysPage.jsx` and `GatewayPage.jsx` |
 | `policies.css` | The policies page: the column that keeps the table and its empty state together (V27); imported by `features/policies/PoliciesPage.jsx` |
 | `providers-status.css` | Provider status, install origin, and the in-use refusal |
 | `sandbox-resources.css` | The create form's node budget and the Agents tab |

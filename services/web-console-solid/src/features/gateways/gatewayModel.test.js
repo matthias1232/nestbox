@@ -13,12 +13,10 @@ import {
   firstProblem,
   isHub,
   isIpv4Cidr,
-  isNotBuilt,
   joinCommand,
   lanProblem,
   nameProblem,
   nodeCount,
-  notBuiltText,
   overlayText,
   parseLanCidrs,
   peerRows,
@@ -381,15 +379,4 @@ test('the review says what happens, in order', () => {
   const noEndpoint = reviewLines({ ...draft, endpoint: '', lanCidrs: '' }, 'Berlin');
   assert.ok(noEndpoint[3].includes('No public endpoint'));
   assert.ok(noEndpoint[4].includes('No LAN'));
-});
-
-test('a 501 is "not built yet", not a save', () => {
-  assert.equal(isNotBuilt({ status: 501, code: 'server.not_implemented' }), true);
-  assert.equal(isNotBuilt({ status: 500, code: 'server.not_implemented' }), true);
-  assert.equal(isNotBuilt({ status: 501 }), true);
-  assert.equal(isNotBuilt({ status: 422, code: 'validation.failed' }), false);
-  assert.equal(isNotBuilt({ status: 422, code: 'request.failed' }), true);
-  assert.equal(isNotBuilt({ status: 422 }), true);
-  assert.equal(isNotBuilt(null), false);
-  assert.ok(notBuiltText().includes('nothing was saved'));
 });
