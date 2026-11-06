@@ -214,9 +214,11 @@ export function UiProvider(props) {
     try {
       const stored = await readPreferences();
       const server = popupsFromServer(stored.alertPopups);
-      if (server === null) {
-        writePreferences({ alertPopups: alertPopups() }).catch(() => {});
-      } else if (JSON.stringify(server) !== JSON.stringify(alertPopups())) {
+      // An account that never stored a choice keeps this browser's, but it is not written here:
+      // at mount the security token may not be in the client yet, and a PUT without it answers
+      // `auth.csrf_required`, which the session layer treats as "signed out". The first change
+      // the person makes stores the choice (choosePopups).
+      if (server !== null && JSON.stringify(server) !== JSON.stringify(alertPopups())) {
         applyPopups(server);
       }
     } catch {
