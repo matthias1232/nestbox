@@ -17,7 +17,7 @@
         "eval": "!!document.querySelector('.home-health') || document.body.innerText.includes('Everything is healthy')"
       },
       {
-        "expectNoText": "Loading…"
+        "expectNoText": "Loading\u2026"
       }
     ]
   },
@@ -504,7 +504,7 @@
     "name": "06-desktop",
     "path": "/sandboxes/{{desktop01}}?tab=console",
     "wait": 4000,
-    "note": "The desktop answers with a painted canvas, the sidebar and its shortcuts. The last two steps put the console back on the shell: the mode is remembered per sandbox and per browser, so a run that ended on the desktop would make every following page that embeds a console (the Workbox) open a VNC stream nobody asked for — which is what smoke 07, 17, 22 and 23 used to mount.",
+    "note": "The desktop answers with a painted canvas, the sidebar and its shortcuts. The last two steps put the console back on the shell: the mode is remembered per sandbox and per browser, so a run that ended on the desktop would make every following page that embeds a console (the Workbox) open a VNC stream nobody asked for \u2014 which is what smoke 07, 17, 22 and 23 used to mount.",
     "steps": [
       {
         "click": ".console-toolbar .nb-seg:nth-of-type(2)"
@@ -771,7 +771,7 @@
         "wait": 1500
       },
       {
-        "click": ".node-picker input[type=\"checkbox\"]"
+        "click": ".node-picker-tools button:nth-of-type(1)"
       },
       {
         "wait": 500
@@ -1070,7 +1070,7 @@
         "eval": "(async () => { const salt = Math.random().toString(36).slice(2, 8); const host = 'smoke-a2-' + salt + '.example.org'; window.__smokeA2Host = host; const uuid = () => 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => { const r = Math.random() * 16 | 0; const v = c === 'x' ? r : (r & 0x3 | 0x8); return v.toString(16); }); for (let i = 0; i < 3; i += 1) { const body = { kind: 'network', id: uuid(), environment_id: '{{default}}', sandbox_id: '{{desktop01}}', ts: new Date().toISOString(), direction: 'outbound', protocol: 'tls', source: '10.0.0.2', destination: host, port: 443, decision: 'deny', channel: 'proxy', enforcement: 'enforced' }; const answer = await fetch('/api/v1/telemetry/ingest', { method: 'POST', headers: { 'content-type': 'application/json', 'x-csrf-token': window.__nestboxCsrf || '', 'x-nestbox-environment': '{{default}}' }, body: JSON.stringify(body) }); if (answer.status !== 202 && answer.status !== 200) return false; } return true; })()"
       },
       {
-        "eval": "(async () => { const host = window.__smokeA2Host; const read = () => { const cards = [...document.querySelectorAll('.alert-stack .alert-card')].filter((card) => card.textContent.includes(host)); const match = cards.length === 1 ? cards[0].textContent.match(/([0-9]+)×/) : null; return { cards: cards.length, count: match ? Number(match[1]) : 0 }; }; for (let i = 0; i < 30; i += 1) { const now = read(); if (now.cards === 1 && now.count >= 3) return true; await new Promise((r) => setTimeout(r, 500)); } const end = read(); return end.cards === 1 && end.count >= 3; })()"
+        "eval": "(async () => { const host = window.__smokeA2Host; const read = () => { const cards = [...document.querySelectorAll('.alert-stack .alert-card')].filter((card) => card.textContent.includes(host)); const match = cards.length === 1 ? cards[0].textContent.match(/([0-9]+)\u00d7/) : null; return { cards: cards.length, count: match ? Number(match[1]) : 0 }; }; for (let i = 0; i < 30; i += 1) { const now = read(); if (now.cards === 1 && now.count >= 3) return true; await new Promise((r) => setTimeout(r, 500)); } const end = read(); return end.cards === 1 && end.count >= 3; })()"
       },
       {
         "eval": "(() => { const bell = document.querySelector('.cc-bell-count'); if (!bell) return false; window.__smokeA2Bell = Number(bell.textContent); return window.__smokeA2Bell >= 1; })()"
@@ -1317,7 +1317,7 @@
     "name": "25-popout",
     "path": "/sandboxes/{{desktop01}}?tab=console",
     "wait": 8000,
-    "note": "Q4 row 13: both pop-outs are opened from the console toolbar, each new window is checked and closed again, so nothing is left behind. The console remembers the last mode per sandbox, so the scenario selects Shell first and does not depend on what an earlier scenario left. The shell pop-out must carry the xterm screen (.xterm-rows); the desktop pop-out must carry the noVNC <canvas>. A desktop stream that stays at 'Connecting…' is reported, not hidden: the canvas exists before the stream answers.",
+    "note": "Q4 row 13: both pop-outs are opened from the console toolbar, each new window is checked and closed again, so nothing is left behind. The console remembers the last mode per sandbox, so the scenario selects Shell first and does not depend on what an earlier scenario left. The shell pop-out must carry the xterm screen (.xterm-rows); the desktop pop-out must carry the noVNC <canvas>. A desktop stream that stays at 'Connecting\u2026' is reported, not hidden: the canvas exists before the stream answers.",
     "steps": [
       {
         "click": ".console-toolbar .nb-seg:nth-child(1)"
