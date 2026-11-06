@@ -125,8 +125,11 @@ impl HostDriver for Ssh {
     }
 }
 
-/// The login the driver reports in its config, for tests and for the console's account detail.
 impl Ssh {
+    /// The SSH login this driver was configured with, as its tests assert it.
+    ///
+    /// The account detail does not call this: it reads the stored config, which is
+    /// the same value the driver was built from.
     pub fn user(&self) -> &str {
         &self.user
     }

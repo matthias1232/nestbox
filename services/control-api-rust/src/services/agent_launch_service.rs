@@ -248,15 +248,15 @@ printf %s "$3" | base64 -d > "$d/env.sh.new"; mv "$d/env.sh.new" "$d/env.sh"
 if [ -n "${4:-}" ] && command -v python3 >/dev/null 2>&1; then
   printf %s "$4" | base64 -d > "$d/bin/nestbox-proxy-relay.new"
   chmod 755 "$d/bin/nestbox-proxy-relay.new"; mv "$d/bin/nestbox-proxy-relay.new" "$d/bin/nestbox-proxy-relay"
-  printf %s "$5" | base64 -d > "$d/proxy-credential.new"
+  cat > "$d/proxy-credential.new"
   chmod 600 "$d/proxy-credential.new"; mv "$d/proxy-credential.new" "$d/proxy-credential"
-  printf '%s\n' "$6" > "$d/proxy-upstream.new"; mv "$d/proxy-upstream.new" "$d/proxy-upstream"
+  printf '%s\n' "$5" > "$d/proxy-upstream.new"; mv "$d/proxy-upstream.new" "$d/proxy-upstream"
   if ! kill -0 "$(cat "$d/proxy-relay.pid" 2>/dev/null)" 2>/dev/null; then
     python3 "$d/bin/nestbox-proxy-relay" >/dev/null 2>&1 &
     echo $! > "$d/proxy-relay.pid"
   fi
 fi
-shift 6
+shift 5
 for pair in "$@"; do
   printf '%s\n' "${pair#*=}" > "$d/mode/${pair%%=*}"
 done
@@ -419,25 +419,17 @@ fn launcher_with_origin_for(egress_env: &BTreeMap<String, String>, origin: Optio
     LAUNCHER.replace(ORIGIN_MARKER, &block)
 }
 
-/// Install or refresh the launcher, agentctl and environment in a sandbox.
+/// The argv that runs [`INSTALL`], with the mode pairs appended.
 ///
-/// Runs inside the container because only the container knows where the vendor
-/// binaries are and which CA bundle it has; the control plane only supplies the
-/// text. A sandbox that cannot be reached is a 503 rather than a silent success,
-/// so a mode change never claims to have taken effect when it did not.
-///
-/// `credential` and `upstream` are present only for a gateway sandbox: the relay
-/// script, the `Proxy-Authorization` header and the address it dials are written
-/// as files, never as environment variables that a process list or a stored spec
-/// would expose (ADR 0075).
-pub async fn install(
-    ctx: &ServiceContext,
-    sandbox_name: &str,
-    modes: &[(AgentKind, AgentAuthMode)],
+/// Pure so that a test can assert what is *not* in it: the credential is never
+/// an element, because `ps` shows a process's argv to every user of the sandbox
+/// (ADR 0075). It travels on stdin.
+fn install_command(
     egress_env: &BTreeMap<String, String>,
+    modes: &[(AgentKind, AgentAuthMode)],
     credential: Option<&str>,
     upstream: Option<&str>,
-) -> Result<(), ApiError> {
+) -> Vec<String> {
     let engine = base64::engine::general_purpose::STANDARD;
     let mut command = vec![
         "sh".to_string(),
@@ -448,13 +440,47 @@ pub async fn install(
         engine.encode(AGENTCTL),
         engine.encode(render_env_sh(egress_env)),
         credential.map(|_| engine.encode(PROXY_RELAY)).unwrap_or_default(),
-        credential.map(|value| engine.encode(value)).unwrap_or_default(),
         upstream.map(str::to_string).unwrap_or_default(),
     ];
     for (agent, mode) in modes {
         command.push(format!("{}={}", agent.as_str(), mode.as_str()));
     }
-    match ctx.runtime.exec(sandbox_name, &command, 30).await {
+    command
+}
+
+/// Install or refresh the launcher, agentctl and environment in a sandbox.
+///
+/// Runs inside the container because only the container knows where the vendor
+/// binaries are and which CA bundle it has; the control plane only supplies the
+/// text. A sandbox that cannot be reached is a 503 rather than a silent success,
+/// so a mode change never claims to have taken effect when it did not.
+///
+/// `credential` and `upstream` are present only for a gateway sandbox: the relay
+/// script, the `Proxy-Authorization` header and the address it dials are written
+/// as files. The credential reaches the script on stdin, never in its argument
+/// vector, and never as an environment variable that a process list or a stored
+/// spec would expose (ADR 0075).
+pub async fn install(
+    ctx: &ServiceContext,
+    sandbox_name: &str,
+    modes: &[(AgentKind, AgentAuthMode)],
+    egress_env: &BTreeMap<String, String>,
+    credential: Option<&str>,
+    upstream: Option<&str>,
+) -> Result<(), ApiError> {
+    let command = install_command(egress_env, modes, credential, upstream);
+    // The credential is the one value that never becomes an argument: `ps` shows
+    // a process's argv to every user of the box. It arrives on stdin instead,
+    // which the install script writes into its 0600 file (ADR 0075).
+    let result = match credential {
+        Some(value) => {
+            ctx.runtime
+                .exec_with_stdin(sandbox_name, &command, value, 30)
+                .await
+        }
+        None => ctx.runtime.exec(sandbox_name, &command, 30).await,
+    };
+    match result {
         Ok(result) if result.exit_code == Some(0) => Ok(()),
         Ok(result) => Err(ApiError::unavailable(
             ErrorCode::NODE_RUNTIME_UNAVAILABLE,
@@ -775,6 +801,21 @@ mod tests {
         assert!(parses(INSTALL, "install"));
         assert!(parses(WRITE_MODE, "write-mode"));
         assert!(parses(&render_env_sh(&proxy_env()), "env.sh"));
+    }
+
+    #[test]
+    fn the_credential_to_the_proxy_is_not_an_argument() {
+        let credential = "bmVzdGJveDpzZWNyZXQ=";
+        let command = install_command(
+            &proxy_env(),
+            &[(AgentKind::Claude, AgentAuthMode::Gateway)],
+            Some(credential),
+            Some("http://host.openshell.internal:18099"),
+        );
+        assert!(command.iter().all(|part| part != credential));
+        let engine = base64::engine::general_purpose::STANDARD;
+        assert!(command.iter().any(|part| part == &engine.encode(PROXY_RELAY)));
+        assert!(INSTALL.contains("cat > \"$d/proxy-credential.new\""));
     }
 
     #[test]

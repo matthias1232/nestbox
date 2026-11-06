@@ -76,6 +76,26 @@ pub trait RuntimeAdapter: Send + Sync {
         timeout_seconds: u32,
     ) -> Result<ExecResult, RuntimeError>;
 
+    /// Run one command inside a running sandbox with `stdin` on its standard input.
+    ///
+    /// Separate from [`RuntimeAdapter::exec`] because that contract is an
+    /// argument vector with no input. A value that must not be readable from a
+    /// process list — the proxy credential (ADR 0075) — travels here instead.
+    /// A runtime that cannot feed stdin is an error rather than a run with the
+    /// value silently missing.
+    async fn exec_with_stdin(
+        &self,
+        name: &str,
+        command: &[String],
+        stdin: &str,
+        timeout_seconds: u32,
+    ) -> Result<ExecResult, RuntimeError> {
+        let _ = (name, command, stdin, timeout_seconds);
+        Err(RuntimeError::Unavailable(
+            "this runtime cannot feed a command's stdin".to_string(),
+        ))
+    }
+
     /// The last log lines of a served model's container on `node_id`.
     ///
     /// Separate from `logs`, which reads a sandbox: a model server is not a

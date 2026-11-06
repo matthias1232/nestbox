@@ -1285,14 +1285,20 @@ def serve_cluster(
                 continue
             with _CLUSTER_LOCK:
                 _mark_up(cluster_id, install_id)
+            # The member answered, so this request is one row even when the
+            # client is gone: `_relay` can raise on a stream that breaks off, and
+            # a missing row would make that request disappear from the account.
+            status = response.status
+            usage = None
+            model = None
             try:
                 status, usage, model = handler._relay(
                     _MarkedResponse(response, install_id), streaming, live
                 )
             finally:
                 connection.close()
-            row(status, usage, model or model_of(None, parsed_body), outcome.body,
-                outcome.action, outcome.detector, install_id, node)
+                row(status, usage, model or model_of(None, parsed_body), outcome.body,
+                    outcome.action, outcome.detector, install_id, node)
             return
         finally:
             with _CLUSTER_LOCK:
@@ -1741,6 +1747,9 @@ class Handler(BaseHTTPRequestHandler):
     # Set as soon as a status line is on the wire, so the last line of defence
     # knows whether a `500` can still be sent without corrupting the framing.
     _responded = False
+    # The status this request already put on the wire, so the accounting row
+    # still names it when the client breaks off mid-stream.
+    _relayed_status: int | None = None
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - stdlib
         # Path, status, duration. Never headers, never bodies.
@@ -1752,6 +1761,7 @@ class Handler(BaseHTTPRequestHandler):
         body = json.dumps(payload).encode()
         self.send_response(status)
         self._responded = True
+        self._relayed_status = status
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -1795,6 +1805,7 @@ class Handler(BaseHTTPRequestHandler):
     def _handle(self) -> None:
         """Run the pipeline. A bug is a `500`, never a dropped connection."""
         self._responded = False
+        self._relayed_status = None
         try:
             self._pipeline()
         except Exception as exc:  # noqa: BLE001 - last line of defence
@@ -1958,24 +1969,31 @@ class Handler(BaseHTTPRequestHandler):
         live = self._live_ticker(
             config, parsed_body, router, path_upstream, destination
         )
-        status, usage, model = self._forward(
-            base, outcome.body, streaming, authorization, live
-        )
-        latency_ms = int((time.monotonic() - started) * 1000)
+        status: int | None = None
+        usage: dict[str, int | None] | None = None
+        model: str | None = None
+        try:
+            status, usage, model = self._forward(
+                base, outcome.body, streaming, authorization, live
+            )
+        finally:
+            latency_ms = int((time.monotonic() - started) * 1000)
 
-        # 3. Accounting, after the client has its answer.
-        record_row(
-            config,
-            provider=dialect,
-            model=model or model_of(None, parsed_body),
-            endpoint=clean,
-            status=status,
-            latency_ms=latency_ms,
-            usage=usage,
-            content_digest=digest_of(outcome.body),
-            privacy_action=outcome.action,
-            privacy_detector=outcome.detector,
-        )
+            # 3. Accounting, after the client has its answer. In a `finally`,
+            # because a stream that breaks off halfway still made a request:
+            # `status` is what `_relay` sent before the pipe failed.
+            record_row(
+                config,
+                provider=dialect,
+                model=model or model_of(None, parsed_body),
+                endpoint=clean,
+                status=status if status is not None else (self._relayed_status or 499),
+                latency_ms=latency_ms,
+                usage=usage,
+                content_digest=digest_of(outcome.body),
+                privacy_action=outcome.action,
+                privacy_detector=outcome.detector,
+            )
 
     def _live_ticker(
         self,
@@ -2090,6 +2108,7 @@ class Handler(BaseHTTPRequestHandler):
 
         self.send_response(response.status)
         self._responded = True
+        self._relayed_status = response.status
         for name, value in response.getheaders():
             if name.lower() in RESPONSE_DROP:
                 continue

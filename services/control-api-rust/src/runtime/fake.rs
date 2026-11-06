@@ -320,6 +320,27 @@ impl RuntimeAdapter for FakeRuntime {
         })
     }
 
+    async fn exec_with_stdin(
+        &self,
+        name: &str,
+        command: &[String],
+        stdin: &str,
+        _timeout_seconds: u32,
+    ) -> Result<ExecResult, RuntimeError> {
+        let guard = lock(&self.sandboxes);
+        if !guard.contains_key(name) {
+            return Err(RuntimeError::NotFound(name.to_string()));
+        }
+        // The stdin is not echoed: a test that asserts on it already knows what
+        // it sent, and the fake never pretends to write a file.
+        let _ = stdin;
+        Ok(ExecResult {
+            exit_code: Some(0),
+            output: command.join(" "),
+            truncated: false,
+        })
+    }
+
     async fn hardware(&self) -> Result<HardwareReport, RuntimeError> {
         // A small x86 host with no GPU: the shape the appliance VM has.
         Ok(HardwareReport {

@@ -166,6 +166,11 @@ counters are normalised: OpenAI `prompt_tokens`/`completion_tokens`/
 `cache_read_input_tokens`, and Gemini `promptTokenCount`/`candidatesTokenCount`/
 `cachedContentTokenCount` all land in the same four keys.
 
+The row is written in a `finally`, because a stream can break off after the
+provider already answered. Then `status` is the status already on the wire
+(`499` when none was), and `usage`/`model` stay what was parsed before the
+break — the request still appears in the account.
+
 **Model grants, for the router** — `GET /api/v1/internal/accounting/models/<sandbox>`:
 
 ```json

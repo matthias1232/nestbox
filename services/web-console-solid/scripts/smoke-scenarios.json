@@ -1377,7 +1377,7 @@
     "name": "26-gateways",
     "path": "/gateways",
     "wait": 4000,
-    "note": "G06: the list has the hub row with all eight columns, the add wizard walks from 'where it runs' to its review step and shows the literal join line, and the hub detail has the WireGuard facts, the peer table and the three-pattern drawing. Nothing is created: the create endpoint answers 501 until G02 lands it, so the scenario stops on Review and closes the wizard.",
+    "note": "G06: the list has the hub row with all eight columns, the add wizard creates a real gateway named nbt-n8-gw, the created answer carries a one-time join line (no <token> placeholder), the new row appears in the list, and the gateway is deleted again through the API. The hub detail then shows the WireGuard facts, the peer table and the three-pattern drawing. A leftover nbt-n8-gw from an aborted run is deleted before the wizard opens.",
     "steps": [
       {
         "expectText": "Gateways"
@@ -1390,6 +1390,9 @@
       },
       {
         "eval": "(() => { const cells = [...document.querySelectorAll('.gw-table tbody tr:first-child td')]; return cells.length >= 8 && cells[3].textContent.trim().length > 0 && cells[5].textContent.trim().length > 0; })()"
+      },
+      {
+        "eval": "(async () => { const headers = { accept: 'application/json', 'x-nestbox-environment': '{{default}}' }; const r = await fetch('/api/v1/network-gateways', { headers }); if (!r.ok) return `the list answered ${r.status}`; const answer = await r.json(); const rows = Array.isArray(answer) ? answer : answer.items || []; for (const row of rows.filter((item) => item.name === 'nbt-n8-gw')) { const d = await fetch(`/api/v1/network-gateways/${row.id}`, { method: 'DELETE', headers: { ...headers, 'x-csrf-token': window.__nestboxCsrf || '' } }); if (d.status !== 204 && d.status !== 200) return `a leftover nbt-n8-gw could not be deleted: ${d.status}`; } return true; })()"
       },
       {
         "click": ".page-head button.primary"
@@ -1425,7 +1428,7 @@
         "click": ".gw-wizard-box input[placeholder='berlin']"
       },
       {
-        "type": "smoke-gw"
+        "type": "nbt-n8-gw"
       },
       {
         "eval": "(() => { const select = document.querySelector('.gw-wizard-box select'); if (!select) return false; const option = [...select.options].find((item) => item.value); if (!option) return false; select.value = option.value; select.dispatchEvent(new Event('change', { bubbles: true })); return true; })()"
@@ -1458,10 +1461,49 @@
         "eval": "(() => { const line = document.querySelector('.gw-one-liner'); return !!line && line.textContent.includes('/api/v1/join/') && line.textContent.includes('<token>'); })()"
       },
       {
-        "click": ".gw-wizard-head button.ghost"
+        "click": ".wizard-footer button.primary"
       },
       {
-        "wait": 400
+        "waitEval": {
+          "expr": "(() => { const box = document.querySelector('.gw-created'); if (!box) return 'the wizard did not show a created gateway'; const line = document.querySelector('.gw-created .gw-one-liner'); if (!line) return 'the created gateway has no join line'; const text = line.textContent; if (!text.includes('/api/v1/join/')) return `the join line has no join path: ${text}`; if (text.includes('<token>')) return 'the join line still carries the placeholder instead of its token'; return true; })()",
+          "timeout": 20000
+        }
+      },
+      {
+        "waitEval": {
+          "expr": "(async () => { const headers = { accept: 'application/json', 'x-nestbox-environment': '{{default}}' }; const r = await fetch('/api/v1/network-gateways', { headers }); if (!r.ok) return `the list answered ${r.status}`; const answer = await r.json(); const rows = Array.isArray(answer) ? answer : answer.items || []; const mine = rows.find((row) => row.name === 'nbt-n8-gw'); if (!mine) return `nbt-n8-gw is not in the list: ${rows.map((row) => row.name).join(', ')}`; window.__n8Gateway = mine.id; return true; })()",
+          "timeout": 15000
+        }
+      },
+      {
+        "waitEval": {
+          "expr": "(() => [...document.querySelectorAll('.gw-table tbody tr')].some((row) => row.textContent.includes('nbt-n8-gw')))()",
+          "timeout": 15000
+        }
+      },
+      {
+        "eval": "(async () => { const id = window.__n8Gateway; if (!id) return 'the created id was not captured'; const r = await fetch(`/api/v1/network-gateways/${id}`, { method: 'DELETE', headers: { accept: 'application/json', 'x-csrf-token': window.__nestboxCsrf || '', 'x-nestbox-environment': '{{default}}' } }); if (r.status !== 204 && r.status !== 200) return `the delete answered ${r.status}: ${await r.text()}`; return true; })()"
+      },
+      {
+        "waitEval": {
+          "expr": "(async () => { const headers = { accept: 'application/json', 'x-nestbox-environment': '{{default}}' }; const r = await fetch('/api/v1/network-gateways', { headers }); if (!r.ok) return `the list answered ${r.status}`; const answer = await r.json(); const rows = Array.isArray(answer) ? answer : answer.items || []; return rows.some((row) => row.name === 'nbt-n8-gw') ? 'nbt-n8-gw is still in the list after the delete' : true; })()",
+          "timeout": 15000
+        }
+      },
+      {
+        "click": ".page-head button.secondary"
+      },
+      {
+        "waitEval": {
+          "expr": "(() => ![...document.querySelectorAll('.gw-table tbody tr')].some((row) => row.textContent.includes('nbt-n8-gw')))()",
+          "timeout": 15000
+        }
+      },
+      {
+        "click": ".gw-created button.secondary"
+      },
+      {
+        "wait": 600
       },
       {
         "click": ".gw-name"
