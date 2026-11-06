@@ -16,6 +16,7 @@ centers, tokens or budgets: `services/provision_service.rs` decides those.
 | `digitalocean.rs` | DigitalOcean: `user_data` carries the join command (unit tested, not run live) |
 | `vultr.rs` | Vultr: base64 `user_data` (unit tested, not run live) |
 | `proxmox.rs` | Proxmox VE: clone a template, give it an address, start it, run the join command through the QEMU guest agent |
+| `ssh.rs` | A machine the operator already has, reached over SSH: no account with anyone. Adopts the configured `{address, port, user}` as one pseudo type `existing`, reports reachability with a TCP probe, and refuses both create-a-machine and delete because neither is its job (ADR 0072) |
 
 ## Rules
 
@@ -23,5 +24,6 @@ centers, tokens or budgets: `services/provision_service.rs` decides those.
 2. Every network call has a timeout; a provider that does not answer is an error, not a hang.
 3. Prices are what the provider publishes, in thousandths of a currency unit per hour, and a
    driver that cannot price a type says so (`None`) instead of guessing.
-4. Not provided: AWS, GCP, NVIDIA Brev, and a generic SSH driver. A machine from any other host joins with the one-line command
-   or the cloud-init text the console shows.
+4. Not provided: AWS, GCP and NVIDIA Brev. A machine from any other host uses the `ssh` driver, which
+   needs no account: it adopts the machine the operator names and the one-line command or the
+   cloud-init text the console shows turns it into a node. It creates and deletes nothing.

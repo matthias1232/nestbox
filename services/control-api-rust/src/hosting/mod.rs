@@ -3,6 +3,7 @@
 pub mod digitalocean;
 pub mod hetzner;
 pub mod proxmox;
+pub mod ssh;
 pub mod vultr;
 
 use async_trait::async_trait;
@@ -100,12 +101,14 @@ pub fn driver_for(kind: &str, config: &serde_json::Value, secret: &str) -> Resul
             secret,
             config.get("os_id").and_then(|v| v.as_u64()).unwrap_or(2284),
         ))),
-        other => Err(HostError::Invalid(format!("There is no driver for '{other}'. Supported: hetzner, digitalocean, vultr, proxmox."))),
+        // No account with anyone: the operator's machine is the provider (ADR 0072).
+        "ssh" => Ok(Box::new(ssh::Ssh::from_config(config)?)),
+        other => Err(HostError::Invalid(format!("There is no driver for '{other}'. Supported: hetzner, digitalocean, vultr, proxmox, ssh."))),
     }
 }
 
-/// Providers a console can offer.
-pub const KINDS: [&str; 4] = ["hetzner", "digitalocean", "vultr", "proxmox"];
+/// Providers a console can offer. `ssh` is the one that needs no account.
+pub const KINDS: [&str; 5] = ["hetzner", "digitalocean", "vultr", "proxmox", "ssh"];
 
 #[cfg(test)]
 mod tests {

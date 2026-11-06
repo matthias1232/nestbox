@@ -87,6 +87,9 @@ pub struct FakeRuntime {
     forwards: Mutex<BTreeMap<String, (Vec<ForwardRequest>, Vec<String>)>>,
     credentials: Mutex<BTreeMap<String, Vec<SshCredential>>>,
     resource_changes: Mutex<Vec<(String, Option<i64>, Option<i64>, Option<f64>, Option<i64>, Option<i64>)>>,
+    /// Scripts the control plane sent over SSH, with the jump host it chose, so a test can
+    /// prove the path came from the node's `ssh_path` (ADR 0072).
+    remote_ssh_runs: Mutex<Vec<crate::domain::runtime::RemoteSshRun>>,
     terminal: Arc<FakeTerminalState>,
 }
 
@@ -109,6 +112,11 @@ impl FakeRuntime {
 
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Every SSH run asked for, in order, so a test can assert the host and the jump host.
+    pub fn remote_ssh_runs(&self) -> Vec<crate::domain::runtime::RemoteSshRun> {
+        lock(&self.remote_ssh_runs).clone()
     }
 
     /// Every live resource change asked for, in order.
@@ -202,6 +210,19 @@ impl RuntimeAdapter for FakeRuntime {
 
     async fn health(&self) -> Result<(), RuntimeError> {
         Ok(())
+    }
+
+    /// Record an SSH run and report success, like a reachable machine that accepted the script.
+    async fn remote_ssh_run(
+        &self,
+        request: crate::domain::runtime::RemoteSshRun,
+    ) -> Result<crate::domain::runtime::ExecResult, RuntimeError> {
+        lock(&self.remote_ssh_runs).push(request);
+        Ok(crate::domain::runtime::ExecResult {
+            exit_code: Some(0),
+            output: String::new(),
+            truncated: false,
+        })
     }
 
     async fn create(&self, spec: SandboxSpec) -> Result<RuntimeFacts, RuntimeError> {

@@ -352,6 +352,7 @@ impl RuntimeAdapter for HttpRunner {
             "user": request.user,
             "password": request.password,
             "private_key": request.private_key,
+            "jump": request.jump,
             "script": request.script,
             "env": request.env,
             "timeout_seconds": request.timeout_seconds,

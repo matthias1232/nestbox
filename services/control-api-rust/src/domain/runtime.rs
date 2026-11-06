@@ -109,9 +109,29 @@ pub struct SandboxSpec {
     pub cpu_shares: Option<i64>,
 }
 
+/// A host an SSH connection reaches the target through (ADR 0072, section 3).
+///
+/// The control plane's runner speaks SSH; a node behind a gateway or on a LAN is reached by
+/// asking the gateway to open the next hop (`ssh -J`). The jump has its own login and key
+/// because a gateway is a machine with its own admin key, not a relay that shares one.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SshJump {
+    /// Host or IP of the jump host.
+    pub host: String,
+    /// SSH port on the jump host.
+    pub port: u16,
+    /// The login on the jump host; `nestbox-admin` for a node.
+    pub user: String,
+    /// Private key text for the jump host, when it has its own key. `None` lets the runner use
+    /// its default identity.
+    pub private_key: Option<String>,
+}
+
 /// A script run over SSH on a machine that is not a node yet.
 ///
-/// The credentials are used once, for this call, and are never stored (ADR 0057).
+/// The credentials are used once, for this call, and are never stored (ADR 0057). A stored
+/// node key is resolved from the vault by the service layer and arrives here as `private_key`,
+/// so this type never carries a locator and never writes one to a log.
 /// There is deliberately no `Debug`, so a password cannot end up in a log line.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RemoteSshRun {
@@ -125,6 +145,8 @@ pub struct RemoteSshRun {
     pub password: Option<String>,
     /// Private key text, when no password is given.
     pub private_key: Option<String>,
+    /// The host to reach the target through, when a direct path is not reachable.
+    pub jump: Option<SshJump>,
     /// The shell script, sent on stdin to `sh -s`.
     pub script: String,
     /// Environment for the script.

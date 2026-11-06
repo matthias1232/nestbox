@@ -215,13 +215,13 @@ every terminal and every desktop of this runner.
 | `app/inventory.py` | Runs the probe and parses its sections |
 | `app/inventory.sh` | The fixed probe script, executed inside the container |
 | `app/terminal.py` | The browser terminal: node token, PTY pump, resize, idle close, and the tmux probe that decides between a durable tab and a plain shell (a positive answer is remembered per container, a negative one is asked again on the next attach, so one failed probe can never make a container lie for the life of the process). `PtySocket.close` shuts the socket down before closing it so the pump's reader thread returns instead of holding a thread-pool slot; a worker's outcome is retrieved with a done-callback, and a browser that left during a write ends the session as `user` |
-| `app/remote_ssh.py` | `POST /v1/remote/ssh-run`: one script over SSH on a machine that is not a node yet, credentials used once |
+| `app/remote_ssh.py` | `POST /v1/remote/ssh-run`: one script over SSH on a machine that is not a node yet, credentials used once. An optional `jump` host opens the next hop as an asyncssh tunnel (ADR 0072); the jump has its own login and key, and both connections are closed after the run |
 | `app/backups.py` | Backups of a persistent root as a verified tar.gz, plus the root operations the control plane asks the node for: `du` and `find` for measuring and change checks, and `purge_root` for `POST /v1/roots/purge` when a sandbox delete asked for the files. Every root path is checked against `NESTBOX_PERSISTENT_BASE`; a purge is idempotent |
 | `tests/test_backups.py` | The archive round trip and its refusals, the measuring and change checks, and that a purge removes the marker, a second purge is a no-op, and a path outside the base is refused |
 | `tests/test_terminal.py` | The pump and the frame rules, without FastAPI and without Docker (`python3 -m unittest discover -s tests -t .`); the tmux probe too: a positive answer is remembered, a probe that could not run is asked again, an image without tmux is asked each time |
 | `tests/test_ca_mounts.py` | Which egress modes get the CA and the bundle, and what the bundle contains |
 | `tests/test_vnc.py` | The view-only RFB filter: what passes, what is dropped, what makes the stream close |
-| `tests/test_remote_ssh.py` | `env_prefix` quoting and which environment keys are refused, without a machine to reach |
+| `tests/test_remote_ssh.py` | `env_prefix` quoting and which environment keys are refused, without a machine to reach; and the jump host: which host is dialled first, which key each hop gets, that the jump is the tunnel, and that a failure answers the error type only |
 | `tests/test_model_publish.py` | The model publish port: which range a joined node publishes in, the first free port, and the address read back from a running container |
 | `app/telemetry_shipper.py` | Reads the egress proxy's JSON access log from its container output and posts it as batches; the field map is pure, including the `would_deny` verdict |
 | `tests/test_terminal.py` | The pump and the frame rules, without FastAPI and without Docker (`python3 -m unittest discover -s tests -t .`); the tmux probe too: a positive answer is remembered, a probe that could not run is asked again, an image without tmux is asked each time |
@@ -274,4 +274,6 @@ nothing an operator can observe except how long the next search takes.
 credentials arrive with the request and are used once. The host key is not checked, on purpose —
 a first contact has no trusted key, and what is trusted afterwards is the WireGuard key the new
 node answers on its overlay address. `env_prefix` single-quotes every value and refuses a key
-that is not a shell name, and no password, key or environment ever reaches a log line.
+that is not a shell name, and no password, key or environment ever reaches a log line. A
+`jump` host is a second connection, not a shell command: the target is dialled through it with
+asyncssh's tunnel support, and the gateway's own key opens the gateway.

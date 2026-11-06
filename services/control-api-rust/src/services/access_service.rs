@@ -129,6 +129,17 @@ fn generate(comment: &str) -> Result<KeyMaterial, ApiError> {
     })
 }
 
+/// Generate an Ed25519 pair for a caller outside this module.
+///
+/// A joined node's admin key is the same kind of key as a sandbox's, so it is made by the same
+/// function rather than by a second copy of the OpenSSH rendering (ADR 0072, section 3). The
+/// caller gets the public half, the private half and the fingerprint; where the private half is
+/// kept is the caller's decision.
+pub(crate) fn generate_pair(comment: &str) -> Result<(String, String, String), ApiError> {
+    let material = generate(comment)?;
+    Ok((material.public_key, material.private_pem, material.fingerprint))
+}
+
 /// The file a sandbox's private key lives in.
 fn key_path(secret_dir: &Path, sandbox_id: Uuid) -> PathBuf {
     secret_dir.join(SSH_SUBDIR).join(format!("{sandbox_id}.key"))

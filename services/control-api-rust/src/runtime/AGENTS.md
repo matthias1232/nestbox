@@ -37,6 +37,18 @@ Implement `RuntimeAdapter`, add it to the construction in `main.rs`, and say in
 the module docs which guarantees it does *not* provide. A fake that quietly
 satisfies more than the real thing hides bugs.
 
+## SSH to a machine that is not a sandbox
+
+`remote_ssh_run` is the runner's one outward door (ADR 0057): a script, an
+environment, and one credential that is used for that call only. The control
+plane never speaks SSH itself, so the credentials live in one request and in
+nothing else. `RemoteSshRun.jump` adds a second hop for a node behind its gateway
+(ADR 0072); the gateway has its own login and key, so the jump is not a relay
+that shares the target's credential. `router.rs` hands the request to the local
+runner, which is the only one allowed to reach outside the overlay; the service
+layer decides whether the path is direct or through a jump before the request is
+built.
+
 ## Hardware and builds
 
 `hardware()` returns the runner host's raw `/proc/cpuinfo`, `/proc/meminfo`,
