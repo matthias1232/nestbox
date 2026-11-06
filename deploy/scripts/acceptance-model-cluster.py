@@ -25,8 +25,9 @@ exactly that, with upstreams it owns:
    at that endpoint, and an install can only be created by installing a model on
    a node. The script therefore plants two throw-away nodes, two installs of an
    existing model and their two provider profiles (status `reachable`) with SQL,
-   and records their ids so it can delete them again. Every endpoint is written
-   the way a real installation writes it: `http://127.0.0.1:<port>/v1`. Everything
+   and records their ids so it can delete them again; step 7 plants a third the
+   same way. Every endpoint is written the way a real installation writes it:
+   `http://127.0.0.1:<port>/v1`. Everything
    it plants is named `acc-<tag>` where `<tag>` is six random hex characters.
 3. It creates the cluster **through the API** (`POST /model-clusters`, strategy
    `round_robin`, the two installs as members) and reads it back: two members,
@@ -48,7 +49,13 @@ exactly that, with upstreams it owns:
 6. The stub is started again. Within 60 s a request must be served by it again,
    with no probe and no operator: a failed member sits out 30 s and then gets
    one trial.
-7. The cluster and the grant are removed through the API, and every planted row
+7. A third member is added through the API and the first two are stopped. The
+   sandbox route must still answer 200 from the third, one accounting row per
+   request, and the row must name the member that served it. After both dead
+   members have failed their one attempt they sit out, so the next request
+   reaches the survivor without touching them again. This is the case the review
+   asked for; it also proves that failover retries do not multiply the rows.
+8. The cluster and the grant are removed through the API, and every planted row
    and process is deleted. Cleanup also runs when a check failed.
 
 Every check prints ``ok <name>: <message>``, ``WARN <name>: <message>`` or
@@ -449,6 +456,30 @@ def check_stubs() -> str:
     return f"two stubs answer inside {PROXY_CONTAINER} on ports {ports[0]} and {ports[1]}"
 
 
+def plant_member(letter: str, port: int, tag: str, model: str) -> tuple[str, str, str]:
+    """Insert one throw-away node, its install and its provider profile.
+
+    A member is a `model_installs` row whose provider profile points at a stub,
+    and an install needs the node it lives on; so the three rows go in together,
+    in one transaction, written the way a real installation writes them. The ids
+    come back so the caller can record them for cleanup.
+    """
+    node_id, install_id, profile_id = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+    psql(
+        "BEGIN;\n"
+        "INSERT INTO nodes (id, name, display_name, kind, environment_id) VALUES "
+        f"('{node_id}', 'acc-{tag}-{letter}', 'acceptance stub {letter}', 'local', '{ENVIRONMENT}');\n"
+        "INSERT INTO model_installs (id, environment_id, model_key, node_id, state, installed_version) VALUES "
+        f"('{install_id}', '{ENVIRONMENT}', '{model}', '{node_id}', 'installed', 'acceptance');\n"
+        "INSERT INTO provider_profiles (id, environment_id, name, kind, endpoint, model, status, node_id, model_install_id) VALUES "
+        f"('{profile_id}', '{ENVIRONMENT}', 'acc-{tag}-{letter}', 'openai_compatible', "
+        f"'http://127.0.0.1:{port}/v1', '{model}', 'reachable', '{node_id}', '{install_id}');\n"
+        f"UPDATE model_installs SET provider_profile_id = '{profile_id}' WHERE id = '{install_id}';\n"
+        "COMMIT;\n"
+    )
+    return node_id, install_id, profile_id
+
+
 def plant_members() -> str:
     """Check 4: two throw-away nodes, installs and provider profiles point at the stubs."""
     tag = str(RUN["tag"])
@@ -460,29 +491,12 @@ def plant_members() -> str:
         "ORDER BY environment_id IS NULL, key LIMIT 1;\n"
     )
     assert model, "the catalogue holds no model, so a cluster cannot be made of installs"
-    rows: list[str] = ["BEGIN;"]
     nodes, installs, profiles = [], [], []
     for letter, port in zip("ab", ports):
-        node_id, install_id, profile_id = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+        node_id, install_id, profile_id = plant_member(letter, port, tag, model)
         nodes.append(node_id)
         installs.append(install_id)
         profiles.append(profile_id)
-        rows.append(
-            "INSERT INTO nodes (id, name, display_name, kind, environment_id) VALUES "
-            f"('{node_id}', 'acc-{tag}-{letter}', 'acceptance stub {letter}', 'local', '{ENVIRONMENT}');"
-        )
-        rows.append(
-            "INSERT INTO model_installs (id, environment_id, model_key, node_id, state, installed_version) VALUES "
-            f"('{install_id}', '{ENVIRONMENT}', '{model}', '{node_id}', 'installed', 'acceptance');"
-        )
-        rows.append(
-            "INSERT INTO provider_profiles (id, environment_id, name, kind, endpoint, model, status, node_id, model_install_id) VALUES "
-            f"('{profile_id}', '{ENVIRONMENT}', 'acc-{tag}-{letter}', 'openai_compatible', "
-            f"'http://127.0.0.1:{port}/v1', '{model}', 'reachable', '{node_id}', '{install_id}');"
-        )
-        rows.append(f"UPDATE model_installs SET provider_profile_id = '{profile_id}' WHERE id = '{install_id}';")
-    rows.append("COMMIT;")
-    psql("\n".join(rows) + "\n")
     RUN["nodes"], RUN["installs"], RUN["profiles"], RUN["model"] = nodes, installs, profiles, model
     return f"two members of {model} on acc-{tag}-a and acc-{tag}-b, both reachable"
 
@@ -719,6 +733,26 @@ def wait_rows(expected: int, seconds: int = 30) -> int:
     return seen
 
 
+def newest_row() -> tuple[int, dict]:
+    """The status and detail of the newest accounting row this run wrote.
+
+    The proxy posts a row after its client has the answer, so a caller reads this
+    only once `wait_rows` has seen the row. `detail->>'attempted'` is the list of
+    members the request tried, in order, which is what proves a retry and what
+    proves a member sat out.
+    """
+    answer = psql(
+        "SELECT status, detail::text FROM accounting_requests "
+        f"WHERE environment_id = '{ENVIRONMENT}' AND sandbox_id = '{RUN['sandbox_id']}' "
+        f"AND detail->>'cluster_id' = '{RUN['cluster_id']}' "
+        "ORDER BY created_at DESC LIMIT 1;"
+    )
+    assert answer, "the request wrote no accounting row"
+    status, _, detail = answer.partition("|")
+    assert status.strip().isdigit() and detail.strip(), f"unreadable row: {short(answer)}"
+    return int(status), json.loads(detail)
+
+
 def check_ten_requests() -> str:
     """Check 7: ten requests all answer, both members answer, one row each.
 
@@ -794,6 +828,93 @@ def check_recovery() -> str:
     raise AssertionError(f"the restarted member did not serve within 60 s: {short(last)}")
 
 
+def check_three_members_two_dead() -> str:
+    """Check 10: with three members and two dead, the route still answers from the third.
+
+    The case the review asked for. The cluster grows a third member through the
+    API, and the stubs behind the first two are stopped, so only the third can
+    answer. Every request must be one answer, one accounting row and name the
+    member that served it; and once both dead members have failed their one
+    attempt they sit out, so the next request reaches the survivor without
+    touching them again. That is also what proves a retry does not write a row.
+    """
+    tag = str(RUN["tag"])
+    cluster_id = str(RUN["cluster_id"])
+    dead = list(RUN["installs"])
+    ports = [int(port) for port in RUN["ports"]]
+    model = str(RUN["model"])
+    assert len(dead) == 2 and len(ports) == 2, "checks 3 and 4 never planted the first two members"
+
+    port = free_loopback_port()
+    while port in ports:
+        port = free_loopback_port()
+    # Record the port before the stub starts, so cleanup finds it whatever happens.
+    RUN["ports"] = ports + [port]
+    marker = f"acc-{tag}-c"
+    start_stub(port, marker)
+    node_id, install_id, profile_id = plant_member("c", port, tag, model)
+    RUN["nodes"] = list(RUN["nodes"]) + [node_id]
+    RUN["installs"] = dead + [install_id]
+    RUN["profiles"] = list(RUN["profiles"]) + [profile_id]
+    status, payload = api(
+        f"/model-clusters/{cluster_id}/members",
+        "POST",
+        {"install_id": install_id, "weight": 1},
+    )
+    expect(status, {200}, payload, "add the third member")
+    members = payload.get("members") if isinstance(payload, dict) else None
+    assert isinstance(members, list) and len(members) == 3, f"{len(members or [])} member(s) after the add, wanted 3"
+
+    # The proxy caches a cluster view for 10 s; until it expires the proxy does
+    # not know the third member, so let it expire before the other two go.
+    time.sleep(12)
+    for letter, index in (("a", 0), ("b", 1)):
+        stop_stub(ports[index], f"acc-{tag}-{letter}")
+        assert stub_down(ports[index]), f"stub {letter} is still answering, so nothing was stopped"
+
+    # Round robin's position is unknown here, so it may take three requests
+    # before both dead members have been handed out once. Each one must end on
+    # the survivor, as one answer and one row.
+    tried_both = False
+    for _ in range(4):
+        time.sleep(1.0)
+        before = rows_for_cluster()
+        answer = send(1)[0]
+        assert answer.get("status") == 200, f"the router answered {short(answer)}"
+        assert str(answer.get("member")) == install_id, f"the answer came from {short(answer.get('member'))}, wanted {install_id}"
+        assert str(answer.get("served_by")) == marker, f"stub {short(answer.get('served_by'))} served, wanted {marker}"
+        written = wait_rows(before + 1) - before
+        assert written == 1, f"{written} accounting rows for one request"
+        row_status, detail = newest_row()
+        assert row_status == 200, f"the row says HTTP {row_status}"
+        assert str(detail.get("install_id")) == install_id, f"the row names {short(detail.get('install_id'))}"
+        assert str(detail.get("node")) == marker, f"the row names node {short(detail.get('node'))}"
+        attempted = [str(value) for value in (detail.get("attempted") or [])]
+        assert attempted[-1:] == [install_id], f"the request ended on {short(attempted)}, wanted the survivor"
+        if set(dead) <= set(attempted):
+            tried_both = True
+            break
+    assert tried_both, "no request tried both dead members, so their sit-out is unproven"
+
+    # Both dead members sit out now: the next request is a single attempt, and
+    # it is still one row. That is what "they sit out afterwards" means.
+    time.sleep(1.0)
+    before = rows_for_cluster()
+    answer = send(1)[0]
+    assert answer.get("status") == 200, f"the router answered {short(answer)}"
+    assert str(answer.get("member")) == install_id, f"the answer came from {short(answer.get('member'))}"
+    written = wait_rows(before + 1) - before
+    assert written == 1, f"{written} accounting rows for the request after the sit-out"
+    row_status, detail = newest_row()
+    assert row_status == 200, f"the row says HTTP {row_status}"
+    attempted = [str(value) for value in (detail.get("attempted") or [])]
+    assert attempted == [install_id], f"the request tried {short(attempted)}, wanted only the survivor"
+    return (
+        f"3 members, 2 dead: the route answered 200 from {marker} every time, one row per request, "
+        f"and the dead members sat out (attempted {short(attempted)})"
+    )
+
+
 def cleanup() -> str:
     """Check 90: remove everything the run created and prove nothing is left."""
     tag = str(RUN["tag"])
@@ -802,7 +923,7 @@ def cleanup() -> str:
         return "nothing was created"
     # Stop the stubs first: no request should reach a row that is about to go.
     ports = [int(port) for port in RUN["ports"]]
-    for port, letter in zip(ports, "ab"):
+    for port, letter in zip(ports, "abc"):
         stop_stub(port, f"acc-{tag}-{letter}")
         remove_stub_file(f"acc-{tag}-{letter}")
     # The grant first: a cluster whose profile is still granted is refused with
@@ -855,9 +976,9 @@ def cleanup() -> str:
     assert counts == [0] * len(probes), f"leftovers after cleanup: clusters/nodes/profiles/installs/grant = {counts}"
     alive = [port for port in ports if not stub_down(port)]
     assert not alive, f"stub(s) still answering on {alive}"
-    left_files = [f"acc-{tag}-{letter}" for letter in "ab" if not stub_file_gone(f"acc-{tag}-{letter}")]
+    left_files = [f"acc-{tag}-{letter}" for letter in "abc" if not stub_file_gone(f"acc-{tag}-{letter}")]
     assert not left_files, f"stub program(s) still in the container: {left_files}"
-    return "cluster, installs, profiles, nodes and both stubs are gone"
+    return "cluster, installs, profiles, nodes and every stub are gone"
 
 
 # ---------------------------------------------------------------------------
@@ -917,6 +1038,7 @@ def main() -> int:
         ("07-ten-requests", check_ten_requests),
         ("08-failover", check_failover),
         ("09-recovery", check_recovery),
+        ("10-three-members-two-dead", check_three_members_two_dead),
     ]
     started = time.time()
     try:
