@@ -1999,10 +1999,10 @@ fn gateway_public_key(config: &Config, gateway: &NetworkGateway) -> Option<Strin
 
 /// The first host address of a gateway's `/24` that is not its own, a node's or a peer's.
 fn next_client_address(gateway: &NetworkGateway, used: &[String]) -> Result<String, ApiError> {
-    let prefix = gateway
-        .overlay_cidr
-        .trim_end_matches("/24")
-        .trim_end_matches(".0");
+    // `prefix_of` rather than `trim_end_matches`: stripping ".0" from "10.77.0.0/24" removes
+    // both zeroes and hands out addresses outside the gateway's `/24`.
+    let prefix = node_join_service::prefix_of(&gateway.overlay_cidr)
+        .ok_or_else(|| ApiError::internal("a gateway network is malformed"))?;
     let used: std::collections::HashSet<&str> = used.iter().map(String::as_str).collect();
     for host in 2..=254u8 {
         let candidate = format!("{prefix}.{host}");
@@ -2014,6 +2014,44 @@ fn next_client_address(gateway: &NetworkGateway, used: &[String]) -> Result<Stri
         ErrorCode::CONFLICT,
         "This gateway has no free address for another client profile.",
     ))
+}
+
+/// Every address a hub's `/24` holds, across every data center.
+///
+/// The hub is one physical overlay shared by all data centers, and `clients.conf` is one file
+/// for all of them; an address handed out in one data center must not be handed out again in
+/// another, or two profiles would claim the same `/32`. A gateway's own `/24` stays inside its
+/// data center.
+async fn hub_addresses_in_use(
+    ctx: &ServiceContext,
+    current: &mut TenantScope<'_>,
+    prefix: &str,
+) -> Result<Vec<String>, ApiError> {
+    let environment_id = current.environment_id();
+    let mut taken = store::addresses_in_use(current.connection(), environment_id, prefix)
+        .await
+        .map_err(ApiError::from)?;
+    let environments: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM environments ORDER BY created_at, id")
+            .fetch_all(&ctx.pool)
+            .await
+            .map_err(db)?;
+    for other_id in environments {
+        if other_id == environment_id {
+            continue;
+        }
+        let mut other = TenantScope::begin(&ctx.pool, other_id)
+            .await
+            .map_err(ApiError::from)?;
+        let more = store::addresses_in_use(other.connection(), other_id, prefix)
+            .await
+            .map_err(ApiError::from)?;
+        other.commit().await.map_err(ApiError::from)?;
+        taken.nodes.extend(more.nodes);
+        taken.clients.extend(more.clients);
+        taken.moves.extend(more.moves);
+    }
+    Ok(taken.all())
 }
 
 /// The `wg-quick` file one person imports. The private key is written here and nowhere else.
@@ -2401,10 +2439,17 @@ pub async fn create_client_peer(
     let prefix = node_join_service::prefix_of(&gateway.overlay_cidr)
         .ok_or_else(|| ApiError::internal("a gateway network is malformed"))?;
     let environment_id = scope.environment_id();
-    let taken = store::addresses_in_use(scope.connection(), environment_id, &prefix)
-        .await
-        .map_err(ApiError::from)?;
-    let overlay_ip = next_client_address(&gateway, &taken.all())?;
+    let used = if gateway.name == "hub" {
+        // The hub is the same overlay in every data center and its `clients.conf` is one file
+        // for all of them, so an address used in another data center is used here too.
+        hub_addresses_in_use(ctx, &mut scope, &prefix).await?
+    } else {
+        let taken = store::addresses_in_use(scope.connection(), environment_id, &prefix)
+            .await
+            .map_err(ApiError::from)?;
+        taken.all()
+    };
+    let overlay_ip = next_client_address(&gateway, &used)?;
     let (private_key, public_key) = wireguard_keypair();
     let expires_at = Utc::now() + Duration::days(days);
     let peer = store::insert_client_peer(
@@ -2865,12 +2910,18 @@ mod tests {
                 maps: Vec::new(),
             },
         ]);
-        assert!(text.contains("berlin-laptop"), "first data center dropped: {text}");
+        assert!(
+            text.contains("berlin-laptop"),
+            "first data center dropped: {text}"
+        );
         assert!(
             text.contains("10.77.1.9/32"),
             "first data center's profile dropped: {text}"
         );
-        assert!(text.contains("zurich-laptop"), "second data center missing: {text}");
+        assert!(
+            text.contains("zurich-laptop"),
+            "second data center missing: {text}"
+        );
         assert!(
             text.contains("10.77.2.9/32"),
             "second data center's profile missing: {text}"
@@ -2897,6 +2948,35 @@ mod tests {
             "10.77.7.3".to_string(),
         ];
         assert_eq!(next_client_address(&gateway, &used).expect("free"), "10.77.7.4");
+    }
+
+    #[test]
+    fn a_hub_profile_skips_an_address_another_data_center_already_holds() {
+        // The hub is one overlay for every data center, so the used list is the union over
+        // them; this pins the allocator's side of that rule.
+        let hub = NetworkGateway {
+            name: "hub".into(),
+            overlay_cidr: "10.77.0.0/24".into(),
+            overlay_ip: "10.77.0.1".into(),
+            ..gateway("hub", None)
+        };
+        let used = vec!["10.77.0.2".to_string()];
+        assert_eq!(next_client_address(&hub, &used).expect("free"), "10.77.0.3");
+    }
+
+    #[test]
+    fn a_client_address_stays_inside_its_own_slash_24() {
+        // A prefix that ends in ".10.0" used to lose both trailing zeroes with
+        // `trim_end_matches(".0")`, handing out 10.77.1.x from a 10.77.10.0/24.
+        let gateway = NetworkGateway {
+            overlay_cidr: "10.77.10.0/24".into(),
+            overlay_ip: "10.77.10.1".into(),
+            ..gateway("berlin", None)
+        };
+        assert_eq!(
+            next_client_address(&gateway, &[]).expect("free"),
+            "10.77.10.2"
+        );
     }
 
     #[test]

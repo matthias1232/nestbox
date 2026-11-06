@@ -166,7 +166,10 @@ chain is introduced.
   interface through `<overlay dir>/clients.conf`, which the control plane
   writes; that file belongs to the installation, while a hub row exists per data
   center, so it is rendered from every data center in one pass. Writing only the
-  caller's data center erased the others' profiles.
+  caller's data center erased the others' profiles. For the same reason a hub
+  profile's address is allocated against every data center's rows, not only its
+  own: the hub's `/24` is one network, so one address must not be handed out
+  twice.
 * **Moving a node to another gateway** is a job: new key material for the
   tunnel, the node's sync timer applies it, the control API waits for the
   handshake, then removes the old peer. A handshake that does not arrive within
