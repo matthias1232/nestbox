@@ -3004,6 +3004,12 @@ pub async fn update_image(
         tracing::warn!(sandbox = %sandbox.name, error = %error, "remove before the image update failed; continuing");
     }
     crate::services::builder_service::recreate_in_place(ctx, principal, id).await?;
+    // A recreated gateway sandbox starts from the base policy until the compiled
+    // one is pushed; without the relay hop for the proxy name its Chrome cannot
+    // resolve the proxy at all. Best effort: the sandbox is already running.
+    if let Err(error) = crate::services::policy_service::sync_openshell_policies(ctx).await {
+        tracing::warn!(sandbox = %sandbox.name, code = error.code.0, "the policy push after an image update failed");
+    }
 
     let mut scope = TenantScope::begin_for(&ctx.pool, principal)
         .await
@@ -3426,7 +3432,9 @@ pub async fn rotate_proxy_credential(
         environment_id,
         None,
         &name,
-        "proxy_credential",
+        // `stored_secrets.kind` allows api_key, token and password only; the
+        // credential is a bearer token (ADR 0075).
+        "token",
         &header,
     )
     .await?;
