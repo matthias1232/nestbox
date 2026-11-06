@@ -64,3 +64,83 @@ up or down with load.
 
 If inference moves to a gateway that does its own upstream selection, the proxy's picker
 is removed and the cluster only defines membership.
+
+## Amendment 2026-11-06 — the cluster path is served in process, and failover is measured
+
+Measured on the test appliance, where every real installation stores
+`http://<node>:8080/v1` as its endpoint. The decision above described the picker;
+this amendment records what the running path did instead and what it does now.
+
+### A member base is one `/v1`, whichever form was stored
+
+A profile stores its OpenAI base with `/v1`, and the proxy appends the family's
+own `/v1/chat/completions`, so requests went to `/v1/v1/chat/completions` and the
+model server answered 404. A base is now normalised where the request is built: a
+trailing `/v1` is dropped before the request path is appended, so
+`http://n:8080`, `http://n:8080/`, `http://n:8080/v1` and `http://n:8080/v1/` all
+reach `/v1/chat/completions`. The same helper builds the grant route and the
+member route, so the two cannot drift apart again.
+
+### A sandbox route to a cluster runs in this process
+
+`/s/<sandbox>/r/…` used to forward a cluster grant by HTTP to the proxy's own
+`http://accounting-proxy:8099/c/<id>`. That is one hop through a container name
+the proxy cannot always resolve, and it wrote **two** accounting rows: one
+without a sandbox on the `/c/` path and one with it on the router path. The route
+document now names the cluster (`cluster_id`; the `/c/<id>` path is recognised as
+the fallback, so a new proxy works with an older control API), and the router
+hands the already-inspected request to the member picker in the same process. One
+request writes one row, naming the sandbox, the install **and** the node. The
+fallback port of a cluster endpoint is 8099 — the port the proxy listens on — not
+the 18092 of an earlier draft, which nothing inside the network serves.
+
+### Failover: every healthy member once, and only before the first byte
+
+A request tries members in strategy order, each at most once.
+
+* The connect has its own timeout, `NESTBOX_CLUSTER_CONNECT_TIMEOUT` (5 s). After
+  the connection the socket waits `NESTBOX_UPSTREAM_TIMEOUT` as on every other
+  path, so a five-second connect limit never cuts a slow answer.
+* A connection that is refused or does not open is a member failure: mark it down
+  and try the next member.
+* `502`, `503` and `504` are also "not serving" and are retried — but only while
+  nothing has been sent to the client, which holds until the status line is
+  relayed.
+* A `500` and every `4xx` are the member's own answer and go straight back. A
+  model that says "no" is not a routing failure, and retrying it would run the
+  same prompt twice.
+* A failure after the connect (the send or the status read) is **not** retried:
+  the member may already hold the request, so a retry could produce a second
+  completion. The client gets `502 cluster.member_failed`, naming the member.
+* Nothing is ever retried once a byte has reached the client.
+
+Answers carry `x-nestbox-member: <install_id>`. The older
+`x-nestbox-cluster-member` stays as an alias until the console help text and the
+first acceptance script stop reading it.
+
+### Passive health: 30 s, then one trial
+
+A member that failed sits out `UNHEALTHY_FOR` (30 s), and round robin, least
+loaded and failover all skip it while it does. When the window has passed, the
+next request that picks the member is its **one** trial: the window is re-armed
+before the attempt, so ten concurrent requests do not all hammer a member that is
+still dead. A successful answer clears the mark, so a member that comes back needs
+no probe and no operator. With no healthy member the answer is
+`503 cluster.no_healthy_member`, and the sentence names every member with what the
+proxy knows about it ("dgx-1 (…) did not answer, dgx-2 (…) sits out").
+
+### `/c/<id>` is not an open door
+
+A grant is the whole permission (ADR 0057), so the published cluster path serves
+only a caller that presents `NESTBOX_ACCOUNTING_TOKEN` as a bearer token. A
+sandbox never needs it: its router dispatch is a function call, so the node token
+stays a node secret. With no token configured the path is closed, not open.
+
+### What "least loaded" means
+
+`least_loaded` picks the healthy member with the fewest **in-flight requests in
+this proxy process**, counted per install from the moment the request is picked
+until its answer is fully relayed. It is not a load average, not GPU utilisation
+and not a cluster-wide number: two proxy processes keep two independent counts,
+the same approximation round robin already lives with. The count is per install,
+so a member that belongs to two clusters carries the requests of both.

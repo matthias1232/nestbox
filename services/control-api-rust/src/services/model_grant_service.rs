@@ -328,6 +328,11 @@ pub async fn routes_for_accounting(
         routes.push(serde_json::json!({
             "model_name": model.model_name,
             "upstream_base": upstream_base(&profile.endpoint),
+            // A cluster is served inside the proxy process, not by an HTTP call
+            // to the proxy's own address: the marker spares the request a hop
+            // that cannot resolve a container name, writes one accounting row
+            // instead of two, and keeps the sandbox name on the row.
+            "cluster_id": cluster_of_endpoint(&profile.endpoint),
             "upstream_model": model.upstream_model,
             "authorization": authorization,
         }));
@@ -359,6 +364,18 @@ fn valid_model_name(name: &str) -> bool {
 fn upstream_base(endpoint: &str) -> String {
     let trimmed = endpoint.trim().trim_end_matches('/');
     trimmed.strip_suffix("/v1").unwrap_or(trimmed).to_string()
+}
+
+/// The cluster a provider profile points at, when its endpoint is `/c/<id>`.
+///
+/// A cluster's profile stores the proxy's cluster path as its endpoint (ADR
+/// 0065), and that path is served by the proxy itself. Naming the cluster on the
+/// route lets the proxy dispatch the request in process; `None` is the ordinary
+/// case of one upstream URL with its own credential.
+fn cluster_of_endpoint(endpoint: &str) -> Option<String> {
+    let base = endpoint.trim().trim_end_matches('/');
+    let (_, id) = base.rsplit_once("/c/")?;
+    Uuid::parse_str(id).ok().map(|id| id.to_string())
 }
 
 /// Make a change reach the sandboxes it covers, without blocking the request.
@@ -496,4 +513,37 @@ pub async fn offered_for_sandbox(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cluster_endpoint_names_its_cluster() {
+        let id = Uuid::new_v4();
+        let expected = id.to_string();
+        let endpoint = format!("http://accounting-proxy:8099/c/{id}");
+        assert_eq!(cluster_of_endpoint(&endpoint).as_deref(), Some(expected.as_str()));
+        assert_eq!(
+            cluster_of_endpoint(&format!("http://accounting-proxy:8099/c/{id}/")).as_deref(),
+            Some(expected.as_str())
+        );
+    }
+
+    #[test]
+    fn an_ordinary_endpoint_names_no_cluster() {
+        assert!(cluster_of_endpoint("http://model-x:8080/v1").is_none());
+        assert!(cluster_of_endpoint("http://accounting-proxy:8099/c/not-a-uuid").is_none());
+    }
+
+    #[test]
+    fn the_upstream_base_drops_one_v1_but_keeps_a_cluster_path() {
+        assert_eq!(upstream_base("http://model-x:8080/v1"), "http://model-x:8080");
+        assert_eq!(upstream_base("http://model-x:8080/"), "http://model-x:8080");
+        assert_eq!(
+            upstream_base("http://accounting-proxy:8099/c/abc"),
+            "http://accounting-proxy:8099/c/abc"
+        );
+    }
 }
