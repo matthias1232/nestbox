@@ -66,7 +66,12 @@ export default function SessionsPanel(props) {
         </Show>
         <span class="small">{presenceLine(presence())}</span>
       </div>
-      <ConsoleFrame sandbox={props.sandbox} role={props.role} />
+      {/* The panel starts on the terminal, whatever this browser chose for the
+          sandbox elsewhere: a remembered `desktop` would open a live stream — a
+          viewer slot, a connection and a noVNC client — on a page whose subject
+          is the Workbox. The toolbar's Desktop button is one click away (smoke
+          07, 17, 22 and 23 used to mount a desktop here for that reason). */}
+      <ConsoleFrame sandbox={props.sandbox} role={props.role} mode="shell" />
     </section>
   );
 }

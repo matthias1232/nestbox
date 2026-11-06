@@ -103,3 +103,43 @@ export function retryText(why, attempt) {
   const detail = typeof why === 'string' ? why.trim() : '';
   return detail ? `${detail} · ${next}` : next;
 }
+
+/**
+ * Whether this `onData` text is the terminal's own answer, not a keystroke.
+ *
+ * xterm.js replies to the questions a program asks its terminal — device
+ * attributes (`CSI c`, `CSI > c`, `DCS ! |`), the foreground and background
+ * colours (`OSC 10`, `OSC 11`), cursor reports — and hands the reply to the same
+ * handler as the keyboard. Every answer starts with a control sequence whose
+ * second byte is `?`, `>` or `]` after `[`, or the DCS introducer `P`. A key
+ * press never does: Escape is a bare `\x1b`, an arrow key is `\x1b[A`, and
+ * Alt+? is `\x1b?`.
+ */
+export function isTerminalAnswer(data) {
+  const text = typeof data === 'string' ? data : '';
+  if (text.length < 3 || text.charCodeAt(0) !== 0x1b) return false;
+  const second = text[1];
+  if (second === 'P' || second === ']') return true;
+  return second === '[' && (text[2] === '?' || text[2] === '>');
+}
+
+/**
+ * Which connection one piece of terminal input belongs to.
+ *
+ * xterm parses a chunk of output after `write()` has queued it, so an answer to a
+ * query is produced later than the bytes arrived — and a tab that reconnects in
+ * between has a different socket by then. An answer sent to that new socket
+ * arrives uninvited: tmux, already served, hands it to the shell, which reads
+ * `1;2c0;276;0c` as a command line. So an answer goes to the connection that
+ * delivered the query, and is dropped when that connection is gone. A keystroke
+ * is produced by a person at the keyboard and goes to the open socket the tab has
+ * now.
+ *
+ * `sourceOpen` is whether the connection that delivered the chunk being parsed is
+ * still open, `currentOpen` the same for the tab's current connection. Returns
+ * `'source'`, `'current'` or `'none'`.
+ */
+export function inputRoute(sourceOpen, currentOpen, data) {
+  if (isTerminalAnswer(data)) return sourceOpen ? 'source' : 'none';
+  return currentOpen ? 'current' : 'none';
+}

@@ -2,9 +2,13 @@
 // toolbar carries copy, paste, font size, fullscreen, Ctrl+Alt+Del and pop-out.
 //
 // Props: sandbox, role?, control?, mode?, onMode?(mode), onPopOut?(mode, tab).
+// `mode` is the mode this caller wants (a link, a panel that states its own view); without it
+// the frame shows the mode this browser chose for the sandbox last time. A click in the toolbar
+// wins over both until the caller states a new one, so a panel that starts on `shell` (the
+// Workbox's shared sessions) is still switchable.
 // The shared-tab strip (presence dots, +, close for me / for all) stays inside TerminalTab, which
 // owns the tab state and the WebSocket; the frame owns the mode, the font and the toolbar.
-import { Show, createMemo, createSignal, lazy, onCleanup, onMount } from 'solid-js';
+import { Show, createEffect, createMemo, createSignal, lazy, on, onCleanup, onMount } from 'solid-js';
 import Segmented from './Segmented.jsx';
 import IconButton from './IconButton.jsx';
 import { useUi } from '../state/ui.jsx';
@@ -28,13 +32,19 @@ export default function ConsoleFrame(props) {
   const [term, setTerm] = createSignal(null);
   const [desk, setDesk] = createSignal(null);
   const offered = createMemo(() => modes(props.sandbox, props.role || session.identity()?.role));
-  // The caller's mode wins; otherwise the last choice for this sandbox; otherwise the first.
-  const mode = () => pickMode(props.mode || ui.console.mode(props.sandbox.id), offered());
+  // A click in this frame, which defeats the caller's starting mode until the caller states a
+  // new one. Without it a panel whose `mode` prop is fixed could never leave that mode.
+  const [picked, setPicked] = createSignal(null);
+  createEffect(on(() => props.mode, () => setPicked(null), { defer: true }));
+  // The caller's mode wins; then a click in this frame; otherwise the last choice for this
+  // sandbox; otherwise the first offered.
+  const mode = () => pickMode(picked() || props.mode || ui.console.mode(props.sandbox.id), offered());
   // The desktop's view-only switch lives in the sandbox's stored options, so the
   // toolbar and the VNC sidebar can never disagree.
   const viewOnly = () => ui.console.vncOptions(props.sandbox.id)?.viewOnly === true;
 
   function choose(next) {
+    setPicked(next);
     ui.console.setMode(props.sandbox.id, next);
     props.onMode?.(next);
   }

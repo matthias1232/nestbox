@@ -20,7 +20,7 @@ evaluation windows, plus live chats, the topology and the shared terminals.
 | `PrivacyCard.jsx` | The DLP findings of this sandbox for its owner: the dashboard and the masked log, collapsed by default |
 | `SessionsPanel.jsx` | all shared terminal tabs and the desktop |
 | `TerminalPopout.jsx`, `DesktopPopout.jsx` | the pop-out windows without a sidebar |
-| `SessionsPanel.jsx` | all shared terminal tabs ("Connected now" from `control.presence`, then terminals and desktop behind two tabs) |
+| `SessionsPanel.jsx` | all shared terminal tabs ("Connected now" from `control.presence`, then terminals and desktop behind two tabs). It renders `components/ConsoleFrame.jsx` starting on `mode="shell"`: a remembered desktop belongs to the sandbox's own console page, and restoring it here would open a VNC stream — a viewer slot, a connection, a noVNC client — on a page whose subject is the Workbox (smoke 07, 17, 22 and 23 used to mount one; the Desktop button is one click away) |
 | `sessions.js`, `sessions.test.js` | pure logic of the shared tabs: `mergeTabs` (my list + everybody's, each tab once), `sshCommand`, `puttyHint`; tested with `node --test sessions.test.js` |
 | `TerminalPopout.jsx`, `DesktopPopout.jsx` | the pop-out windows without a sidebar: one tab with its viewers, or the desktop, each filling the window. A desktop pop-out carries `?monitor=<id>&environment=<dc>`: with a monitor id it pins that one screen (`fixedMonitor`), so an operator with two physical screens can put one sandbox monitor on each (U10b) |
 | `LiveChatsPanel.jsx` | the agents' conversation, live |

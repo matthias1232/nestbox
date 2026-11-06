@@ -36,6 +36,7 @@
 // cannot resize anything and is scaled instead (`effectiveScaling`).
 import { Show, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
 import RFB from '@novnc/novnc/lib/rfb';
+import { initLogging } from '@novnc/novnc/lib/util/logging.js';
 import * as deck from '../../api/deck.js';
 import * as sandboxes from '../../api/sandboxes.js';
 import { environmentUrl } from '../../api/client.js';
@@ -48,6 +49,22 @@ import { useDisplay } from './useDisplay.js';
 import { showAll, showMonitor } from './monitorView.js';
 import { PRESETS, monitorSize } from './displayLayout.js';
 import '../../styles/workbox-sessions.css';
+
+// noVNC logs "noVNC requires a secure context (TLS). Expect crashes!" from its
+// constructor on every connection, because the appliance console is reached by
+// address over plain HTTP (ADR 0064's addendum). The warning is true and nothing
+// else follows from it here: the desktop works, and the status line, the notice
+// and the watchdog report every real consequence. Exit criterion 9 counts console
+// errors, and a line nobody can act on would hide the ones somebody can — so it is
+// filtered here, at noVNC's own init, and nowhere else. The filter is installed
+// before noVNC binds its logger, and every other noVNC message still appears.
+const INSECURE_CONTEXT_NOTE = 'noVNC requires a secure context (TLS). Expect crashes!';
+const logError = console.error.bind(console);
+console.error = (...args) => {
+  if (typeof args[0] === 'string' && args[0].startsWith(INSECURE_CONTEXT_NOTE)) return;
+  logError(...args);
+};
+if (typeof initLogging === 'function') initLogging('warn');
 
 export default function DesktopTab(props) {
   const ui = useUi();

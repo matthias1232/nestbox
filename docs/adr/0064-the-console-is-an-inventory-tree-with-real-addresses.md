@@ -82,3 +82,34 @@ the other node actions keep `NodeManage`; that includes deleting an empty node a
 address, but not the egress lock (ADR 0058) or adding a machine. If operators should one day
 deploy nodes, the three services need an internal function that takes a checked principal; that
 is a separate decision.
+
+## Addendum: the console over plain HTTP, and one noVNC log line
+
+The appliance serves this console at `http://<address>:8080`; there is no certificate and no
+TLS terminating in front of it. The browser therefore has no secure context, and two things
+follow that the console already lives with: `crypto.randomUUID` and `navigator.clipboard` are
+absent, and both are replaced locally (a hex fallback for the tab id, an inline paste box
+because the clipboard cannot be read over plain HTTP).
+
+The third consequence is noVNC's own `noVNC requires a secure context (TLS). Expect crashes!`,
+logged once per `RFB` construction. It is true, it is a property of the transport rather than
+of the session, and it cannot be acted on from the page: the desktop works, and every real
+consequence (a stream that never answers, a close this window did not ask for) is reported by
+`DesktopTab`'s status line, its notice and its 12-second watchdog.
+
+* **Decision.** The console stays on plain HTTP in this phase, and that one line is filtered
+  where noVNC initialises its logger in `DesktopTab.jsx`; every other noVNC message still
+  appears. Exit criterion 9 counts console errors, and a permanent warning that nobody can
+  fix would hide the ones somebody can. No smoke runner allow-list is introduced: the runner
+  keeps counting every console error it sees.
+* **Alternative rejected: TLS for the console.** It needs a certificate for an address-only
+  appliance and an operator decision about the name and the CA, and it would move every
+  acceptance script and pop-out to `https`. That is a deployment decision, not a console fix,
+  and nothing in this phase is blocked without it.
+* **Alternative rejected: a console-error allow-list in the runner.** It would hide the same
+  text everywhere, including the day a real noVNC failure starts with those words, and it
+  would make the count in the evidence report meaningless.
+
+Invalidation: when the console is served over TLS, delete the filter — the line disappears by
+itself, and the console regains the clipboard and Web Crypto APIs, whose local fallbacks can
+then be simplified.

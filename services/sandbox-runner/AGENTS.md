@@ -160,10 +160,14 @@ Three rules hold it together:
 
 Whether the image has `tmux` decides what a tab is: `tmux new-session -A` makes
 it survive a reload, a plain `bash` is the honest fallback for an image without
-it. `has_tmux()` asks once per container and caches the answer, because the
-answer is a property of the image, not of a command; the console draws one
-`.terminal-durable-note` per sandbox from the tab list. A recreated container has
-a new id and is asked again, so a rebuilt image never inherits the old answer.
+it. `has_tmux()` remembers only a **positive** answer. A negative one is asked
+again on the next attach, because a probe that could not run (a busy Docker
+socket, a container still starting) looks exactly like an image without tmux, and
+a remembered mistake silently turned every later tab of a live container into a
+shell that dies with the browser — that happened on the appliance, and the tabs
+of a desktop sandbox stopped being durable until the runner was restarted. A
+container that really has no tmux costs one `docker exec` per attach; the console
+still draws one `.terminal-durable-note` per sandbox from the tab list.
 
 The endpoint requires the node token in the handshake (`Sec-WebSocket-Protocol`
 or the `token` query parameter), read from `NESTBOX_NODE_TOKEN_FILE` when one is
@@ -210,17 +214,17 @@ every terminal and every desktop of this runner.
 | `app/vnc.py` | The desktop transport: node token, then a fixed `python3` bridge in the container copies bytes between `127.0.0.1:5900` and the WebSocket; nothing is recorded. With `?view=1`, `RfbClientFilter` lets the RFB handshake and framebuffer requests through and drops every key, pointer, clipboard and resize message. `ExecStream.close` shuts the socket down before it closes it, which is what wakes the reader thread; closing alone left that thread blocked in `recv`, one per viewer, until the loop's thread pool was full and every new desktop and terminal hung on "Connecting…". The socket is closed exactly once, and `WebSocketDisconnect` from a browser that left is an ending, not a traceback. `close_bridge` waits for the gateway's `pkill` instead of starting and killing a CLI, which never ran it |
 | `app/inventory.py` | Runs the probe and parses its sections |
 | `app/inventory.sh` | The fixed probe script, executed inside the container |
-| `app/terminal.py` | The browser terminal: node token, PTY pump, resize, idle close, and the tmux probe that decides between a durable tab and a plain shell (asked once per container). `PtySocket.close` shuts the socket down before closing it so the pump's reader thread returns instead of holding a thread-pool slot; a worker's outcome is retrieved with a done-callback, and a browser that left during a write ends the session as `user` |
+| `app/terminal.py` | The browser terminal: node token, PTY pump, resize, idle close, and the tmux probe that decides between a durable tab and a plain shell (a positive answer is remembered per container, a negative one is asked again on the next attach, so one failed probe can never make a container lie for the life of the process). `PtySocket.close` shuts the socket down before closing it so the pump's reader thread returns instead of holding a thread-pool slot; a worker's outcome is retrieved with a done-callback, and a browser that left during a write ends the session as `user` |
 | `app/remote_ssh.py` | `POST /v1/remote/ssh-run`: one script over SSH on a machine that is not a node yet, credentials used once |
 | `app/backups.py` | Backups of a persistent root as a verified tar.gz, plus the root operations the control plane asks the node for: `du` and `find` for measuring and change checks, and `purge_root` for `POST /v1/roots/purge` when a sandbox delete asked for the files. Every root path is checked against `NESTBOX_PERSISTENT_BASE`; a purge is idempotent |
 | `tests/test_backups.py` | The archive round trip and its refusals, the measuring and change checks, and that a purge removes the marker, a second purge is a no-op, and a path outside the base is refused |
-| `tests/test_terminal.py` | The pump and the frame rules, without FastAPI and without Docker (`python3 -m unittest discover -s tests -t .`) |
+| `tests/test_terminal.py` | The pump and the frame rules, without FastAPI and without Docker (`python3 -m unittest discover -s tests -t .`); the tmux probe too: a positive answer is remembered, a probe that could not run is asked again, an image without tmux is asked each time |
 | `tests/test_ca_mounts.py` | Which egress modes get the CA and the bundle, and what the bundle contains |
 | `tests/test_vnc.py` | The view-only RFB filter: what passes, what is dropped, what makes the stream close |
 | `tests/test_remote_ssh.py` | `env_prefix` quoting and which environment keys are refused, without a machine to reach |
 | `tests/test_model_publish.py` | The model publish port: which range a joined node publishes in, the first free port, and the address read back from a running container |
 | `app/telemetry_shipper.py` | Reads the egress proxy's JSON access log from its container output and posts it as batches; the field map is pure, including the `would_deny` verdict |
-| `tests/test_terminal.py` | The pump and the frame rules, without FastAPI and without Docker (`python3 -m unittest discover -s tests -t .`) |
+| `tests/test_terminal.py` | The pump and the frame rules, without FastAPI and without Docker (`python3 -m unittest discover -s tests -t .`); the tmux probe too: a positive answer is remembered, a probe that could not run is asked again, an image without tmux is asked each time |
 | `tests/test_telemetry_shipper.py` | The access-log field map, the batch size cut, and the ship/drop/retry rule, without Docker |
 | `tests/test_images.py` | The image id comparison: same id is current, a different id means restart, and a missing id is unknown rather than outdated |
 | `Dockerfile` | Image build |

@@ -435,6 +435,68 @@
       },
       {
         "eval": "!(document.querySelector('.xterm-rows')?.innerText || '').includes('A07-BASE')"
+      },
+      {
+        "eval": "(async () => { const a = window.__a07 = window.__a07 || {}; const r = await fetch('/api/v1/sandboxes/{{desktopOS}}/terminal-tabs', { headers: { accept: 'application/json', 'x-nestbox-environment': '{{default}}' } }); if (!r.ok) return `the tab list answered ${r.status}`; a.osBefore = ((await r.json()).items || []).length; return true; })()"
+      },
+      {
+        "click": ".terminal-add"
+      },
+      {
+        "wait": 6000
+      },
+      {
+        "waitEval": {
+          "expr": "(async () => { const a = window.__a07; const r = await fetch('/api/v1/sandboxes/{{desktopOS}}/terminal-tabs', { headers: { accept: 'application/json', 'x-nestbox-environment': '{{default}}' } }); if (!r.ok) return `the tab list answered ${r.status}`; const tabs = (await r.json()).items || []; if (tabs.length !== a.osBefore + 1) return `my tabs ${tabs.length} of ${a.osBefore + 1}`; a.osTab = tabs[tabs.length - 1].tab_id; return true; })()",
+          "timeout": 20000,
+          "interval": 500
+        }
+      },
+      {
+        "type": "echo A07-DA-SESSION $(tmux display -p '#{session_name}')"
+      },
+      {
+        "key": "Enter"
+      },
+      {
+        "wait": 2000
+      },
+      {
+        "eval": "(() => { const text = document.querySelector('.xterm-rows')?.innerText || ''; const m = text.match(/A07-DA-SESSION (nestbox-[A-Za-z0-9_-]+)/); if (!m) return `no session in the fresh tab: ${text.slice(-240)}`; (window.__a07 || {}).osSession = m[1]; return true; })()"
+      },
+      {
+        "type": "echo A07-DA $(tmux capture-pane -p -S -60 | grep -c '1;2c0;276;0''c')"
+      },
+      {
+        "key": "Enter"
+      },
+      {
+        "wait": 2500
+      },
+      {
+        "eval": "(() => { const text = document.querySelector('.xterm-rows')?.innerText || ''; const m = text.match(/A07-DA (\\d+)/); if (!m) return `no answer from the fresh tab: ${text.slice(-240)}`; if (Number(m[1]) !== 0) return `the shell received a device-attribute answer (${m[1]}): ${text.slice(-240)}`; return true; })()"
+      },
+      {
+        "eval": "(() => { const a = window.__a07 || {}; const tabs = [...document.querySelectorAll('.terminal-tab')]; const target = tabs[a.osBefore]; if (!target) return `no tab at ${a.osBefore} of ${tabs.length}`; const button = target.querySelector('button[aria-label^=\"Options for \"]'); if (!button) return 'no options button'; button.click(); return true; })()"
+      },
+      {
+        "wait": 300
+      },
+      {
+        "eval": "(() => { const menu = document.querySelector('.terminal-tab-menu'); const button = menu && [...menu.querySelectorAll('button')].find((entry) => entry.textContent.trim() === 'Close for everyone'); if (!button) return false; button.focus(); button.click(); return true; })()"
+      },
+      {
+        "wait": 500
+      },
+      {
+        "click": ".nb-dialog-actions button.danger"
+      },
+      {
+        "waitEval": {
+          "expr": "(async () => { const a = window.__a07; const r = await fetch('/api/v1/sandboxes/{{desktopOS}}/terminal-tabs', { headers: { accept: 'application/json', 'x-nestbox-environment': '{{default}}' } }); if (!r.ok) return `the tab list answered ${r.status}`; const tabs = (await r.json()).items || []; return tabs.length === a.osBefore ? true : `my tabs after close: ${tabs.length} of ${a.osBefore}`; })()",
+          "timeout": 15000,
+          "interval": 500
+        }
       }
     ]
   },
@@ -442,6 +504,7 @@
     "name": "06-desktop",
     "path": "/sandboxes/{{desktop01}}?tab=console",
     "wait": 4000,
+    "note": "The desktop answers with a painted canvas, the sidebar and its shortcuts. The last two steps put the console back on the shell: the mode is remembered per sandbox and per browser, so a run that ended on the desktop would make every following page that embeds a console (the Workbox) open a VNC stream nobody asked for — which is what smoke 07, 17, 22 and 23 used to mount.",
     "steps": [
       {
         "click": ".console-toolbar .nb-seg:nth-of-type(2)"
@@ -470,6 +533,16 @@
       },
       {
         "wait": 1200
+      },
+      {
+        "click": ".console-toolbar .nb-seg:nth-of-type(1)"
+      },
+      {
+        "waitEval": {
+          "expr": "!document.querySelector('.desktop-screen') && !!document.querySelector('.xterm-rows') && !!document.querySelector('.terminal-status.ok')",
+          "timeout": 25000,
+          "interval": 500
+        }
       }
     ]
   },

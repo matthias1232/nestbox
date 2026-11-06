@@ -500,5 +500,54 @@ class ContainerNameTests(unittest.TestCase):
         self.assertEqual(tm.container_name("hermes-01"), "nestbox-sandbox-hermes-01")
 
 
+class _FakeContainer:
+    """A container stand-in that answers the tmux probe from a script.
+
+    One entry per call; the last entry repeats. An exception entry raises, which
+    is what a busy Docker socket or a starting container looks like.
+    """
+
+    def __init__(self, name: str, answers: list) -> None:
+        self.id = name
+        self.name = name
+        self.answers = answers
+        self.calls = 0
+
+    def exec_run(self, _argv, **_kwargs):
+        self.calls += 1
+        answer = self.answers[min(self.calls - 1, len(self.answers) - 1)]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+class TmuxProbeTests(unittest.TestCase):
+    """The durable-tab decision must not be poisoned by one failed probe."""
+
+    def setUp(self) -> None:
+        tm._TMUX.clear()
+
+    def test_a_positive_answer_is_remembered(self) -> None:
+        container = _FakeContainer("mem", [(0, b"")])
+        self.assertTrue(tm.has_tmux(container))
+        self.assertTrue(tm.has_tmux(container))
+        self.assertEqual(container.calls, 1)
+
+    def test_a_probe_that_could_not_run_is_asked_again(self) -> None:
+        # One failed probe used to make a container report "no tmux" for the life
+        # of the runner process, so every later tab was a plain shell that died
+        # with the browser.
+        container = _FakeContainer("flaky", [OSError("socket busy"), (0, b"")])
+        self.assertFalse(tm.has_tmux(container))
+        self.assertTrue(tm.has_tmux(container))
+        self.assertEqual(container.calls, 2)
+
+    def test_an_image_without_tmux_is_asked_each_time(self) -> None:
+        container = _FakeContainer("plain", [(1, b"")])
+        self.assertFalse(tm.has_tmux(container))
+        self.assertFalse(tm.has_tmux(container))
+        self.assertEqual(container.calls, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
