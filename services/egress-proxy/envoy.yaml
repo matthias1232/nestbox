@@ -287,6 +287,11 @@ static_resources:
                           # from the client: it is how the control API learns
                           # which sandbox is asking.
                           - exact: x-nestbox-source-ip
+                          # The sandbox's own proxy credential, moved here from
+                          # `Proxy-Authorization` by the Lua filter (ADR 0075).
+                          # The original header is removed before the request
+                          # goes upstream.
+                          - exact: x-nestbox-proxy-credential
                           - exact: user-agent
                           - exact: mcp-session-id
                       http_service:
@@ -313,6 +318,12 @@ static_resources:
                             - key: authorization
                               value: "Bearer __NESTBOX_NODE_TOKEN__"
                         authorization_response:
+                          # A request with a credential that did not verify
+                          # answers 407 with this challenge; without it a client
+                          # cannot know what to present (ADR 0075).
+                          allowed_client_headers:
+                            patterns:
+                              - exact: proxy-authenticate
                           # The decider answers with these headers and Envoy
                           # copies them into the ext_authz filter metadata.
                           # Neither the sandbox nor the destination host sees
@@ -463,6 +474,8 @@ static_resources:
                               request_headers:remove("x-nestbox-node-token")
                               request_headers:remove("x-nestbox-source-ip")
                               request_headers:remove("x-nestbox-inspect")
+                              request_headers:remove("x-nestbox-proxy-credential")
+                              request_headers:remove("proxy-authorization")
                               local info = handle:streamInfo()
                               local peer = info:downstreamRemoteAddress() or info:downstreamDirectRemoteAddress()
                               if peer then
@@ -507,6 +520,7 @@ static_resources:
                           allowed_headers:
                             patterns:
                               - exact: x-nestbox-source-ip
+                              - exact: x-nestbox-proxy-credential
                               - exact: user-agent
                               - exact: mcp-session-id
                           http_service:
@@ -525,6 +539,12 @@ static_resources:
                                 - key: authorization
                                   value: "Bearer __NESTBOX_NODE_TOKEN__"
                             authorization_response:
+                              # A request with a credential that did not verify
+                              # answers 407 with this challenge; the client is
+                              # asked to present the right one (ADR 0075).
+                              allowed_client_headers:
+                                patterns:
+                                  - exact: proxy-authenticate
                               dynamic_metadata_from_headers:
                                 patterns:
                                   - exact: x-nestbox-decision
@@ -649,6 +669,11 @@ static_resources:
                           # from the client: it is how the control API learns
                           # which sandbox is asking.
                           - exact: x-nestbox-source-ip
+                          # The sandbox's own proxy credential, moved here from
+                          # `Proxy-Authorization` by the Lua filter (ADR 0075).
+                          # The original header is removed before the request
+                          # goes upstream.
+                          - exact: x-nestbox-proxy-credential
                           - exact: user-agent
                           - exact: mcp-session-id
                       http_service:
@@ -672,6 +697,12 @@ static_resources:
                             - key: authorization
                               value: "Bearer __NESTBOX_NODE_TOKEN__"
                         authorization_response:
+                          # A request with a credential that did not verify
+                          # answers 407 with this challenge; the broker hop keeps
+                          # the same answer as the tunnel that opened it (ADR 0075).
+                          allowed_client_headers:
+                            patterns:
+                              - exact: proxy-authenticate
                           dynamic_metadata_from_headers:
                             patterns:
                               - exact: x-nestbox-decision

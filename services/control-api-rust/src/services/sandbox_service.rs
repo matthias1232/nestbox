@@ -1166,6 +1166,18 @@ pub async fn create(
 
     scope.commit().await.map_err(ApiError::from)?;
 
+    // A gateway sandbox gets its proxy identity with the row (ADR 0075). The
+    // credential is minted here once; `write_agent_files` writes it into the
+    // sandbox together with the relay after the container is running. Best
+    // effort, like the other halves of a create: a sandbox that cannot mint one
+    // keeps the old, unattributed egress instead of failing to exist.
+    if sandbox.gateway_id.is_some()
+        && let Err(error) =
+            rotate_proxy_credential(ctx, principal.environment_id, sandbox.id, &sandbox.name).await
+    {
+        tracing::warn!(sandbox = %sandbox.name, code = error.code.0, "proxy credential not minted");
+    }
+
     // A sandbox starts with the best-practice policy, named so the operator can
     // see what it is and replace it. This is deliberately after the commit and
     // best-effort: a missing preset leaves a sandbox without a policy, which is
@@ -2822,6 +2834,16 @@ pub async fn recreate_with_reason(
     .map_err(ApiError::from)?;
     scope.commit().await.map_err(ApiError::from)?;
 
+    // A recreate is a new container, so it gets a new proxy credential: the old
+    // value must not keep working after the sandbox it was minted for is gone
+    // (ADR 0075). A Docker sandbox has no credential and is not touched.
+    if sandbox.gateway_id.is_some()
+        && let Err(error) =
+            rotate_proxy_credential(ctx, principal.environment_id, sandbox.id, &sandbox.name).await
+    {
+        tracing::warn!(sandbox = %sandbox.name, code = error.code.0, "proxy credential not rotated");
+    }
+
     // The container keeps the gateway keys whatever an agent's sign-in mode is: the
     // launcher strips them per mode (ADR 0054), so switching a mode never needs the
     // container to be built again.
@@ -3302,6 +3324,39 @@ pub async fn write_agent_files(
         Some(proxy) => egress_environment(&proxy).into_iter().collect(),
         None => BTreeMap::new(),
     };
+    // A gateway sandbox's connection arrives from the host, so the proxy cannot
+    // tell which sandbox asked. When this sandbox has an agent (the launcher is
+    // installed below), it gets a loopback relay that adds its own credential;
+    // everything the agent and Chrome talk to is the relay, and the relay is the
+    // only process that knows the credential (ADR 0075).
+    let gateway_proxy = egress_env
+        .get("HTTPS_PROXY")
+        .or_else(|| egress_env.get("https_proxy"))
+        .cloned();
+    let relay = match (sandbox.gateway_id, modes.is_empty(), gateway_proxy) {
+        (Some(_), false, Some(upstream)) => match ensure_proxy_credential(
+            ctx,
+            environment_id,
+            sandbox_id,
+            &sandbox.name,
+        )
+        .await
+        {
+            Ok(credential) => Some((credential, upstream)),
+            Err(error) => {
+                // Without a credential the sandbox keeps the old, unattributed
+                // path. Failing the write would break its egress entirely, which
+                // is worse than the limit this package removes.
+                tracing::warn!(sandbox = %sandbox.name, code = error.code.0, "no proxy credential; egress stays unattributed");
+                None
+            }
+        },
+        _ => None,
+    };
+    let egress_env = match relay.as_ref() {
+        Some((_, upstream)) => proxy_relay_environment(&egress_env, upstream),
+        None => egress_env,
+    };
     let egress_env = agent_proxy_environment(&mut environment, &egress_env);
 
     let servers = mcp_configs_in_environment(ctx, environment_id, sandbox_id, &sandbox.name).await;
@@ -3312,19 +3367,158 @@ pub async fn write_agent_files(
     // The launcher reads the mode files; without it a subscription agent would still
     // see the gateway key in its environment. A sandbox without a switchable agent
     // (a plain ubuntu-dev, a tool image) has nothing to launch, so nothing is written.
-    if !modes.is_empty()
-        && let Err(error) =
-            crate::services::agent_launch_service::install(ctx, &sandbox.name, &modes, &egress_env)
-                .await
-    {
-        // A mode switch that cannot install its launcher would otherwise report
-        // success while the next agent process still sees the gateway key (R04).
-        // The caller decides what to do: create and recreate log it, a mode switch
-        // answers 503 and the backfill loop retries.
-        tracing::warn!(sandbox = %sandbox.name, code = error.code.0, "agent launcher not installed");
-        return Err(error);
+    if !modes.is_empty() {
+        let installed = crate::services::agent_launch_service::install(
+            ctx,
+            &sandbox.name,
+            &modes,
+            &egress_env,
+            relay.as_ref().map(|(credential, _)| credential.as_str()),
+            relay.as_ref().map(|(_, upstream)| upstream.as_str()),
+        )
+        .await;
+        if let Err(error) = installed {
+            // A mode switch that cannot install its launcher would otherwise report
+            // success while the next agent process still sees the gateway key (R04).
+            // The caller decides what to do: create and recreate log it, a mode switch
+            // answers 503 and the backfill loop retries.
+            tracing::warn!(sandbox = %sandbox.name, code = error.code.0, "agent launcher not installed");
+            return Err(error);
+        }
     }
     Ok(written)
+}
+
+/// The loopback address a gateway sandbox's relay listens on.
+///
+/// The published proxy lives on the host as `:18087`; inside the sandbox that
+/// port is free, so the relay can use the same number and every log line, test
+/// and page that says "the proxy port" keeps meaning the same thing.
+pub const PROXY_RELAY_URL: &str = "http://127.0.0.1:18087";
+
+/// The name a sandbox's sealed proxy credential is stored under.
+///
+/// One name per sandbox, so a rotate overwrites the value instead of leaving a
+/// trail of orphaned secrets. The name is a locator, never a value.
+fn proxy_secret_name(sandbox_name: &str) -> String {
+    format!("proxy-{sandbox_name}")
+}
+
+/// Mint, seal and register a fresh proxy credential for one gateway sandbox.
+///
+/// Only the digest and the `db://` locator reach the database; the header value
+/// is sealed in the vault (rule 7, ADR 0005). Returns the header so the caller
+/// can write it into the sandbox in the same operation (ADR 0075).
+pub async fn rotate_proxy_credential(
+    ctx: &ServiceContext,
+    environment_id: Uuid,
+    sandbox_id: Uuid,
+    sandbox_name: &str,
+) -> Result<String, ApiError> {
+    let header = crate::domain::sandbox::proxy_authorization_header(
+        &crate::domain::sandbox::mint_proxy_token(),
+    );
+    let digest = crate::domain::sandbox::proxy_credential_digest(&header)
+        .ok_or_else(|| ApiError::internal("a minted proxy credential has no digest"))?;
+    let name = proxy_secret_name(sandbox_name);
+    crate::services::secret_service::put_system(
+        ctx,
+        environment_id,
+        None,
+        &name,
+        "proxy_credential",
+        &header,
+    )
+    .await?;
+    let mut scope = TenantScope::begin(&ctx.pool, environment_id)
+        .await
+        .map_err(ApiError::from)?;
+    crate::store::postgres::egress::put_proxy_credential(
+        &mut scope,
+        sandbox_id,
+        &digest,
+        &format!("db://{name}"),
+    )
+    .await
+    .map_err(ApiError::from)?;
+    scope.commit().await.map_err(ApiError::from)?;
+    Ok(header)
+}
+
+/// The credential header a sandbox already has, minting one when it has none.
+///
+/// Self-healing on purpose: a sandbox created before this feature, or one whose
+/// sealed value no longer opens, gets a fresh credential instead of a permanent
+/// gap. The value is read only here, inside the control plane, and travels to the
+/// sandbox as a file over the runner, never through a database column or a log.
+async fn ensure_proxy_credential(
+    ctx: &ServiceContext,
+    environment_id: Uuid,
+    sandbox_id: Uuid,
+    sandbox_name: &str,
+) -> Result<String, ApiError> {
+    let mut scope = TenantScope::begin(&ctx.pool, environment_id)
+        .await
+        .map_err(ApiError::from)?;
+    let locator = crate::store::postgres::egress::proxy_credential_locator(&mut scope, sandbox_id)
+        .await
+        .map_err(ApiError::from)?;
+    let sealed = match locator.as_deref().and_then(|value| value.strip_prefix("db://")) {
+        Some(name) => crate::store::postgres::vault::sealed(&mut scope, name)
+            .await
+            .ok(),
+        None => None,
+    };
+    scope.commit().await.map_err(ApiError::from)?;
+    let Some((ciphertext, nonce)) = sealed else {
+        return rotate_proxy_credential(ctx, environment_id, sandbox_id, sandbox_name).await;
+    };
+    let Some(name) = locator.as_deref().and_then(|value| value.strip_prefix("db://")) else {
+        return rotate_proxy_credential(ctx, environment_id, sandbox_id, sandbox_name).await;
+    };
+    let key = crate::security::vault::master_key(&ctx.secret_dir).map_err(|error| {
+        ApiError::unavailable(ErrorCode::SECRET_UNRESOLVABLE, error.message())
+    })?;
+    match crate::security::vault::open(
+        &key,
+        &environment_id.to_string(),
+        name,
+        &ciphertext,
+        &nonce,
+    ) {
+        Ok(value) => Ok(value),
+        Err(_) => rotate_proxy_credential(ctx, environment_id, sandbox_id, sandbox_name).await,
+    }
+}
+
+/// The proxy environment for a sandbox whose relay holds the credential.
+///
+/// Every proxy variable the sandbox sees points at the loopback relay; the
+/// upstream the relay dials is the address the sandbox was told before. `NO_PROXY`
+/// is kept as it was, because it names the control plane and the model endpoint
+/// and neither is reached through the relay (ADR 0069).
+fn proxy_relay_environment(
+    egress_env: &BTreeMap<String, String>,
+    upstream: &str,
+) -> BTreeMap<String, String> {
+    let mut env = egress_env.clone();
+    for key in [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ] {
+        if env.contains_key(key) {
+            env.insert(key.to_string(), PROXY_RELAY_URL.to_string());
+        }
+    }
+    // Unused by the sandbox at run time (the relay reads a file), kept so a
+    // reader of `env.sh` can see where the relay dials without opening a second
+    // file.
+    env.insert("NESTBOX_PROXY_UPSTREAM".to_string(), upstream.to_string());
+    env
 }
 
 /// The proxy environment `.nestbox/env.sh` is rendered from.

@@ -12,7 +12,7 @@ time; both look at the same framebuffer.
 | File | Responsibility |
 |---|---|
 | `install.sh` | apt packages, Chrome, the managed policy `/etc/opt/chrome/policies/managed/nestbox.json` that turns the first-run prompts off, Node 22, `chrome-devtools-mcp`, `graphify` |
-| `nestbox-desktop` | starts Xtigervnc, re-applies the saved monitor layout, imports the egress CA into Chrome's NSS store, clears the previous Chrome session, then XFCE and Chrome with the proxy as a flag |
+| `nestbox-desktop` | starts Xtigervnc, re-applies the saved monitor layout, imports the egress CA into Chrome's NSS store, clears the previous Chrome session, then XFCE and Chrome with the proxy as a flag; sources `~/.nestbox/env.sh` first and starts the loopback credential relay, because Chrome cannot take a proxy credential from `--proxy-server` (ADR 0075) |
 | `nestbox-display` | monitor layouts: `get`, `set`, `add`, `remove`, `resize`, `move`, `mode`, `span`, `place`. The screen is the truth: a client that resized the framebuffer itself (noVNC's SetDesktopSize) is believed, and the state file only wins at start (`fit_monitors`, `state_describes`) |
 | `test_nestbox_display.py` | the layout arithmetic and validation, against captured `xrandr` output |
 | `nestbox-desktop-mcp` | the `desktop-control` MCP server: 19 tools over stdio |
@@ -109,9 +109,10 @@ on (or `null` for the black corner of an L shape).
    leave `/tmp/.X1-lock` behind while `Xtigervnc` is gone; without the check the desktop
    refuses to start, exits, and crash-loops under the supervisor with no Chrome at all.
 9. **The proxy is a flag, not only an inherited variable.** Chrome gets
-   `--proxy-server` from the environment the control API wrote for this runtime,
-   plus a loopback bypass list. A Chrome that ignored the variables would
-   otherwise go direct and bypass every decision.
+   `--proxy-server` from `env.sh` — for a gateway sandbox the loopback relay,
+   which adds the sandbox's credential and is started here (ADR 0075) — plus a
+   loopback bypass list. A Chrome that ignored the variables would otherwise go
+   direct and bypass every decision.
 
 ## Limits
 

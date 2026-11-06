@@ -15,7 +15,7 @@ English, one subject per file; the code and `docs/adr/` keep the decisions thems
 | `access.md` | SSH keys, published ports, terminal and desktop; what is recorded and what never is |
 | `builder.md` | The builder: recipe to image to sandbox |
 | `control-plane.md` | The shape of a request through the control API |
-| `egress-decision.md` | From a click to a page that loads: the egress chain in failure order, and where a DNS deny is visible on each runtime |
+| `egress-decision.md` | From a click to a page that loads: the egress chain in failure order, the gateway sandbox's loopback credential relay and what the proxy can attribute, and where a DNS deny is visible on each runtime (a printed SKIP on a gateway) |
 | `gateways.md` | Gateways and supervisors, layer by layer |
 | `mcp.md` | The MCP registry, attachments, discovery and why stdio is not egress |
 | `media.md` | Image, video and music rendering through MCP |

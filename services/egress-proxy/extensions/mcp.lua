@@ -353,25 +353,25 @@ end
 -- Envoy's ext_authz cannot carry a CONNECT to an HTTP authorization service (the
 -- request has no path, and the service closes the connection), so the question is
 -- asked here with a plain GET. The answer is the same one every other request
--- gets: the control API decides from the destination and the source address.
--- Anything but a clear "200" refuses the tunnel, including no answer at all: a
--- proxy that cannot ask does not guess.
-local function check_tunnel(handle, authority, source_address)
+-- gets: the control API decides from the destination and the sandbox's identity —
+-- the proxy credential when the sandbox presents one, the source address
+-- otherwise (ADR 0075). Anything but a clear "200" refuses the tunnel, including
+-- no answer at all: a proxy that cannot ask does not guess.
+local function check_tunnel(handle, authority, source_address, credential)
   local ok, response_headers = pcall(function()
-    local result = handle:httpCall(
-      "control_api",
-      {
-        [":method"] = "GET",
-        [":path"] = "/api/v1/internal/policy/check/",
-        [":authority"] = authority,
-        ["x-nestbox-node"] = NODE_ID,
-        ["authorization"] = "Bearer " .. NODE_TOKEN,
-        ["x-nestbox-source-ip"] = source_address or "",
-        ["user-agent"] = handle:headers():get("user-agent") or "",
-      },
-      "",
-      2000
-    )
+    local headers = {
+      [":method"] = "GET",
+      [":path"] = "/api/v1/internal/policy/check/",
+      [":authority"] = authority,
+      ["x-nestbox-node"] = NODE_ID,
+      ["authorization"] = "Bearer " .. NODE_TOKEN,
+      ["x-nestbox-source-ip"] = source_address or "",
+      ["user-agent"] = handle:headers():get("user-agent") or "",
+    }
+    if credential ~= nil and credential ~= "" then
+      headers["x-nestbox-proxy-credential"] = credential
+    end
+    local result = handle:httpCall("control_api", headers, "", 2000)
     return result
   end)
   local meta = handle:streamInfo():dynamicMetadata()
@@ -386,6 +386,21 @@ local function check_tunnel(handle, authority, source_address)
     if value then
       meta:set("envoy.filters.http.ext_authz", name, value)
     end
+  end
+  -- A credential that did not verify is a 407 before any destination is named:
+  -- the client is asked to present the right one, and the tunnel stays closed
+  -- (ADR 0075).
+  if response_headers[":status"] == "407" then
+    handle:respond(
+      {
+        [":status"] = "407",
+        ["proxy-authenticate"] = response_headers["proxy-authenticate"] or "Basic realm=\"nestbox\"",
+        ["x-nestbox-decision"] = "deny",
+        ["x-nestbox-reason"] = "proxy_credential_refused",
+      },
+      ""
+    )
+    return
   end
   -- `transparent` and `hybrid` mean this sandbox may have its TLS read. The
   -- answer is handed to the next filter as metadata, not written here: a header
@@ -418,6 +433,16 @@ function envoy_on_request(handle)
   request_headers:remove("x-nestbox-node-token")
   request_headers:remove("x-nestbox-source-ip")
   request_headers:remove("x-nestbox-inspect")
+  request_headers:remove("x-nestbox-proxy-credential")
+  -- A gateway sandbox presents its per-sandbox credential as
+  -- `Proxy-Authorization`. It is the identity (ADR 0075), so it is read here and
+  -- moved to a header the client cannot write directly; the original is removed
+  -- before the request goes upstream, so the destination never sees it.
+  local credential = request_headers:get("proxy-authorization")
+  request_headers:remove("proxy-authorization")
+  if credential ~= nil and credential ~= "" then
+    request_headers:add("x-nestbox-proxy-credential", credential)
+  end
   -- The restored address when a PROXY header gave one (the decrypted hop from
   -- the certificate broker), the socket's own address otherwise.
   local info = handle:streamInfo()
@@ -437,7 +462,7 @@ function envoy_on_request(handle)
     -- no visible ClientHello. What we do know is the name the client asked
     -- for; the log says `connect: true` so nobody reads this as a sniffed SNI.
     set(handle, "connect", "true")
-    check_tunnel(handle, headers:get(":authority"), request_headers:get("x-nestbox-source-ip"))
+    check_tunnel(handle, headers:get(":authority"), request_headers:get("x-nestbox-source-ip"), request_headers:get("x-nestbox-proxy-credential"))
     set(handle, "sni", host)
     -- httpCall yields; header objects fetched before it are invalid after it.
     headers = handle:headers()

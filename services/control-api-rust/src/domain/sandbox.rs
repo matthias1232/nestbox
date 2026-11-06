@@ -261,6 +261,106 @@ pub fn auto_stack_lead(role: &str, candidates: &[Uuid]) -> Option<Uuid> {
     }
 }
 
+/// The realm a gateway sandbox's proxy credential is presented for.
+///
+/// The value is part of the `Proxy-Authenticate` challenge and of the Basic
+/// userinfo, so the two cannot drift: a client that answers the challenge builds
+/// the same string this module digests (ADR 0075).
+pub const PROXY_CREDENTIAL_REALM: &str = "nestbox";
+
+/// A fresh token for one gateway sandbox's proxy credential.
+///
+/// 32 random bytes, lowercase hex. The token is the secret; the header that
+/// carries it is built by [`proxy_authorization_header`] and only its digest is
+/// ever stored.
+pub fn mint_proxy_token() -> String {
+    use rand::RngCore;
+    let mut bytes = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The exact `Proxy-Authorization` value for a token.
+///
+/// `Basic base64("nestbox:<token>")`. Basic because that is what a proxy, curl
+/// and Chrome's challenge/response speak; the realm prefix keeps a bare base64
+/// blob from being read as a credential by accident.
+pub fn proxy_authorization_header(token: &str) -> String {
+    use base64::Engine;
+    let userinfo = format!("{PROXY_CREDENTIAL_REALM}:{token}");
+    format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(userinfo)
+    )
+}
+
+/// The digest a presented `Proxy-Authorization` value is looked up by.
+///
+/// `None` means the header cannot be a credential at all (wrong scheme, bad
+/// base64, wrong realm, empty token). The caller must treat that as a *presented*
+/// credential that failed, never as "no credential": falling back to the source
+/// address on a malformed credential would let a request choose its identity
+/// (ADR 0075).
+pub fn proxy_credential_digest(presented: &str) -> Option<String> {
+    use base64::Engine;
+
+    let presented = presented.trim();
+    let (scheme, encoded) = presented.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("basic") {
+        return None;
+    }
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(encoded.trim())
+        .ok()?;
+    let userinfo = String::from_utf8(decoded).ok()?;
+    let (realm, token) = userinfo.split_once(':')?;
+    if realm != PROXY_CREDENTIAL_REALM || token.is_empty() {
+        return None;
+    }
+    Some(digest_of(&userinfo))
+}
+
+/// The stored form of a credential: lowercase hex SHA-256 of the userinfo.
+fn digest_of(userinfo: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(userinfo.as_bytes());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// What an egress decision attributes a request to.
+///
+/// The order is the decision (ADR 0075): a presented credential is the identity,
+/// and a credential that does not verify is a refusal, never a fallback. Only a
+/// request that presented no credential at all may be attributed by the source
+/// address, which is `None` for a gateway sandbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProxyAttribution {
+    /// The credential verified and belongs to this sandbox.
+    Credential(Uuid),
+    /// A credential was presented and did not verify: answer 407.
+    Refused,
+    /// No credential was presented; use the address, if the runner knows one.
+    SourceAddress(Option<Uuid>),
+}
+
+/// Decide what a request may be attributed to.
+///
+/// `verified` is the sandbox the presented credential resolved to on the asking
+/// node, or `None` when the digest is unknown or belongs elsewhere. `source` is
+/// only consulted when `presented` is `None`, so a wrong credential can never be
+/// downgraded to an address-based guess.
+pub fn attribute_egress(
+    presented: Option<&str>,
+    verified: Option<Uuid>,
+    source: Option<Uuid>,
+) -> ProxyAttribution {
+    match (presented, verified) {
+        (Some(_), Some(sandbox_id)) => ProxyAttribution::Credential(sandbox_id),
+        (Some(_), None) => ProxyAttribution::Refused,
+        (None, _) => ProxyAttribution::SourceAddress(source),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,6 +453,66 @@ mod tests {
         sb.status = SandboxStatus::Stopped;
         assert!(sb.can_start());
         assert!(!sb.can_stop());
+    }
+
+    #[test]
+    fn a_credential_digest_matches_only_its_own_header() {
+        let one = proxy_authorization_header(&mint_proxy_token());
+        let two = proxy_authorization_header(&mint_proxy_token());
+        assert!(proxy_credential_digest(&one).is_some());
+        assert_ne!(proxy_credential_digest(&one), proxy_credential_digest(&two));
+        let payload = one.split_once(' ').map(|(_, payload)| payload).unwrap_or("");
+        assert_eq!(
+            proxy_credential_digest(&one),
+            proxy_credential_digest(&format!("bAsIc {payload}")),
+            "the scheme is case-insensitive, so the same credential hashes the same"
+        );
+    }
+
+    #[test]
+    fn a_malformed_header_is_a_failed_credential_not_an_absent_one() {
+        use base64::Engine as _;
+        assert_eq!(proxy_credential_digest("Bearer abc"), None);
+        assert_eq!(proxy_credential_digest("Basic !!!"), None);
+        let wrong_realm =
+            base64::engine::general_purpose::STANDARD.encode("someone-else:abc");
+        assert_eq!(
+            proxy_credential_digest(&format!("Basic {wrong_realm}")),
+            None,
+            "a different realm is not this credential"
+        );
+    }
+
+    #[test]
+    fn another_sandboxes_credential_is_refused_and_never_attributed_by_address() {
+        let address_of_some_sandbox = Some(Uuid::new_v4());
+        let other = proxy_authorization_header(&mint_proxy_token());
+        assert_eq!(
+            attribute_egress(Some(&other), None, address_of_some_sandbox),
+            ProxyAttribution::Refused,
+            "a credential that does not verify must be a 407, not a guess from the address"
+        );
+    }
+
+    #[test]
+    fn a_missing_credential_attributes_to_nobody() {
+        assert_eq!(
+            attribute_egress(None, None, None),
+            ProxyAttribution::SourceAddress(None)
+        );
+    }
+
+    #[test]
+    fn a_verified_credential_beats_the_address() {
+        let (credential_sandbox, address_sandbox) = (Uuid::new_v4(), Uuid::new_v4());
+        assert_eq!(
+            attribute_egress(
+                Some("Basic x"),
+                Some(credential_sandbox),
+                Some(address_sandbox)
+            ),
+            ProxyAttribution::Credential(credential_sandbox)
+        );
     }
 }
 

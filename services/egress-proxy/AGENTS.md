@@ -70,11 +70,16 @@ is not reported twice: the control API wrote it, together with its findings.
 
 The default HTTPS path is a *decided tunnel*, not the broker described below: the
 Lua filter asks the control API about a CONNECT (`check_tunnel` in `extensions/mcp.lua`)
-and refuses on anything but 200. Sandboxes are identified by `x-nestbox-source-ip`,
-which the filter sets from the socket after removing every `x-nestbox-*` header the
-client sent. The node id and token are written into `/tmp/envoy.yaml` and
-`/tmp/mcp.lua` by `start-egress-proxy.sh`. The broker and the loopback listener are
-kept for a deliberate TLS-reading mode.
+and refuses on anything but 200. Sandboxes are identified by a verified
+`Proxy-Authorization` credential when they present one, and by
+`x-nestbox-source-ip` otherwise; the filter sets the source address from the
+socket after removing every `x-nestbox-*` header the client sent, moves
+`Proxy-Authorization` to `x-nestbox-proxy-credential` and strips the original
+before the request goes upstream (ADR 0075). A credential that does not verify is
+a 407 with `Proxy-Authenticate`, never a silent fallback. The node id and token
+are written into `/tmp/envoy.yaml` and `/tmp/mcp.lua` by
+`start-egress-proxy.sh`. The broker and the loopback listener are kept for a
+deliberate TLS-reading mode.
 
 ## How a request flows
 

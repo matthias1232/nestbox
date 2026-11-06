@@ -45,7 +45,7 @@ The architecture test enforces the last two.
 | `system.rs` | Health, readiness (database state plus `disk_free_bytes` from the host load, `null` when the runner does not answer within 2 s; the status code never depends on the disk), runtime, OpenAPI, environments, audit |
 | `sandboxes.rs` | Sandbox list, detail, create (including the optional `gpu_count`), actions (`start`, `stop`, `restart`, `update_image`, each taking an optional `reason` that reaches the audit), recreate and delete (`?reason=`, delete also `?keep_data=`: false removes the roots the sandbox alone uses, container → files → rows), logs, exec, stack membership (`PUT /sandboxes/{id}/stack`) |
 | `sandboxes_settings.rs` | A sandbox's supervisor settings: read the thresholds, write them back |
-| `policies.rs` | Policies (with the kind derived from their sections), the revision history, rules, drafts, traffic windows, and the node-token egress check (`feat/policy-decider`) |
+| `policies.rs` | Policies (with the kind derived from their sections), the revision history, rules, drafts, traffic windows, and the node-token egress check (`feat/policy-decider`); `internal_check` attributes a request by a verified `Proxy-Authorization` credential first, answers 407 for one that does not verify, and only falls back to the source address when none was presented (ADR 0075) |
 | `telemetry.rs` | History, facets, ingest, and the node-token batch from an egress proxy |
 | `events.rs` | SSE streams |
 | `cluster.rs` | Gateways, supervisors |

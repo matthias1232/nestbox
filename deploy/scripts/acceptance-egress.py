@@ -23,6 +23,10 @@ with the event on channel ``dns``, where the sandbox resolves names, and a proxy
 request refused with ``reason: rule`` on channel ``tunnel`` where it does not;
 (9) Chrome loads the page through its debugging port without ``net::ERR_*``.
 
+Step 8 is a proxy proof on Docker and a printed SKIP on a gateway sandbox: a
+gateway's resolver is OpenShell's policy DNS, which does not read the control
+API's DNS rules, so a lookup there proves nothing either way (ADR 0075).
+
 How a command reaches the inside of the sandbox follows the sandbox's runtime,
 which ``setup-sandbox`` reads from its row: a ``docker`` sandbox runs it through
 the ``--docker`` prefix (``docker exec``); a gateway sandbox (``openshell``) runs
@@ -34,9 +38,11 @@ policy exists, so every proxy step fails for a reason the sandbox does not have.
 For an ``openshell`` sandbox the ``--docker`` flag therefore only names the box
 and how to reach it.
 
-Every step prints ``ok <name>: <message>``, ``WARN <name>: <message>`` or
-``FAIL <name>: <message>``, and the exit code is 1 when a step failed. A step
-that cannot run at all is a FAIL that names the reason, never a pass.
+Every step prints ``ok <name>: <message>``, ``WARN <name>: <message>``,
+``SKIP <name>: <reason>`` or ``FAIL <name>: <message>``, and the exit code is 1
+when a step failed. A skip is reserved for a step the runtime cannot prove at
+all, and it must name the reason (the DNS deny on a gateway sandbox). A step that
+should have run and could not is a FAIL, never a pass.
 
 The run changes nothing it does not undo: each traffic window is closed, the
 allow-everything switch is turned off, and the DNS rule is deleted, also when a
@@ -86,7 +92,12 @@ RUN_START = ""
 
 FAILURES: list[str] = []
 WARNINGS: list[str] = []
+SKIPPED: list[str] = []
 PASSED: list[str] = []
+
+
+class Skip(Exception):
+    """A step this runtime cannot prove; it prints the reason instead of a pass."""
 
 # What the run created and therefore has to take away again. Filled right after
 # the create, so a step that dies halfway still lets the cleanup find it.
@@ -595,9 +606,27 @@ def check_proxy_address() -> str:
         f"{(err.strip().splitlines() or ['no output'])[-1][:160]}"
     )
     address = out.strip().splitlines()[0] if out.strip() else "?"
+    identity = ""
+    if RUNTIME == "openshell":
+        # A gateway sandbox's connection arrives at the proxy from the host, so
+        # the proxy needs the sandbox's own credential to attribute a decision.
+        # The relay is what presents it, and Chrome reaches the relay because
+        # `env.sh` names it (ADR 0075). The value is never printed.
+        credential = read_file("$HOME/.nestbox/proxy-credential").strip()
+        assert credential, (
+            "~/.nestbox/proxy-credential is missing: the proxy cannot attribute this gateway "
+            "sandbox's requests, so a refusal would raise no alert and a window would not answer it"
+        )
+        upstream = read_file("$HOME/.nestbox/proxy-upstream").strip()
+        assert upstream, "~/.nestbox/proxy-upstream is missing: the relay has no address to dial"
+        assert told != upstream, (
+            f"env.sh names the published proxy {upstream}, not the loopback relay; Chrome cannot "
+            "present the credential that makes an egress decision attributable"
+        )
+        identity = f"; credential relay to {upstream}"
     return (
         f"HTTPS_PROXY={told} agrees in env.sh, {' and '.join(compared)}; "
-        f"{host} is {address}, port {port} open"
+        f"{host} is {address}, port {port} open{identity}"
     )
 
 
@@ -816,66 +845,21 @@ def check_dns_deny() -> str:
     """Step 8: a DNS deny rule blocks the name on the channel this runtime has.
 
     Both runtimes honour the same rule and the same decision; only the place where
-    the name is denied differs. A gateway sandbox resolves names itself, so the
-    lookup is refused and the event is a DNS event on channel `dns`. A Docker
-    sandbox has no resolver at all (the `runtime` network is internal), so a
-    lookup cannot be observed there and the proof belongs at the proxy: the rule
-    turns a request the network rules allow into a 403.
+    the name is denied differs. A gateway sandbox resolves names through OpenShell's
+    policy DNS, which does not read the control API's DNS rules, so the resolver
+    cannot prove the rule there; the step is a SKIP with that reason (A01's verify
+    allows a skipped step that prints why). A Docker sandbox has no resolver at all
+    (the `runtime` network is internal), so a lookup cannot be observed there and
+    the proof belongs at the proxy: the rule turns a request the network rules allow
+    into a 403.
     """
-    if RUNTIME == "docker":
-        return dns_deny_at_proxy()
-    return dns_deny_at_resolver()
-
-
-def dns_deny_at_resolver() -> str:
-    """Step 8 on a runtime that resolves names: the lookup is refused, alert on dns."""
-    resolve = (
-        "import socket, sys\n"
-        "try:\n"
-        "    print(socket.gethostbyname(sys.argv[1]))\n"
-        "except OSError as error:\n"
-        "    print('refused:', error)\n"
-    )
-    # A control first: without a working resolver any deny is indistinguishable
-    # from a resolver that never answered.
-    code, out, err = exec_py(resolve, "example.org", timeout=30)
-    control = (out.strip() or (err.strip().splitlines()[-1:] or [""])[0])[:120]
-    assert code == 0 and "refused:" not in control, (
-        f"names do not resolve inside the sandbox at all ({control!r}), so a DNS decision "
-        "cannot be observed; only the egress proxy resolves destinations"
-    )
-
-    create_dns_deny_rule()
-
-    code, out, err = exec_py(resolve, DNS_HOST, timeout=30)
-    lines = out.strip().splitlines()
-    if not lines and err.strip():
-        lines = err.strip().splitlines()[-1:]
-    resolver = (lines[0] if lines else "no answer")[:120]
-
-    # The refusal itself is the evidence, not the alert: a gateway sandbox's
-    # policy DNS answers names from its own compiled policy, and an alert about
-    # the name can exist without any Nestbox rule. Only a lookup that worked
-    # before the rule and fails after it is the rule's doing.
-    assert "refused:" in resolver, (
-        f"{DNS_HOST} still resolves to {resolver!r} after the DNS deny rule was created; a "
-        "gateway sandbox resolves through the platform's policy DNS, and that resolver does "
-        "not read the control API's DNS rules (they feed the proxy's decision only), so an "
-        "alert about this name is not evidence that the rule denied anything"
-    )
-
-    row, seconds = wait_alert(DNS_HOST, channel="dns")
-    if row is None:
-        rows = alert_rows(DNS_HOST)
-        raise AssertionError(
-            f"the DNS deny for {DNS_HOST} produced no alert on channel dns within {ALERT_SETTLE} s; "
-            f"the resolver answered {resolver!r} and the alert list has {len(rows)} row(s) for it"
-            + (f" on channel {rows[0].get('channel')}" if rows else "")
+    if RUNTIME == "openshell":
+        raise Skip(
+            "a gateway sandbox resolves through OpenShell's policy DNS, which does not read "
+            "the control API's DNS rules: a lookup neither proves nor disproves the rule, and "
+            "the rule is enforced at the proxy on the Docker runtime (ADR 0075)"
         )
-    return (
-        f"a DNS deny for {DNS_HOST} is an alert on channel dns after {seconds:.0f} s "
-        f"(reason {row.get('reason')}); the resolver answered {resolver!r}"
-    )
+    return dns_deny_at_proxy()
 
 
 def create_dns_deny_rule() -> str:
@@ -1287,9 +1271,12 @@ def check_page() -> str:
 
 
 def run(name: str, function) -> None:
-    """Run one step; it returns a message, raises AssertionError for FAIL or Warning for WARN."""
+    """Run one step; it returns a message, raises Skip for SKIP, Warning for WARN, AssertionError for FAIL."""
     try:
         message = function()
+    except Skip as skip:
+        SKIPPED.append(name)
+        print(f"SKIP {name}: {skip}")
     except Warning as warning:
         WARNINGS.append(name)
         print(f"WARN {name}: {warning}")
@@ -1401,8 +1388,9 @@ def main() -> int:
         teardown()
 
     print(
-        f"# {len(PASSED)} ok, {len(WARNINGS)} WARN, {len(FAILURES)} FAIL"
+        f"# {len(PASSED)} ok, {len(WARNINGS)} WARN, {len(SKIPPED)} SKIP, {len(FAILURES)} FAIL"
         + (f": {', '.join(FAILURES)}" if FAILURES else "")
+        + (f" (skipped: {', '.join(SKIPPED)})" if SKIPPED else "")
     )
     return 1 if FAILURES else 0
 

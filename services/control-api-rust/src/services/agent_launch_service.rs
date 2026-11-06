@@ -40,6 +40,18 @@ const LAUNCHER: &str = r#"#!/bin/sh
 # Nestbox launcher: starts the real agent with the sign-in mode chosen in the console.
 # Written by Nestbox on every change; edit the console, not this file.
 [ -f "$HOME/.nestbox/env.sh" ] && . "$HOME/.nestbox/env.sh"
+# A gateway sandbox's proxy credential lives in a loopback relay, because Chrome
+# (and most tools) cannot take one from --proxy-server. Ensure it is up; the same
+# relay serves the browser in a desktop sandbox (ADR 0075).
+relay="$HOME/.nestbox/bin/nestbox-proxy-relay"
+if [ -x "$relay" ] && command -v python3 >/dev/null 2>&1; then
+  pidfile="$HOME/.nestbox/proxy-relay.pid"
+  if ! kill -0 "$(cat "$pidfile" 2>/dev/null)" 2>/dev/null; then
+    python3 "$relay" >/dev/null 2>&1 &
+    echo $! > "$pidfile"
+    sleep 0.1
+  fi
+fi
 agent="$(basename "$0")"
 mode="$(cat "$HOME/.nestbox/mode/$agent" 2>/dev/null || echo gateway)"
 self_dir="$HOME/.nestbox/bin"
@@ -99,6 +111,126 @@ case "${1:-}" in
 esac
 "#;
 
+/// The loopback relay a gateway sandbox's proxy credential is presented through.
+///
+/// Chrome does not take credentials from `--proxy-server`; a browser asks a proxy
+/// for a challenge and expects an interactive answer. The relay is the answer: it
+/// listens on loopback inside the sandbox, adds this sandbox's
+/// `Proxy-Authorization` to every request and tunnel, and forwards to the
+/// published proxy. The credential is read per connection, so a rotate takes
+/// effect on the next request without restarting anything (ADR 0075).
+const PROXY_RELAY: &str = r#"#!/usr/bin/env python3
+"""A loopback forwarder that adds this sandbox's proxy credential."""
+
+import os
+import socket
+import sys
+import threading
+
+STATE = os.path.join(os.path.expanduser("~"), ".nestbox")
+CREDENTIAL = os.path.join(STATE, "proxy-credential")
+UPSTREAM = os.path.join(STATE, "proxy-upstream")
+LISTEN_HOST = "127.0.0.1"
+LISTEN_PORT = 18087
+
+
+def read_text(path):
+    with open(path, "r", encoding="utf-8") as handle:
+        return handle.read().strip()
+
+
+def parse_upstream(value):
+    rest = value.split("://", 1)[-1].split("/", 1)[0]
+    host, _, port = rest.rpartition(":")
+    if not host:
+        return rest, 80
+    return host, int(port)
+
+
+def pump(source, target, closed):
+    try:
+        while not closed.is_set():
+            data = source.recv(65536)
+            if not data:
+                break
+            target.sendall(data)
+    except OSError:
+        pass
+    finally:
+        closed.set()
+        try:
+            target.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+
+def handle(client):
+    upstream = None
+    try:
+        credential = read_text(CREDENTIAL)
+        host, port = parse_upstream(read_text(UPSTREAM))
+        upstream = socket.create_connection((host, port), 10)
+        client.settimeout(30)
+        buffer = b""
+        while b"\r\n\r\n" not in buffer:
+            chunk = client.recv(65536)
+            if not chunk:
+                return
+            buffer += chunk
+        head, _, rest = buffer.partition(b"\r\n\r\n")
+        lines = head.split(b"\r\n")
+        method = lines[0].split(b" ", 1)[0].upper()
+        kept = [lines[0]]
+        for line in lines[1:]:
+            name = line.split(b":", 1)[0].strip().lower()
+            if name in (b"proxy-authorization", b"proxy-connection", b"connection"):
+                continue
+            kept.append(line)
+        kept.append(b"Proxy-Authorization: " + credential.encode())
+        if method != b"CONNECT":
+            # One request per upstream connection: the header is added once, and
+            # a keep-alive stream would let the next request leave without it.
+            kept.append(b"Connection: close")
+        upstream.sendall(b"\r\n".join(kept) + b"\r\n\r\n" + rest)
+        client.settimeout(None)
+        closed = threading.Event()
+        back = threading.Thread(target=pump, args=(upstream, client, closed), daemon=True)
+        back.start()
+        pump(client, upstream, closed)
+        back.join(timeout=5)
+    except OSError:
+        pass
+    finally:
+        for sock in (client, upstream):
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+
+
+def main():
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        server.bind((LISTEN_HOST, LISTEN_PORT))
+        server.listen(128)
+    except OSError:
+        # Another relay already holds the port: this sandbox has one, which is
+        # the whole point.
+        return 0
+    while True:
+        try:
+            client, _ = server.accept()
+        except OSError:
+            return 0
+        threading.Thread(target=handle, args=(client,), daemon=True).start()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+"#;
+
 /// The install script: writes the three files, the mode files, the CA bundle and
 /// the shell hook. Every write goes through a `.new` file and a `mv`, so a reader
 /// never sees half a script.
@@ -113,7 +245,18 @@ rm -f "$d/bin/.launcher.new"
 printf %s "$2" | base64 -d > "$d/bin/nestbox-agentctl.new"
 chmod 755 "$d/bin/nestbox-agentctl.new"; mv "$d/bin/nestbox-agentctl.new" "$d/bin/nestbox-agentctl"
 printf %s "$3" | base64 -d > "$d/env.sh.new"; mv "$d/env.sh.new" "$d/env.sh"
-shift 3
+if [ -n "${4:-}" ] && command -v python3 >/dev/null 2>&1; then
+  printf %s "$4" | base64 -d > "$d/bin/nestbox-proxy-relay.new"
+  chmod 755 "$d/bin/nestbox-proxy-relay.new"; mv "$d/bin/nestbox-proxy-relay.new" "$d/bin/nestbox-proxy-relay"
+  printf %s "$5" | base64 -d > "$d/proxy-credential.new"
+  chmod 600 "$d/proxy-credential.new"; mv "$d/proxy-credential.new" "$d/proxy-credential"
+  printf '%s\n' "$6" > "$d/proxy-upstream.new"; mv "$d/proxy-upstream.new" "$d/proxy-upstream"
+  if ! kill -0 "$(cat "$d/proxy-relay.pid" 2>/dev/null)" 2>/dev/null; then
+    python3 "$d/bin/nestbox-proxy-relay" >/dev/null 2>&1 &
+    echo $! > "$d/proxy-relay.pid"
+  fi
+fi
+shift 6
 for pair in "$@"; do
   printf '%s\n' "${pair#*=}" > "$d/mode/${pair%%=*}"
 done
@@ -179,6 +322,7 @@ fn render_env_sh(egress_env: &BTreeMap<String, String>) -> String {
         "https_proxy",
         "all_proxy",
         "no_proxy",
+        "NESTBOX_PROXY_UPSTREAM",
     ] {
         if let Some(value) = egress_env.get(key) {
             out.push_str(&format!("export {key}={}\n", shell_quote(value)));
@@ -281,11 +425,18 @@ fn launcher_with_origin_for(egress_env: &BTreeMap<String, String>, origin: Optio
 /// binaries are and which CA bundle it has; the control plane only supplies the
 /// text. A sandbox that cannot be reached is a 503 rather than a silent success,
 /// so a mode change never claims to have taken effect when it did not.
+///
+/// `credential` and `upstream` are present only for a gateway sandbox: the relay
+/// script, the `Proxy-Authorization` header and the address it dials are written
+/// as files, never as environment variables that a process list or a stored spec
+/// would expose (ADR 0075).
 pub async fn install(
     ctx: &ServiceContext,
     sandbox_name: &str,
     modes: &[(AgentKind, AgentAuthMode)],
     egress_env: &BTreeMap<String, String>,
+    credential: Option<&str>,
+    upstream: Option<&str>,
 ) -> Result<(), ApiError> {
     let engine = base64::engine::general_purpose::STANDARD;
     let mut command = vec![
@@ -296,6 +447,9 @@ pub async fn install(
         engine.encode(launcher_with_origin(egress_env)),
         engine.encode(AGENTCTL),
         engine.encode(render_env_sh(egress_env)),
+        credential.map(|_| engine.encode(PROXY_RELAY)).unwrap_or_default(),
+        credential.map(|value| engine.encode(value)).unwrap_or_default(),
+        upstream.map(str::to_string).unwrap_or_default(),
     ];
     for (agent, mode) in modes {
         command.push(format!("{}={}", agent.as_str(), mode.as_str()));
@@ -495,7 +649,13 @@ mod tests {
 
     /// Write a script to a throw-away file and ask the shell whether it parses.
     fn parses(script: &str, name: &str) -> bool {
-        let path = std::env::temp_dir().join(format!("nestbox-b01-{}-{name}", std::process::id()));
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "nestbox-b01-{}-{name}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         if std::fs::write(&path, script).is_err() {
             return false;
         }

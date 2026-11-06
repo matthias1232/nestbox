@@ -147,6 +147,113 @@ pub async fn sandbox_scope(
     Ok(None)
 }
 
+/// Which sandbox owns a presented credential, and where it runs.
+///
+/// The lookup is deliberately unscoped: the proxy presents a digest before any
+/// tenant is known, and the row holds no tenant content beyond the ids (ADR
+/// 0075). The digest row names its environment, so the second read sets that one
+/// scope instead of walking every environment: the hot path of every gateway
+/// request goes through here. `node_id` is read live, so a sandbox that moved is
+/// refused by its old machine.
+pub async fn proxy_credential_owner(
+    pool: &sqlx::PgPool,
+    digest: &str,
+) -> Result<Option<(Uuid, Uuid, Uuid)>, StoreError> {
+    let row: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT sandbox_id, environment_id FROM sandbox_proxy_credentials WHERE digest = $1",
+    )
+    .bind(digest)
+    .fetch_optional(pool)
+    .await?;
+    let Some((sandbox_id, environment_id)) = row else {
+        return Ok(None);
+    };
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config('app.environment_id', $1, true)")
+        .bind(environment_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    let node_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT node_id FROM sandboxes
+          WHERE environment_id = $1 AND id = $2 AND status <> 'deleted'",
+    )
+    .bind(environment_id)
+    .bind(sandbox_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(node_id.map(|node_id| (sandbox_id, environment_id, node_id)))
+}
+
+/// Register or replace one sandbox's proxy credential.
+///
+/// Only the digest and the `db://` locator are written; the value is sealed in
+/// `stored_secrets` by the caller. The `SELECT` from `sandboxes` keeps the write
+/// inside the caller's tenant and answers `NotFound` for an id the scope cannot
+/// see, instead of relying on the foreign key alone.
+pub async fn put_proxy_credential(
+    scope: &mut TenantScope<'_>,
+    sandbox_id: Uuid,
+    digest: &str,
+    locator: &str,
+) -> Result<(), StoreError> {
+    let environment_id = scope.environment_id();
+    let affected = sqlx::query(
+        "INSERT INTO sandbox_proxy_credentials (sandbox_id, environment_id, digest, locator)
+         SELECT s.id, s.environment_id, $2, $3
+           FROM sandboxes s
+          WHERE s.id = $1 AND s.environment_id = $4
+         ON CONFLICT (sandbox_id) DO UPDATE
+            SET digest = EXCLUDED.digest, locator = EXCLUDED.locator, rotated_at = now()",
+    )
+    .bind(sandbox_id)
+    .bind(digest)
+    .bind(locator)
+    .bind(environment_id)
+    .execute(scope.connection())
+    .await?
+    .rows_affected();
+    if affected == 0 {
+        return Err(StoreError::NotFound);
+    }
+    Ok(())
+}
+
+/// The `db://` locator of a sandbox's credential, if one was minted.
+pub async fn proxy_credential_locator(
+    scope: &mut TenantScope<'_>,
+    sandbox_id: Uuid,
+) -> Result<Option<String>, StoreError> {
+    Ok(sqlx::query_scalar(
+        "SELECT locator FROM sandbox_proxy_credentials
+          WHERE environment_id = $1 AND sandbox_id = $2",
+    )
+    .bind(scope.environment_id())
+    .bind(sandbox_id)
+    .fetch_optional(scope.connection())
+    .await?)
+}
+
+/// Remove one sandbox's credential registration.
+///
+/// The sealed value is left in the vault: it is unreachable without the digest
+/// row, and the next sandbox of the same name overwrites it. Deleting the row is
+/// what makes a credential stop working immediately.
+pub async fn delete_proxy_credential(
+    scope: &mut TenantScope<'_>,
+    sandbox_id: Uuid,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "DELETE FROM sandbox_proxy_credentials
+          WHERE environment_id = $1 AND sandbox_id = $2",
+    )
+    .bind(scope.environment_id())
+    .bind(sandbox_id)
+    .execute(scope.connection())
+    .await?;
+    Ok(())
+}
+
 /// The windows that cover traffic right now.
 ///
 /// `now()` is the database's clock, so a window opened by the console and a
