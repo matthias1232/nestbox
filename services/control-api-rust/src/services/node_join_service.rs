@@ -659,6 +659,17 @@ pub async fn script(ctx: &ServiceContext, config: &Config, token: &str) -> Resul
         .replace("__APPLY__", &apply))
 }
 
+/// The three files a join line carries for a role: prepare half, apply half, compose.
+///
+/// A gateway runs its own package (ADR 0072); every other role runs the runner node package.
+fn package_for(role: crate::domain::node::NodeRole) -> (&'static str, &'static str, &'static str) {
+    if role == crate::domain::node::NodeRole::Gateway {
+        (GATEWAY_PREPARE_SCRIPT, GATEWAY_APPLY_SCRIPT, GATEWAY_COMPOSE)
+    } else {
+        (PREPARE_SCRIPT, APPLY_SCRIPT, "")
+    }
+}
+
 fn nonempty(value: &str) -> Option<String> {
     let value = value.trim();
     if value.is_empty() {
@@ -1391,28 +1402,11 @@ pub async fn access(
     ctx: &ServiceContext,
     config: &Config,
     principal: &Principal,
-    node_id: Uuid,
+    id: Uuid,
 ) -> Result<NodeAccess, ApiError> {
-    require(principal, Permission::NodeRead)?;
-    let node = load_ssh_node(ctx, principal, node_id).await?;
-    // The control plane itself is not reached with a node key: the operator is already on it.
-    if node.is_local {
-        return Ok(NodeAccess::none(node.id, node.name));
-    }
-    let gateway = jump_for(ctx, principal, &node, config).await?;
-    let ways = access_ways(
-        &node.attach,
-        &node.ssh_path,
-        node.overlay_ip.as_deref(),
-        node.lan_address.as_deref(),
-        &gateway.name,
-        gateway.address.as_deref(),
-    );
-    Ok(NodeAccess {
-        node_id: node.id,
-        node_name: node.name,
-        ways,
-    })
+    // One implementation of the three ways: `access_service` builds the literal commands
+    // (G08). This wrapper keeps the name the older callers used.
+    crate::services::access_service::node_access(ctx, config, principal, id).await
 }
 
 /// The public half and fingerprint of an OpenSSH private key.
