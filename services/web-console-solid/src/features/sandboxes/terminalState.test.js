@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   MAX_TRIES,
   closeReasonText,
+  inputRoute,
+  isTerminalAnswer,
   nextDelay,
   retryText,
   shouldRetry,
@@ -121,5 +123,45 @@ describe('socketReasonText', () => {
     assert.equal(socketReasonText({ code: 1000 }, true), 'the server closed the connection');
     assert.equal(socketReasonText({ code: 1011 }, true), 'the connection closed (code 1011)');
     assert.equal(socketReasonText({ code: 4001 }, false), 'the connection closed (code 4001)');
+  });
+});
+
+describe('isTerminalAnswer', () => {
+  it('knows the replies xterm makes to a device-attribute query', () => {
+    assert.equal(isTerminalAnswer('\u001b[?1;2c'), true);
+    assert.equal(isTerminalAnswer('\u001b[>0;276;0c'), true);
+  });
+
+  it('knows the colour and DCS replies', () => {
+    assert.equal(isTerminalAnswer('\u001b]10;rgb:ffff/ffff/ffff\u001b\\'), true);
+    assert.equal(isTerminalAnswer('\u001bP!|00000000\u001b\\'), true);
+  });
+
+  it('does not mistake a key press for an answer', () => {
+    assert.equal(isTerminalAnswer('a'), false);
+    assert.equal(isTerminalAnswer('\r'), false);
+    assert.equal(isTerminalAnswer('\u001b'), false);
+    assert.equal(isTerminalAnswer('\u001b[A'), false);
+    assert.equal(isTerminalAnswer('\u001b?'), false);
+    assert.equal(isTerminalAnswer(''), false);
+    assert.equal(isTerminalAnswer(null), false);
+  });
+});
+
+describe('inputRoute', () => {
+  it('sends a keystroke to the connection the tab has now', () => {
+    assert.equal(inputRoute(false, true, 'l'), 'current');
+    assert.equal(inputRoute(true, true, 'ls\r'), 'current');
+    assert.equal(inputRoute(true, false, 'ls\r'), 'none');
+  });
+
+  it('sends an answer to the connection that delivered the question', () => {
+    assert.equal(inputRoute(true, true, '\u001b[?1;2c'), 'source');
+    assert.equal(inputRoute(true, false, '\u001b[?1;2c'), 'source');
+  });
+
+  it('drops a late answer instead of typing it into the next shell', () => {
+    assert.equal(inputRoute(false, true, '\u001b[?1;2c'), 'none');
+    assert.equal(inputRoute(false, false, '\u001b[>0;276;0c'), 'none');
   });
 });

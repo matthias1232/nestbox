@@ -79,6 +79,7 @@ import { mergeTabs, sshCommand, puttyHint } from '../workbox/sessions.js';
 import {
   MAX_TRIES,
   closeReasonText,
+  inputRoute,
   nextDelay,
   retryText,
   shouldRetry,
@@ -172,6 +173,12 @@ export default function TerminalTab(props) {
   // Bumped whenever the socket is replaced, so a late handler of the old socket
   // cannot change the state of the new one.
   let generation = 0;
+  // The connections of the chunks xterm has been handed but not parsed yet, oldest
+  // first. `write()` only queues a chunk; the parse — and with it the answer a
+  // device-attribute or colour query produces — happens later, possibly after the
+  // tab reconnected. This queue is what tells an answer which connection asked
+  // (see `inputRoute` in terminalState.js).
+  const unparsed = [];
   // The text the selection watcher copied last; the same text is not copied twice.
   let lastCopied = '';
   let selectionTimer = null;
@@ -245,6 +252,20 @@ export default function TerminalTab(props) {
     }, nextDelay(attempt));
   }
 
+  /**
+   * Hand one chunk of the session's output to xterm, and remember who sent it.
+   *
+   * xterm parses the chunk later (`write` only queues it), so the answers it builds
+   * while parsing must be traced back to the connection that delivered the question.
+   * The callbacks run in the order the chunks were written, so the oldest entry of
+   * `unparsed` is the chunk being parsed right now.
+   */
+  function writeOutput(ws, text) {
+    if (!text || !term) return;
+    unparsed.push(ws);
+    term.write(text, () => { unparsed.shift(); });
+  }
+
   /** One connection attempt; `connect` is the fresh start that resets the count. */
   function attemptConnect(tab) {
     clearRetry();
@@ -295,7 +316,7 @@ export default function TerminalTab(props) {
           /* output */
         }
       }
-      term.write(text);
+      writeOutput(ws, text);
     };
     ws.onclose = (event) => {
       if (run !== generation) return;
@@ -595,7 +616,18 @@ export default function TerminalTab(props) {
       term.loadAddon(new WebLinksAddon((_event, uri) => window.open(uri, '_blank', 'noopener,noreferrer')));
       term.open(host);
       fitAndResize();
-      term.onData((data) => socket?.readyState === WebSocket.OPEN && socket.send(data));
+      term.onData((input) => {
+        // The answer to a query goes to the connection that delivered the query,
+        // the keystroke to the one the tab has now (terminalState.js `inputRoute`).
+        const source = unparsed[0] || null;
+        const route = inputRoute(
+          source?.readyState === WebSocket.OPEN,
+          socket?.readyState === WebSocket.OPEN,
+          input,
+        );
+        const target = route === 'source' ? source : route === 'current' ? socket : null;
+        if (target?.readyState === WebSocket.OPEN) target.send(input);
+      });
       // xterm keeps its selection internally, so the browser's own copy never
       // sees it. Copy on release of the mouse (a user gesture, which the old
       // clipboard path needs on plain HTTP) and on Ctrl+Shift+C / Ctrl+Insert /

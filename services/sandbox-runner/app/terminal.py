@@ -485,17 +485,20 @@ def has_tmux(container: Any) -> bool:
     """Whether this container's image has tmux, asked once per container.
 
     The answer decides whether a tab is a tmux session (durable across a reload)
-    or a plain shell (honest, but not persistent). It is cached by container id so
-    reconnecting a tab does not spawn a probe process and so the console can show
-    the missing-tmux note once rather than once per command. A probe that cannot
-    run at all (the socket is gone) counts as "no tmux", because a plain shell
-    still works; a runtime that refuses the call is left to the caller's error
-    path rather than silently guessed at.
+    or a plain shell (honest, but not persistent). **Only a positive answer is
+    remembered.** A negative one is asked again on the next attach, because a
+    probe that could not run — the socket was busy, the container was still
+    starting — looks exactly like an image without tmux, and a cached mistake
+    would silently turn every later tab of that container into a shell that dies
+    with the browser. That is what happened on the appliance: one failed probe
+    made the desktop sandbox report "no tmux" for the life of the runner process,
+    and its tabs stopped being durable. A container that really has no tmux costs
+    one `docker exec` per attach, which is the price of not lying about it.
     """
     key = getattr(container, "id", None) or getattr(container, "name", "")
     with _TMUX_LOCK:
-        if key in _TMUX:
-            return _TMUX[key]
+        if _TMUX.get(key) is True:
+            return True
     try:
         code, _ = container.exec_run(
             ["sh", "-c", "command -v tmux >/dev/null"],
@@ -505,8 +508,9 @@ def has_tmux(container: Any) -> bool:
         present = code == 0
     except (OSError, ValueError):
         present = False
-    with _TMUX_LOCK:
-        _TMUX[key] = present
+    if present:
+        with _TMUX_LOCK:
+            _TMUX[key] = True
     return present
 
 
