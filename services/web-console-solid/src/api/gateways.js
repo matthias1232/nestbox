@@ -1,8 +1,13 @@
 // Network gateways: the nodes that hub their own nodes (ADR 0072).
 //
-// The old OpenShell gateway is `cluster.js`; this module never touches it. A create sends
-// the site and name only once G02 lands the `/24` allocation; today the write answers 501
-// and the list/detail calls answer.
+// The old OpenShell gateway is `cluster.js`; this module never touches it. The reads
+// (`list`, `get`) answer today. Every write still answers 501 `server.not_implemented`
+// until its package lands it: create/edit/delete with G02, client profiles with G08. The
+// console shows that answer as "not built yet" and never as a saved form.
+//
+// `create` deliberately sends no `overlay_cidr`/`overlay_ip`: the service allocates one
+// /24 per gateway and makes the gateway `.1` in it, so a client that picked a network
+// would collide with the next gateway.
 
 import { request } from './client.js';
 

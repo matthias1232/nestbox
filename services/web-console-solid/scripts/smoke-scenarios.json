@@ -1374,6 +1374,119 @@
     ]
   },
   {
+    "name": "26-gateways",
+    "path": "/gateways",
+    "wait": 4000,
+    "note": "G06: the list has the hub row with all eight columns, the add wizard walks from 'where it runs' to its review step and shows the literal join line, and the hub detail has the WireGuard facts, the peer table and the three-pattern drawing. Nothing is created: the create endpoint answers 501 until G02 lands it, so the scenario stops on Review and closes the wizard.",
+    "steps": [
+      {
+        "expectText": "Gateways"
+      },
+      {
+        "expectSelector": ".gw-table tbody tr"
+      },
+      {
+        "expectSelector": ".gw-table .badge.info"
+      },
+      {
+        "eval": "(() => { const cells = [...document.querySelectorAll('.gw-table tbody tr:first-child td')]; return cells.length >= 8 && cells[3].textContent.trim().length > 0 && cells[5].textContent.trim().length > 0; })()"
+      },
+      {
+        "click": ".page-head button.primary"
+      },
+      {
+        "wait": 700
+      },
+      {
+        "expectSelector": ".gw-wizard-box .wizard"
+      },
+      {
+        "click": ".gw-option:nth-of-type(2)"
+      },
+      {
+        "wait": 300
+      },
+      {
+        "expectSelector": ".gw-wizard-box input[placeholder='203.0.113.7']"
+      },
+      {
+        "click": ".gw-wizard-box input[placeholder='203.0.113.7']"
+      },
+      {
+        "type": "203.0.113.9"
+      },
+      {
+        "click": ".wizard-footer button.primary"
+      },
+      {
+        "wait": 400
+      },
+      {
+        "click": ".gw-wizard-box input[placeholder='berlin']"
+      },
+      {
+        "type": "smoke-gw"
+      },
+      {
+        "eval": "(() => { const select = document.querySelector('.gw-wizard-box select'); if (!select) return false; const option = [...select.options].find((item) => item.value); if (!option) return false; select.value = option.value; select.dispatchEvent(new Event('change', { bubbles: true })); return true; })()"
+      },
+      {
+        "wait": 300
+      },
+      {
+        "click": ".wizard-footer button.primary"
+      },
+      {
+        "wait": 400
+      },
+      {
+        "click": ".gw-wizard-box input[placeholder='gw.example.com']"
+      },
+      {
+        "type": "gw.smoke.example"
+      },
+      {
+        "click": ".wizard-footer button.primary"
+      },
+      {
+        "wait": 500
+      },
+      {
+        "expectText": "This will make the following calls"
+      },
+      {
+        "eval": "(() => { const line = document.querySelector('.gw-one-liner'); return !!line && line.textContent.includes('/api/v1/join/') && line.textContent.includes('<token>'); })()"
+      },
+      {
+        "click": ".gw-wizard-head button.ghost"
+      },
+      {
+        "wait": 400
+      },
+      {
+        "click": ".gw-name"
+      },
+      {
+        "wait": 2500
+      },
+      {
+        "eval": "location.pathname.startsWith('/gateways/')"
+      },
+      {
+        "expectSelector": ".gw-facts"
+      },
+      {
+        "expectSelector": ".gw-peers-section"
+      },
+      {
+        "eval": "(() => { const section = document.querySelector('.gw-peers-section'); if (!section) return false; return section.querySelectorAll('.gw-peers tbody tr').length > 0 || section.textContent.includes('No peer has been reported yet.'); })()"
+      },
+      {
+        "expectSelector": ".gw-help svg"
+      }
+    ]
+  },
+  {
     "name": "20-member",
     "path": "/my",
     "wait": 6000,
