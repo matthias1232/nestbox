@@ -1,0 +1,344 @@
+/* Gateways: the list table, the add wizard, the peer table and the attachment drawing.
+ *
+ * Tokens only: every colour is a variable from tokens.css, because this screen must look
+ * like the rest of the console and the guard in `tokens.test.js` fails on a hex value.
+ * The table is fixed-layout so a long gateway name or a long endpoint cannot push its
+ * neighbour out of the frame; below the minimum width the wrapper scrolls.
+ *
+ * Loaded by `features/gateways/GatewaysPage.jsx` and `GatewayPage.jsx`, not by main.jsx:
+ * the styles travel with the screen that uses them.
+ */
+
+.gw-intro {
+  max-width: 78ch;
+  margin: 0 0 var(--space-4);
+}
+
+.gw-footnote {
+  max-width: 90ch;
+  margin: var(--space-2) 0 0;
+}
+
+.gw-title-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: var(--space-2) 0 0;
+}
+
+/* The list ---------------------------------------------------------- */
+
+.gw-table {
+  table-layout: fixed;
+  width: 100%;
+  min-width: 1080px;
+}
+
+.gw-table th,
+.gw-table td {
+  padding-left: var(--space-2);
+  padding-right: var(--space-2);
+  vertical-align: top;
+}
+
+.gw-table th {
+  vertical-align: middle;
+}
+
+.gw-table th.col-gw-name { width: auto; }
+.gw-table col.col-gw-site,
+.gw-table th.col-gw-site { width: 130px; }
+.gw-table col.col-gw-status,
+.gw-table th.col-gw-status { width: 96px; }
+.gw-table col.col-gw-tunnel,
+.gw-table th.col-gw-tunnel { width: 170px; }
+.gw-table col.col-gw-transfer,
+.gw-table th.col-gw-transfer { width: 104px; }
+.gw-table col.col-gw-nodes,
+.gw-table th.col-gw-nodes { width: 96px; }
+.gw-table col.col-gw-endpoint,
+.gw-table th.col-gw-endpoint { width: 190px; }
+.gw-table col.col-gw-overlay,
+.gw-table th.col-gw-overlay { width: 150px; }
+
+.gw-table td.col-gw-endpoint,
+.gw-table td.col-gw-overlay {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gw-name-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.gw-name {
+  font-weight: 700;
+}
+
+/* The wizard -------------------------------------------------------- */
+
+.gw-wizard-box {
+  margin-top: var(--space-6);
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-4);
+}
+
+.gw-wizard-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+.gw-wizard-head h2 {
+  margin: 0;
+}
+
+.gw-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+}
+
+.gw-option {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  text-align: left;
+  font-weight: 400;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  padding: var(--space-3);
+}
+
+.gw-option strong {
+  font-weight: 700;
+}
+
+.gw-option span {
+  color: var(--fg-muted);
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+
+.gw-option:hover {
+  background: var(--bg-hover);
+}
+
+.gw-option.on {
+  border-color: var(--border-strong);
+  background: var(--accent-dim);
+}
+
+.gw-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.gw-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-bottom: var(--space-3);
+  max-width: 480px;
+}
+
+.gw-field > span {
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+}
+
+.gw-field textarea {
+  width: 100%;
+}
+
+.gw-not-built {
+  border: 1px solid var(--border-strong);
+  border-left: 2px solid var(--warn);
+  background: var(--bg-raised);
+  padding: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.gw-not-built strong {
+  display: block;
+  color: var(--warn);
+  font: 700 0.68rem var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  margin-bottom: var(--space-1);
+}
+
+.gw-not-built p {
+  margin: 0;
+  color: var(--fg-muted);
+}
+
+.gw-calls,
+.gw-review {
+  margin: 0 0 var(--space-3);
+  padding-left: var(--space-5);
+}
+
+.gw-calls li,
+.gw-review li {
+  padding: 2px 0;
+}
+
+.gw-one-liner {
+  background: var(--bg-inset);
+  border: 1px solid var(--border);
+  padding: var(--space-3);
+  margin: 0 0 var(--space-3);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.gw-created {
+  border: 1px solid var(--border-strong);
+  background: var(--bg-raised);
+  padding: var(--space-4);
+}
+
+.gw-created h2 {
+  margin-top: 0;
+}
+
+/* The detail page --------------------------------------------------- */
+
+.gw-facts {
+  max-width: 780px;
+  margin-bottom: var(--space-4);
+}
+
+.gw-key {
+  overflow-wrap: anywhere;
+}
+
+.gw-peers,
+.gw-nodes,
+.gw-maps {
+  min-width: 640px;
+}
+
+.gw-edit {
+  border: 1px solid var(--border);
+  background: var(--bg-raised);
+  padding: var(--space-4);
+  margin-bottom: var(--space-4);
+}
+
+.gw-edit h2 {
+  margin-top: 0;
+}
+
+/* How to use this --------------------------------------------------- */
+
+.gw-help {
+  margin-top: var(--space-6);
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-4);
+}
+
+.gw-help-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: var(--space-5);
+  align-items: start;
+}
+
+@media (max-width: 1100px) {
+  .gw-help-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.gw-drawing {
+  margin: 0;
+}
+
+.gw-drawing svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--border);
+  background: var(--bg-inset);
+}
+
+.gw-svg-box {
+  fill: var(--bg-raised);
+  stroke: var(--border-strong);
+  stroke-width: 1;
+}
+
+.gw-svg-gateway {
+  stroke: var(--accent-line);
+}
+
+.gw-svg-link {
+  fill: none;
+  stroke: var(--accent-line);
+  stroke-width: 1;
+}
+
+/* A LAN attach has no tunnel, so its link is drawn as a dashed line: the drawing says
+   "reachable, but not through WireGuard" without a second colour. */
+.gw-svg-lan {
+  fill: none;
+  stroke: var(--border-strong);
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
+}
+
+.gw-arrow-head {
+  fill: var(--accent-line);
+}
+
+.gw-svg-title {
+  font: 700 0.72rem var(--font);
+  fill: var(--fg);
+}
+
+.gw-svg-label {
+  font: 0.66rem var(--mono);
+  fill: var(--fg-muted);
+}
+
+.gw-drawing figcaption {
+  margin-top: var(--space-2);
+}
+
+.gw-patterns {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.gw-patterns li {
+  border-left: 2px solid var(--accent-line);
+  padding-left: var(--space-3);
+}
+
+.gw-patterns strong {
+  display: block;
+  margin-bottom: var(--space-1);
+}
+
+.gw-patterns span {
+  color: var(--fg-muted);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
