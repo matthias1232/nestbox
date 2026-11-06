@@ -159,7 +159,7 @@ def ssh_options() -> list[str]:
     ]
 
 
-def client(host: str, port: int) -> str:
+def client(host: str, port: int | None = None) -> str:
     """`host` as a dial address; a bare IPv6 literal needs its brackets."""
     return f"[{host}]" if ":" in host and not host.startswith("[") else host
 
@@ -257,7 +257,7 @@ def step_host_key(sandbox_id: str, host: str, port: int) -> None:
     if not keyscan or not shutil.which("ssh-keygen"):
         skip("host-key-matches", "ssh-keyscan or ssh-keygen is not installed here")
         return
-    scan = run([keyscan, "-T", "5", "-p", str(port), client(host)])
+    scan = run([keyscan, "-T", "5", "-p", str(port), client(host, port)])
     if scan.returncode != 0 or not scan.stdout:
         check("host-key-matches", False, f"ssh-keyscan answered {scan.returncode}")
         return
