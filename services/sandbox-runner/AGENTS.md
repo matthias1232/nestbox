@@ -173,6 +173,24 @@ open terminal endpoint there would be a shell into every neighbour.
 seconds instead of half an hour; the live ten-minute check is
 `deploy/scripts/terminal-idle-check.py`.
 
+## The SFTP subsystem
+
+Every SFTP call is one short command inside the sandbox, and the transport is one
+object per channel: `shell_for` returns a shell whose `run` and `spawn` are the
+two halves `SandboxFiles` takes (`SandboxFiles(shell.run, shell.spawn)`), and the
+shell is itself callable, so `SandboxFiles(shell)` works too. There is no second
+seam: another runtime adds a shell class, not a path through the door.
+
+An upload streams into one long-running `dd of=… conv=notrunc` opened at the byte
+it writes at, so opening an existing file never truncates it: only `FXF_TRUNC`
+truncates, once, in `truncate`. That is what makes a resumed upload (`sftp reput`,
+WinSCP) keep its prefix byte for byte. A write behind the stream is a positioned
+`dd bs=1`; a jump forward starts a new stream at the new byte, which leaves a hole
+instead of a zero buffer in memory; a jump larger than `MAX_WRITE_GAP` (1 MiB) is
+refused with `EFBIG` rather than allocated. `read`, `write` and `close` of the SFTP
+server run in `asyncio.to_thread`, because the loop they would block also serves
+every terminal and every desktop of this runner.
+
 ## Files
 
 | File | Responsibility |
@@ -185,8 +203,8 @@ seconds instead of half an hour; the live ten-minute check is
 | `app/processes.py` | `docker top` for one sandbox |
 | `app/commands.py` | What starts in a sandbox and by which way in (terminal, ssh, inside), from the parent chain; a ring buffer filled while somebody polls |
 | `app/gateway_exec.py` | Running things inside a sandbox whichever runtime holds it: `exec_run` (probes), `GatewayPty` (terminal through `openshell sandbox exec --tty`; `open_command` for any argv, as the SSH door needs), `GatewayStream` (desktop bridge). `docker exec` runs outside a gateway sandbox's boundary, so gateway sandboxes never use it |
-| `app/ssh_gateway.py` | The SSH door: key auth, an SFTP subsystem scoped to the sandbox user (one short command per operation, never the runner's own filesystem), no port forwarding. A login lands in the tmux tab `nestbox-ssh` (`attach <tab>` joins a browser tab) and a dropped client only detaches; gateway sandboxes go through `GatewayPty.open_command`. `host_key_fingerprint()` is what the console shows before the first connect |
-| `tests/test_ssh_gateway.py` | Frame demux, the tab-versus-command choice, the end of a session (Ctrl-D without tmux, detach with it), and the SFTP rules — paths as argv, block-aligned reads, streamed writes — plus one real SFTP session against a local directory, all without Docker |
+| `app/ssh_gateway.py` | The SSH door: key auth, an SFTP subsystem scoped to the sandbox user (one short command per operation, never the runner's own filesystem), no port forwarding. A login lands in the tmux tab `nestbox-ssh` (`attach <tab>` joins a browser tab) and a dropped client only detaches; gateway sandboxes go through `GatewayPty.open_command`. `host_key_fingerprint()` is what the console shows before the first connect. The file transport is one seam — `shell_for` returns a shell whose `run`/`spawn` are what `SandboxFiles` takes — and a write never truncates unless the client sent `FXF_TRUNC` (see below) |
+| `tests/test_ssh_gateway.py` | Frame demux, the tab-versus-command choice, the end of a session (Ctrl-D without tmux, detach with it), and the SFTP rules — paths as argv, block-aligned reads, one positioned `dd` per upload, a resumed upload that keeps its prefix byte for byte, the `MAX_WRITE_GAP` refusal, the transport seam through `shell_for` with a fake Docker client, and a slow read that leaves the event loop free — plus one real SFTP session against a local directory, all without Docker |
 | `app/connections.py` | The sockets of one sandbox and the process that owns each, by a fixed `sh` probe run as the sandbox user; a sample, not a trace |
 | `app/vnc.py` | The desktop transport: node token, then a fixed `python3` bridge in the container copies bytes between `127.0.0.1:5900` and the WebSocket; nothing is recorded. With `?view=1`, `RfbClientFilter` lets the RFB handshake and framebuffer requests through and drops every key, pointer, clipboard and resize message. `ExecStream.close` shuts the socket down before it closes it, which is what wakes the reader thread; closing alone left that thread blocked in `recv`, one per viewer, until the loop's thread pool was full and every new desktop and terminal hung on "Connecting…". The socket is closed exactly once, and `WebSocketDisconnect` from a browser that left is an ending, not a traceback. `close_bridge` waits for the gateway's `pkill` instead of starting and killing a CLI, which never ran it |
 | `app/inventory.py` | Runs the probe and parses its sections |

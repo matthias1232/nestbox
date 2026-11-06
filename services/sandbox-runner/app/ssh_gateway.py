@@ -31,6 +31,7 @@ from __future__ import annotations
 from app.workload import get_container, list_workloads, sandbox_name
 
 import asyncio
+import errno
 import hashlib
 import hmac
 import logging
@@ -446,6 +447,12 @@ async def serve(
 # own user, its own view of the filesystem, and never the runner's files.
 
 SFTP_BLOCK = 65_536
+# A client may jump forward inside one handle — a sparse file, or a client that
+# retries with the wrong offset. A small hole is a position for `dd` and costs
+# nothing; a jump of many gigabytes is a broken transfer, not a file to fill, so
+# it is refused instead of written or buffered. Stated here because a caller has
+# to be able to predict the refusal.
+MAX_WRITE_GAP = 16 * SFTP_BLOCK
 
 
 class _ExecStream:
@@ -531,6 +538,10 @@ class _DockerShell:
         self._client = client
         self._container = container
 
+    def __call__(self, argv: list[str], stdin: bytes | None = None) -> tuple[int, bytes, bytes]:
+        """The shell is itself the transport, so `SandboxFiles(shell)` works."""
+        return self.run(argv, stdin)
+
     def spawn(self, argv: list[str]) -> _ExecStream:
         created = self._client.api.exec_create(
             self._container.id, argv, stdin=True, stdout=True, stderr=True
@@ -547,6 +558,10 @@ class _GatewayShell:
 
     def __init__(self, name: str) -> None:
         self._name = name
+
+    def __call__(self, argv: list[str], stdin: bytes | None = None) -> tuple[int, bytes, bytes]:
+        """The shell is itself the transport, so `SandboxFiles(shell)` works."""
+        return self.run(argv, stdin)
 
     def _args(self, argv: list[str], timeout: int) -> list[str]:
         from app import openshell_backend as osh
@@ -624,10 +639,16 @@ class SandboxFiles:
     this class has no Docker in it and its tests record the commands instead of
     running them. Paths travel as argv words and are referenced as `"$1"` in the
     script, which is what makes a name with a space, a quote or a `$` harmless.
+
+    `spawn(argv)` is the second half of the same transport: the long-running
+    writer an upload streams into. It is passed next to `run` by
+    `sftp_factory` (`SandboxFiles(shell.run, shell.spawn)`) and defaults to a
+    `spawn` attribute on `run`, so a test transport can be one callable object.
     """
 
-    def __init__(self, run: Any) -> None:
+    def __init__(self, run: Any, spawn: Any = None) -> None:
         self._run = run
+        self._spawn = spawn if spawn is not None else getattr(run, "spawn", None)
 
     def _shell(self, script: str, *args: str, stdin: bytes | None = None) -> tuple[int, bytes, bytes]:
         return self._run(["sh", "-c", script, "sh", *args], stdin=stdin)
@@ -685,16 +706,33 @@ class SandboxFiles:
         self._must(f'dd of="$1" bs=1 seek={int(offset)} conv=notrunc 2>/dev/null', path, stdin=data)
         return len(data)
 
-    def open_stream(self, path: str, append: bool = False) -> Any:
-        """A long-running `cat` that receives an upload chunk by chunk."""
-        script = 'cat >> "$1"' if append else 'cat > "$1"'
-        return self._spawn(["sh", "-c", script, "sh", path])
+    def open_stream(self, path: str, offset: int = 0) -> Any:
+        """A long-running writer that starts at `offset` and never truncates.
 
-    def _spawn(self, argv: list[str]) -> Any:
-        spawn = getattr(self._run, "spawn", None)
+        The command is a positioned `dd` with `conv=notrunc`, so an existing
+        file keeps every byte the upload does not overwrite: truncation happens
+        only for `FXF_TRUNC`, in `truncate`. `dd` seeks by whole blocks, so the
+        partial block at `offset` is read back and replayed through the stream;
+        everything before `offset` stays as it is, whether it is data or a hole.
+        """
+        spawn = self._spawn
         if spawn is None:  # a test transport that only records commands
             raise OSError(5, "this transport cannot stream")
-        return spawn(argv)
+        first = offset // SFTP_BLOCK
+        inside = offset % SFTP_BLOCK
+        prefix = b""
+        if inside:
+            try:
+                prefix = self.read(path, first * SFTP_BLOCK, inside)
+            except OSError:
+                # A new file, or one this user cannot read back: the block
+                # prefix is a hole. `dd` itself still reports a real refusal.
+                prefix = b""
+            prefix += b"\x00" * (inside - len(prefix))
+        stream = spawn(["sh", "-c", f'dd of="$1" bs={SFTP_BLOCK} seek={first} conv=notrunc 2>/dev/null', "sh", path])
+        if prefix:
+            stream.write(prefix)
+        return stream
 
     # -- changing the tree --------------------------------------------------------------
     def mkdir(self, path: str, mode: int | None = None) -> None:
@@ -736,9 +774,18 @@ class SandboxFiles:
 class _OpenFile:
     """An open file on the far side: a handle, not a local descriptor.
 
-    A write that follows the previous one goes into one long-running `cat`, so a
-    normal upload costs one process instead of one per chunk. A seek backwards
-    (a retried chunk) is written with a positioned `dd` instead: slower, correct.
+    A write that follows the previous one goes into one long-running `dd`, so a
+    normal upload costs one process instead of one per chunk. The stream is
+    opened with `conv=notrunc` at the byte it writes at, so opening an existing
+    file never destroys what is already there: only `FXF_TRUNC` truncates, and
+    `open()` does that once. A resumed upload (`WinSCP`, `sftp reput`) therefore
+    keeps its prefix byte for byte.
+
+    A write behind the stream (a retried chunk) is a positioned `dd`: slower,
+    correct. A jump forward starts a new stream at the new offset, which leaves
+    a hole instead of a zero buffer in memory; a jump larger than
+    `MAX_WRITE_GAP` is refused, because a client that skips gigabytes at once is
+    a broken transfer and this handle runs in the shared runner.
     """
 
     def __init__(self, files: SandboxFiles, path: str, readable: bool, writable: bool, append: bool) -> None:
@@ -749,11 +796,8 @@ class _OpenFile:
         self._append = append
         self._offset = 0
         self._stream: Any = None
+        # The byte the open stream writes next; only meaningful while one is open.
         self._position = 0
-        self._size = 0
-        if writable and append:
-            self._size = files.stat(path, True).st_size
-            self._position = self._size
 
     def seek(self, offset: int, whence: int = 0) -> int:
         self._offset = offset if whence == 0 else self._offset
@@ -771,15 +815,37 @@ class _OpenFile:
         return data
 
     def write(self, data: bytes) -> int:
+        """Write at the current position, without ever truncating the file."""
         if not self._writable:
             raise PermissionError(13, "the file was opened for reading", self.path)
-        if self._stream is None:
-            self._stream = self.files.open_stream(self.path, self._append)
-        if self._offset < self._position:
+        if self._append:
+            # FXF_APPEND means "at the end", whatever offset the client sent.
+            if self._stream is None:
+                self._position = self.files.stat(self.path, True).st_size
+                self._stream = self.files.open_stream(self.path, self._position)
+            self._stream.write(data)
+            self._offset = self._position = self._position + len(data)
+            return len(data)
+        if self._stream is not None and self._offset < self._position:
+            # A retried chunk: put it where it belongs and leave the stream
+            # where it is, so the next in-order write continues behind it.
             self.files.write(self.path, self._offset, data)
         else:
-            if self._offset > self._position:
-                self._stream.write(b"\x00" * (self._offset - self._position))
+            if self._stream is not None and self._offset > self._position:
+                gap = self._offset - self._position
+                if gap > MAX_WRITE_GAP:
+                    raise OSError(
+                        errno.EFBIG,
+                        f"a jump of {gap} bytes is more than this door writes in one hole "
+                        f"({MAX_WRITE_GAP} bytes); send the bytes before the gap first",
+                        self.path,
+                    )
+                # A jump: end this stream; the next one starts exactly here and
+                # the bytes in between become a hole on disk, not a buffer.
+                self._finish_stream()
+            if self._stream is None:
+                self._stream = self.files.open_stream(self.path, self._offset)
+                self._position = self._offset
             self._stream.write(data)
             self._position = self._offset + len(data)
         self._offset += len(data)
@@ -788,7 +854,8 @@ class _OpenFile:
     def flush(self) -> None:
         return None
 
-    def close(self) -> None:
+    def _finish_stream(self) -> None:
+        """End the open writer and let `dd` report; a non-zero exit is logged."""
         stream, self._stream = self._stream, None
         if stream is None:
             return
@@ -797,19 +864,26 @@ class _OpenFile:
         if code != 0:
             logger.warning("sftp write to %s ended with %s: %s", self.path, code, err[:200])
 
+    def close(self) -> None:
+        self._finish_stream()
+
 
 def sftp_factory(client: Any, sandbox: str) -> Any:
     """The `sftp` subsystem of the door for one sandbox.
 
     A new transport per channel, because the container can be recreated between
-    two connections. `asyncssh` is imported lazily: the pure helpers above stay
-    importable in a test container that never had it.
+    two connections. Both halves of that transport come from the one
+    `shell_for` object — `run` for a command, `spawn` for an open upload — so
+    there is a single seam between the file operations and the runtime.
+    `asyncssh` is imported lazily: the pure helpers above stay importable in a
+    test container that never had it.
     """
     from app.workload import get_container
 
     def factory(chan: Any) -> Any:
         container = get_container(client, sandbox)
-        return sftp_server_class(SandboxFiles(shell_for(client, container)))(chan)
+        shell = shell_for(client, container)
+        return sftp_server_class(SandboxFiles(shell.run, shell.spawn))(chan)
 
     return factory
 
@@ -936,6 +1010,31 @@ def sftp_server_class(files: SandboxFiles) -> Any:
             if disposition in (asyncssh.FXF_CREATE_TRUNCATE, asyncssh.FXF_TRUNCATE_EXISTING):
                 pflags |= asyncssh.FXF_TRUNC
             return await self.open(path, pflags, attrs)
+
+        # One request, one thread: the read and the write are a `dd` or a `cat`
+        # inside the sandbox, and the loop they would block also carries every
+        # terminal and every desktop of this runner. asyncssh awaits these three
+        # when a subclass defines them, so leaving them to its defaults would put
+        # the whole transfer on that loop.
+        async def read(self, file_obj: Any, offset: int, size: int) -> bytes:
+            """Read at `offset` off the event loop."""
+            def deliver() -> bytes:
+                file_obj.seek(offset)
+                return file_obj.read(size)
+
+            return await asyncio.to_thread(deliver)
+
+        async def write(self, file_obj: Any, offset: int, data: bytes) -> int:
+            """Write at `offset` off the event loop."""
+            def store() -> int:
+                file_obj.seek(offset)
+                return file_obj.write(data)
+
+            return await asyncio.to_thread(store)
+
+        async def close(self, file_obj: Any) -> None:
+            """Close off the event loop, because that is where the last write waits."""
+            await asyncio.to_thread(file_obj.close)
 
         async def remove(self, path: bytes) -> None:
             await asyncio.to_thread(self.files.remove, self._text(path))
