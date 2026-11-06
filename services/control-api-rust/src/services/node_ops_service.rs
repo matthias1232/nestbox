@@ -127,6 +127,10 @@ struct QuickRequest {
     /// The node's LAN address, when it is known already.
     #[serde(default)]
     lan_address: Option<String>,
+    /// Where the node's traffic leaves: `strict` or `exit_local` (N1). The connect source has
+    /// its own copy for the route that predates this field; this one wins when both are given.
+    #[serde(default)]
+    egress_lock: Option<String>,
 }
 
 /// The human message of a service error, for a job log line.
@@ -691,6 +695,12 @@ pub async fn quick(
         QuickSource::Connect { wg_port, .. } => (Some("gateway_dials"), *wg_port),
         _ => (None, None),
     };
+    // Where the node's traffic leaves. The body's own field is what every source sends since N1;
+    // the connect source keeps its copy for a client that predates it.
+    let source_lock = match &request.source {
+        QuickSource::Connect { egress_lock, .. } => egress_lock.as_deref(),
+        _ => None,
+    };
     let settings = node_join_service::JoinSettings::from_fields(
         request.gateway_id,
         request.attach.as_deref(),
@@ -699,6 +709,7 @@ pub async fn quick(
         request.role.as_deref(),
         source_port,
         request.lan_address.as_deref(),
+        request.egress_lock.as_deref().or(source_lock),
     )?;
 
     if let QuickSource::Connect { address, ssh_password, ssh_private_key, egress_lock, .. } = &request.source {

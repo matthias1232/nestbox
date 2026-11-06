@@ -68,6 +68,10 @@ pub struct OverlayConfig {
     pub hub_ip: String,
     /// `host:port` of the image registry as nodes see it, over the overlay.
     pub registry: String,
+    /// The overlay-hub image a joining gateway runs, as one explicit reference (a version tag or
+    /// a digest). Empty means the tag the node-image publisher writes, which is what a fresh
+    /// installation has in its registry (N1).
+    pub hub_image: Option<String>,
     /// The control plane's address as nodes see it, over the overlay.
     pub control_url: String,
 }
@@ -148,6 +152,10 @@ impl Config {
                 endpoint: std::env::var("NESTBOX_OVERLAY_ENDPOINT").unwrap_or_default(),
                 hub_ip: std::env::var("NESTBOX_OVERLAY_HUB_IP").unwrap_or_else(|_| "10.77.0.1".into()),
                 registry: std::env::var("NESTBOX_REGISTRY").unwrap_or_else(|_| "10.77.0.1:5000".into()),
+                hub_image: std::env::var("NESTBOX_OVERLAY_HUB_IMAGE")
+                    .ok()
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty()),
                 control_url: std::env::var("NESTBOX_OVERLAY_CONTROL_URL")
                     .unwrap_or_else(|_| "http://10.77.0.1:8000".into()),
             },

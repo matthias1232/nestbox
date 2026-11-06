@@ -52,6 +52,10 @@ pub struct JoinSettings {
     pub listen_port: Option<u16>,
     /// The node's address on the gateway LAN, when it is known at token time.
     pub lan_address: Option<String>,
+    /// Where the node's traffic leaves: `strict` or `exit_local` (ADR 0057). The choice is made
+    /// in the wizard and travels in the token, so the console and the installed machine cannot
+    /// disagree; a gateway is always `exit_local` (N1).
+    pub lock: String,
 }
 
 impl Default for JoinSettings {
@@ -64,6 +68,8 @@ impl Default for JoinSettings {
             role: NodeRole::Sandbox,
             listen_port: None,
             lan_address: None,
+            // What a script join did before the field existed: a full tunnel.
+            lock: "strict".to_string(),
         }
     }
 }
@@ -81,6 +87,7 @@ impl JoinSettings {
         role: Option<&str>,
         listen_port: Option<u16>,
         lan_address: Option<&str>,
+        lock: Option<&str>,
     ) -> Result<Self, ApiError> {
         let attach = match text(attach) {
             Some(value) => NodeAttachment::parse(value)
@@ -111,6 +118,12 @@ impl JoinSettings {
             }
         }
         let lan_address = parse_lan_address(lan_address)?;
+        let lock = match text(lock) {
+            Some("strict") => "strict".to_string(),
+            Some("exit_local") => "exit_local".to_string(),
+            Some(_) => return Err(ApiError::validation("A lock is 'strict' or 'exit_local'.")),
+            None => "strict".to_string(),
+        };
         Ok(Self {
             gateway_id,
             attach,
@@ -126,7 +139,21 @@ impl JoinSettings {
             } else {
                 None
             },
+            // A gateway is the place its nodes' traffic leaves by, so it never takes a full
+            // tunnel of its own (N1).
+            lock: if role == NodeRole::Gateway { "exit_local".to_string() } else { lock },
         })
+    }
+
+    /// The lock this node is installed with, as the apply half reads it.
+    ///
+    /// One accessor so the answer, the machine and the wizard cannot disagree: a gateway is
+    /// always `exit_local`, whatever its token says (N1).
+    pub fn lock(&self) -> &'static str {
+        match (self.role, self.lock.as_str()) {
+            (_, "exit_local") => "exit_local",
+            _ => "strict",
+        }
     }
 
     /// The settings a token without a suffix has: exactly what joining did before ADR 0072.
@@ -151,6 +178,7 @@ impl JoinSettings {
             r: self.role.as_str().to_string(),
             p: self.listen_port,
             l: self.lan_address.clone(),
+            k: Some(self.lock.clone()),
         }
     }
 }
@@ -170,6 +198,10 @@ struct TokenPayload {
     p: Option<u16>,
     #[serde(default)]
     l: Option<String>,
+    /// The lock. Absent in a token this control plane made before the field existed, and the
+    /// default then is what a script join always did: a full tunnel.
+    #[serde(default)]
+    k: Option<String>,
 }
 
 fn text(value: Option<&str>) -> Option<&str> {
@@ -218,6 +250,12 @@ pub fn settings_from_token(token: &str) -> Option<JoinSettings> {
             payload.l
         } else {
             None
+        },
+        lock: match payload.k.as_deref() {
+            Some("exit_local") => "exit_local".to_string(),
+            // A token without the field, and one that names something this version does not
+            // know, gets what a script join always did.
+            _ => if role == NodeRole::Gateway { "exit_local".to_string() } else { "strict".to_string() },
         },
     })
 }
@@ -311,6 +349,9 @@ pub struct JoinToken {
     pub dial_direction: String,
     pub ssh_path: String,
     pub role: String,
+    /// Where the node's traffic leaves: `strict` or `exit_local`. The console shows it in the
+    /// review step; a gateway always reads `exit_local` (N1).
+    pub egress_lock: String,
 }
 
 /// What a node is given when it joins. The script reads these fields by name.
@@ -324,6 +365,10 @@ pub struct JoinAnswer {
     pub hub_endpoint: String,
     pub hub_ip: String,
     pub registry: String,
+    /// The overlay-hub image a joining gateway runs: one explicit reference the control plane
+    /// names, so the gateway package carries no floating tag of its own (N1). Ignored by every
+    /// role except `gateway`.
+    pub hub_image: String,
     pub control_url: String,
     pub node_token: String,
     /// The egress lock the node applies once its tunnel is up: `strict` or `exit_local`.
@@ -465,6 +510,29 @@ pub fn compose_text() -> &'static str {
     COMPOSE.trim_end()
 }
 
+/// The overlay-hub image a joining gateway runs.
+///
+/// The control plane names one explicit reference, so the gateway's compose file carries no
+/// floating tag of its own and the machine that comes up today is the machine that comes up
+/// tomorrow (N1). `NESTBOX_OVERLAY_HUB_IMAGE` pins it by hand — a version tag or a digest, which is
+/// what a production installation sets. Without it the reference is the tag
+/// `deploy/scripts/publish-node-images.sh` writes into this installation's own registry, because
+/// that is the only tag a fresh installation has.
+pub fn hub_image(config: &Config) -> String {
+    hub_image_for(&config.overlay.registry, config.overlay.hub_image.as_deref())
+}
+
+/// The rule of [`hub_image`] without a `Config`, so it can be unit-tested on its own.
+fn hub_image_for(registry: &str, configured: Option<&str>) -> String {
+    if let Some(image) = configured.map(str::trim).filter(|value| !value.is_empty()) {
+        return image.to_string();
+    }
+    format!(
+        "{}/nestbox-overlay-hub:latest",
+        registry.trim_end_matches('/')
+    )
+}
+
 /// A script without its first line (the `#!` shebang).
 ///
 /// `join.sh` is assembled inside a shell that is already running, and a second shebang in the
@@ -527,6 +595,7 @@ fn join_token_response(
         dial_direction: settings.direction.as_str().to_string(),
         ssh_path: settings.ssh_path.as_str().to_string(),
         role: settings.role.as_str().to_string(),
+        egress_lock: settings.lock().to_string(),
     }
 }
 
@@ -691,21 +760,57 @@ pub async fn script(ctx: &ServiceContext, config: &Config, token: &str) -> Resul
     // and the fragment reads the public half out of it. One text serves both install paths (G05).
     let apply = format!("{}\n{}", without_shebang(apply_script), ADMIN_KEY_SCRIPT);
     // The apply half brings the tunnel up, which changes this machine's default route and ends
-    // the SSH session that started it: the caller then waits on a connection that cannot answer
-    // (measured 2026-11-06, A12/G12). It runs detached instead, with its log in a file, and the
-    // line returns as soon as the work is handed over.
-    let apply = format!(
-        "cat > /tmp/nestbox-apply.sh <<'NESTBOX_APPLY_END'\n{apply}\nNESTBOX_APPLY_END\n\
-         chmod 700 /tmp/nestbox-apply.sh\n\
-         setsid sh /tmp/nestbox-apply.sh >/var/log/nestbox-join.log 2>&1 &\n\
-         echo \"==> the rest runs in the background; log: /var/log/nestbox-join.log\"\n"
-    );
+    // the SSH session that started it: a line that simply waited on it could not answer
+    // (measured 2026-11-06, A12/G12). It runs detached in a session of its own, from a directory
+    // of its own — a fixed filename under /tmp is one pre-made symlink away from writing someone
+    // else's file — and leaves two things behind: its log, and the status it ended with. The line
+    // then reports that status, so a join that failed does not look done (N1).
+    let apply = apply_wrapper(&apply);
     Ok(SCRIPT
         .replace("__CONTROL_URL__", &base)
         .replace("__TOKEN__", token)
         .replace("__COMPOSE__", &compose)
         .replace("__PREPARE__", without_shebang(prepare))
         .replace("__APPLY__", &apply))
+}
+
+/// The line that runs the apply half: detached, from a directory of its own, and it reports the
+/// apply's exit status instead of the line's own.
+///
+/// The apply half brings the tunnel up, which changes this machine's default route and can end
+/// the SSH session that started it, so it must not be the foreground's child: `setsid` gives it a
+/// session that survives the hang-up. A fixed filename under `/tmp` is one pre-made symlink away
+/// from writing someone else's file, hence `mktemp -d`; the directory is removed by the detached
+/// shell when the apply returns, not by a trap here, because a trap fires when *this* line dies
+/// and would pull the script out from under a child that has not read it yet. The status file is
+/// the apply's own `$?`, and the foreground waits for it with a cap, so a failed join is a
+/// non-zero join line and not a cheerful zero (N1).
+fn apply_wrapper(apply: &str) -> String {
+    format!(
+        "apply_dir=$(mktemp -d)\n\
+         cat > \"$apply_dir/apply.sh\" <<'NESTBOX_APPLY_END'\n{apply}\nNESTBOX_APPLY_END\n\
+         chmod 700 \"$apply_dir/apply.sh\"\n\
+         rm -f /var/log/nestbox-join.status\n\
+         setsid sh -c 'sh \"$1/apply.sh\"; status=$?; rm -rf \"$1\"; echo $status > /var/log/nestbox-join.status' \\\n\
+           sh \"$apply_dir\" >/var/log/nestbox-join.log 2>&1 &\n\
+         echo \"==> the rest runs in the background; log: /var/log/nestbox-join.log\"\n\
+         waited=0\n\
+         while [ ! -s /var/log/nestbox-join.status ]; do\n\
+           waited=$((waited + 1))\n\
+           if [ \"$waited\" -gt 180 ]; then\n\
+             echo \"The apply is still running after 15 minutes; log: /var/log/nestbox-join.log\" >&2\n\
+             exit 1\n\
+           fi\n\
+           sleep 5\n\
+         done\n\
+         status=$(cat /var/log/nestbox-join.status)\n\
+         if [ \"$status\" != 0 ]; then\n\
+           echo \"The apply failed (status $status); the last lines of /var/log/nestbox-join.log:\" >&2\n\
+           tail -n 20 /var/log/nestbox-join.log >&2 || true\n\
+           exit \"$status\"\n\
+         fi\n\
+         echo \"==> the node is installed\"\n"
+    )
 }
 
 /// The three files a join line carries for a role: prepare half, apply half, compose.
@@ -873,7 +978,13 @@ pub async fn join_with_details(
         .map(|k| k.trim().to_string())
         .map_err(|_| ApiError::unavailable(ErrorCode::NODE_RUNTIME_UNAVAILABLE, "The overlay hub has not started yet."))?;
     let endpoint = endpoint.filter(|(host, _port)| !host.trim().is_empty());
-    let settings = effective_settings(settings_from_token(token), endpoint.is_some());
+    let token_settings = settings_from_token(token);
+    let settings = effective_settings(token_settings.clone(), endpoint.is_some());
+    // The lock travels in the token since N1, so the wizard's choice, the console's review and
+    // the installed machine are one fact. A token from before the field (or from an older
+    // control plane) leaves it to the caller, which is what the connect path passes in. A
+    // gateway is always `exit_local`, whatever either says.
+    let lock = if token_settings.is_some() { settings.lock() } else { lock };
 
     let mut tx = ctx.pool.begin().await.map_err(db)?;
     let row: Option<(Uuid, Uuid, Uuid, String, Option<Uuid>)> = sqlx::query_as(
@@ -1129,6 +1240,7 @@ pub async fn join_with_details(
         hub_endpoint: config.overlay.endpoint.clone(),
         hub_ip: config.overlay.hub_ip.clone(),
         registry: config.overlay.registry.clone(),
+        hub_image: hub_image(config),
         control_url: config.overlay.control_url.clone(),
         node_token,
         egress_lock: lock.to_string(),
@@ -2199,14 +2311,18 @@ mod tests {
             role: NodeRole::Model,
             listen_port: Some(51822),
             lan_address: Some("192.168.10.9".into()),
+            lock: "exit_local".into(),
         }
     }
 
     #[test]
-    fn a_token_carries_the_four_fields_and_the_role() {
+    fn a_token_carries_the_four_fields_the_role_and_the_lock() {
         let token = token_with_settings("abc123", &settings());
         assert!(token.starts_with("abc123."));
         assert_eq!(settings_from_token(&token), Some(settings()));
+        // With only the token in hand, the answer's lock is still the wizard's choice (N1).
+        let parsed = settings_from_token(&token).expect("a token with a suffix");
+        assert_eq!(parsed.lock(), "exit_local");
     }
 
     #[test]
@@ -2245,16 +2361,16 @@ mod tests {
 
     #[test]
     fn the_four_fields_are_validated_with_one_sentence_each() {
-        assert!(JoinSettings::from_fields(None, Some("lan"), Some("node_dials"), Some("direct"), Some("model"), None, Some("192.168.10.9")).is_ok());
-        assert!(JoinSettings::from_fields(None, Some("bridged"), None, None, None, None, None).is_err());
-        assert!(JoinSettings::from_fields(None, None, Some("sideways"), None, None, None, None).is_err());
-        assert!(JoinSettings::from_fields(None, None, None, Some("elsewhere"), None, None, None).is_err());
-        assert!(JoinSettings::from_fields(None, None, None, None, Some("gpu"), None, None).is_err());
-        assert!(JoinSettings::from_fields(None, None, None, None, None, Some(0), None).is_err());
+        assert!(JoinSettings::from_fields(None, Some("lan"), Some("node_dials"), Some("direct"), Some("model"), None, Some("192.168.10.9"), None).is_ok());
+        assert!(JoinSettings::from_fields(None, Some("bridged"), None, None, None, None, None, None).is_err());
+        assert!(JoinSettings::from_fields(None, None, Some("sideways"), None, None, None, None, None).is_err());
+        assert!(JoinSettings::from_fields(None, None, None, Some("elsewhere"), None, None, None, None).is_err());
+        assert!(JoinSettings::from_fields(None, None, None, None, Some("gpu"), None, None, None).is_err());
+        assert!(JoinSettings::from_fields(None, None, None, None, None, Some(0), None, None).is_err());
         // A gateway node without the gateway it runs is refused before a token is made.
-        assert!(JoinSettings::from_fields(None, None, None, None, Some("gateway"), None, None).is_err());
+        assert!(JoinSettings::from_fields(None, None, None, None, Some("gateway"), None, None, None).is_err());
         // A LAN address on a WireGuard node means nothing and is dropped, not stored.
-        let wireguard = JoinSettings::from_fields(None, None, None, None, None, None, Some("192.168.10.9")).expect("settings");
+        let wireguard = JoinSettings::from_fields(None, None, None, None, None, None, Some("192.168.10.9"), None).expect("settings");
         assert_eq!(wireguard.lan_address, None);
     }
 
@@ -2270,10 +2386,13 @@ mod tests {
             Some("gateway"),
             None,
             Some("192.168.10.1"),
+            None,
         )
         .expect("settings");
         assert_eq!(gateway.attach, NodeAttachment::Wireguard);
         assert_eq!(gateway.lan_address.as_deref(), Some("192.168.10.1"));
+        // A gateway never takes a full tunnel of its own (N1).
+        assert_eq!(gateway.lock(), "exit_local");
         // The token carries it to the machine that runs the gateway's package.
         assert_eq!(
             settings_from_token(&token_with_settings("abc123", &gateway)),
@@ -2368,6 +2487,7 @@ mod tests {
             hub_endpoint: "hub.example.net:51821".into(),
             hub_ip: "10.77.0.1".into(),
             registry: "registry.example.net:5000".into(),
+            hub_image: "registry.example.net:5000/nestbox-overlay-hub:latest".into(),
             control_url: "http://10.77.0.1:8000".into(),
             node_token: "token".into(),
             egress_lock: "strict".into(),
@@ -2499,5 +2619,289 @@ mod tests {
         assert!(ADMIN_KEY_SCRIPT.contains("NB_ADMIN_PUBKEY"));
         // It is told the public half only; it never names a private key file.
         assert!(!ADMIN_KEY_SCRIPT.contains("PRIVATE KEY"));
+    }
+
+    #[test]
+    fn the_join_exports_the_admin_key_so_the_detached_apply_can_use_it() {
+        // The key step runs inside the detached apply, which sees only the exported environment.
+        // Without this line it found no key and exited 0 doing nothing (N1).
+        let line = "NB_ADMIN_PUBKEY=$(opt admin_public_key)";
+        assert!(SCRIPT.contains(line));
+        let exports = SCRIPT
+            .split_once("set -a\n")
+            .and_then(|(_, rest)| rest.split_once("set +a"))
+            .map(|(block, _)| block)
+            .expect("the exported block");
+        assert!(exports.contains("NB_ADMIN_PUBKEY"), "it must be inside set -a");
+        assert!(exports.contains("NB_HUB_IMAGE"), "and the hub image with it");
+    }
+
+    #[test]
+    fn a_token_from_before_the_lock_field_keeps_the_full_tunnel() {
+        // A v1 payload exactly as the previous version wrote it: there is no `k`.
+        let payload = r#"{"v":1,"g":null,"a":"wireguard","d":"node_dials","s":"via_gateway","r":"sandbox","p":null,"l":null}"#;
+        let token = format!(
+            "abc123.{}",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload)
+        );
+        let parsed = settings_from_token(&token).expect("a v1 payload");
+        assert_eq!(parsed.lock(), "strict", "a script join was a full tunnel before N1");
+    }
+
+    #[test]
+    fn a_wizard_lock_reaches_the_token_and_an_unknown_one_is_refused() {
+        let strict = JoinSettings::from_fields(None, None, None, None, None, None, None, Some("strict"))
+            .expect("a known lock");
+        assert_eq!(strict.lock(), "strict");
+        let local = JoinSettings::from_fields(None, None, None, None, None, None, None, Some("exit_local"))
+            .expect("a known lock");
+        assert_eq!(local.lock(), "exit_local");
+        assert!(
+            JoinSettings::from_fields(None, None, None, None, None, None, None, Some("nowhere")).is_err()
+        );
+    }
+
+    #[test]
+    fn a_gateway_never_takes_a_full_tunnel_of_its_own() {
+        // Whatever the wizard or a token says, a gateway is the place its nodes leave by (N1).
+        let gateway = JoinSettings::from_fields(
+            Some(Uuid::from_u128(7)),
+            None,
+            None,
+            None,
+            Some("gateway"),
+            None,
+            None,
+            Some("strict"),
+        )
+        .expect("a gateway token");
+        assert_eq!(gateway.lock(), "exit_local");
+        assert_eq!(gateway.lock, "exit_local", "the token carries it too");
+    }
+
+    #[test]
+    fn the_gateway_package_names_one_hub_image() {
+        // The compose file itself carries no tag: the reference comes from the control plane,
+        // and an operator can pin a version or a digest (N1).
+        assert!(GATEWAY_COMPOSE.contains("${HUB_IMAGE:?"));
+        assert!(!GATEWAY_COMPOSE.contains(":latest"));
+        assert_eq!(
+            hub_image_for("10.77.0.1:5000", None),
+            "10.77.0.1:5000/nestbox-overlay-hub:latest"
+        );
+        assert_eq!(
+            hub_image_for("10.77.0.1:5000", Some(" ghcr.io/m/nestbox-overlay-hub:v1.2.3 ")),
+            "ghcr.io/m/nestbox-overlay-hub:v1.2.3"
+        );
+    }
+
+    #[test]
+    fn the_join_line_reports_the_apply_status_instead_of_zero() {
+        let text = apply_wrapper("echo apply");
+        assert!(text.contains("mktemp -d"), "a fixed /tmp name is a symlink target");
+        assert!(!text.contains("/tmp/nestbox-apply.sh"));
+        assert!(text.contains("/var/log/nestbox-join.status"));
+        assert!(text.contains("exit \"$status\""), "the apply's status, not the line's");
+        assert!(text.contains("tail -n 20 /var/log/nestbox-join.log"));
+    }
+
+    #[test]
+    fn the_lock_keeps_the_way_back_into_the_machine() {
+        // The lock script as written to /usr/local/bin/nestbox-node-lock.
+        let (_, rest) = APPLY_SCRIPT
+            .split_once("cat > /usr/local/bin/nestbox-node-lock <<'LOCK'")
+            .expect("the lock script");
+        let (lock, _) = rest.split_once("\nLOCK\n").expect("the heredoc ends");
+        assert!(lock.contains("CONNMARK --set-mark"), "the connection is marked");
+        assert!(lock.contains("--restore-mark"), "and the mark is put back");
+        assert!(
+            lock.contains("ip rule add fwmark \"$MARK\" lookup main priority \"$MARK_RULE\""),
+            "and one rule reads the table with the WAN route"
+        );
+        // The kill switch must not kill the answer to a connection that came in from outside.
+        assert!(lock.contains("DOCKER-USER -m connmark --mark \"$MARK\" -j RETURN"));
+        // `strict` marks before the default route moves into the tunnel; `exit_local` takes it away.
+        let strict = lock.split_once("\n  strict)\n").expect("the strict branch").1;
+        let full = strict
+            .find("AllowedIPs = 0.0.0.0/0")
+            .expect("the full tunnel");
+        let mark = strict.find("mark_inbound").expect("the mark goes in");
+        assert!(mark < full, "the session must survive the moment the route moves");
+        let local = lock.split_once("\n  exit_local)\n").expect("the exit_local branch").1;
+        assert!(local.contains("unmark_inbound"));
+    }
+
+    #[test]
+    fn the_gateway_apply_always_sets_exit_local_and_keeps_its_token_private() {
+        assert!(GATEWAY_APPLY_SCRIPT.contains("EGRESS_LOCK=exit_local"));
+        assert!(!GATEWAY_APPLY_SCRIPT.contains("EGRESS_LOCK=${NB_EGRESS_LOCK:-strict}"));
+        assert!(GATEWAY_APPLY_SCRIPT.contains("chmod 600 \"$DIR/secrets/node-token\""));
+        assert!(GATEWAY_APPLY_SCRIPT.contains("HUB_IMAGE"));
+    }
+
+    /// The move program inside `apply.sh`, byte for byte: what is between its heredoc markers.
+    fn move_python() -> String {
+        let anchor = "python3 - \"$ATTACH\" \"$DIR\" \"$CONTROL_OVERLAY\" \"$NODE_ID\" <<'PY'\n";
+        let (_, rest) = APPLY_SCRIPT.split_once(anchor).expect("the move program is a heredoc");
+        let (body, _) = rest.split_once("\nPY\n").expect("the heredoc ends");
+        body.to_string()
+    }
+
+    /// A local endpoint that answers `200` to anything and keeps the request bodies.
+    ///
+    /// The move program reports with `urllib`, so a test that runs it needs a server rather than a
+    /// stub: this one records what the node said and never decides anything itself.
+    fn recording_server() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
+        let port = listener.local_addr().expect("an address").port();
+        let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = bodies.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut raw = Vec::new();
+                let mut buffer = [0u8; 4096];
+                // Headers first; the body length is what the headers say.
+                let header_end = loop {
+                    let read = stream.read(&mut buffer).unwrap_or(0);
+                    if read == 0 {
+                        break None;
+                    }
+                    raw.extend_from_slice(&buffer[..read]);
+                    if let Some(at) = raw.windows(4).position(|window| window == b"\r\n\r\n") {
+                        break Some(at + 4);
+                    }
+                };
+                let Some(header_end) = header_end else { continue };
+                let head = String::from_utf8_lossy(&raw[..header_end]).to_string();
+                let length = head
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                let mut body = raw[header_end..].to_vec();
+                while body.len() < length {
+                    let read = stream.read(&mut buffer).unwrap_or(0);
+                    if read == 0 {
+                        break;
+                    }
+                    body.extend_from_slice(&buffer[..read]);
+                }
+                seen.lock()
+                    .expect("the recording lock")
+                    .push(String::from_utf8_lossy(&body).to_string());
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        (port, bodies)
+    }
+
+    #[test]
+    fn the_move_program_runs_and_reports_applied() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("nestbox-n1-move-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for inside in ["etc/wireguard", "etc/nestbox", "state", "bin"] {
+            std::fs::create_dir_all(root.join(inside)).expect("a directory");
+        }
+        std::fs::write(root.join("etc/wireguard/nb0.key"), "OLDKEY\n").expect("key");
+        std::fs::write(root.join("etc/wireguard/nb0.conf"), "[Interface]\n").expect("conf");
+        std::fs::write(root.join("etc/nestbox/hub-ip"), "10.77.1.1\n").expect("hub ip");
+        std::fs::write(root.join("etc/nestbox/split-allowed"), "10.77.1.1/32\n").expect("split");
+        std::fs::write(root.join("etc/nestbox/egress-lock"), "strict\n").expect("lock");
+        std::fs::write(root.join("state/.env"), "HUB_IP=10.77.1.1\n").expect("env");
+
+        // The four commands the move program runs, as scripts that say what happened where a test
+        // can read it. `nestbox-node-lock` is the one G11 died on.
+        let stub = |name: &str, body: &str| {
+            let path = root.join("bin").join(name);
+            std::fs::write(&path, body).expect("a stub");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        };
+        stub("wg", "#!/bin/sh\ncase \"$1\" in pubkey) cat >/dev/null; echo NEWPUB ;; *) echo NEWKEY ;; esac\n");
+        stub("wg-quick", "#!/bin/sh\nexit 0\n");
+        stub("ping", "#!/bin/sh\nexit 0\n");
+        stub(
+            "nestbox-node-lock",
+            "#!/bin/sh\nprintf '%s' \"$1\" > \"$(dirname \"$0\")/lock-called\"\n",
+        );
+
+        let attachment = serde_json::json!({
+            "move": {
+                "id": "11111111-1111-1111-1111-111111111111",
+                "state": "staged",
+                "expired": false,
+                "overlay_ip": "10.77.7.9",
+                "dial_direction": "node_dials",
+                "control_ip": "10.77.0.1",
+                "gateway": {
+                    "name": "berlin",
+                    "public_key": "GWPUB",
+                    "overlay_ip": "10.77.7.1",
+                    "endpoint": "203.0.113.5:51821"
+                }
+            },
+            "last_move": {},
+            "gateway": {}
+        });
+        let attachment_path = root.join("attachment.json");
+        std::fs::write(&attachment_path, attachment.to_string()).expect("attachment");
+
+        let (port, bodies) = recording_server();
+        // The stubs first, then the machine's own path so `python3` itself is found.
+        let search_path = format!(
+            "{}:{}",
+            root.join("bin").display(),
+            std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".to_string())
+        );
+        let output = std::process::Command::new("python3")
+            .arg("-")
+            .arg(&attachment_path)
+            .arg(root.join("state"))
+            .arg(format!("http://127.0.0.1:{port}"))
+            .arg("11111111-1111-1111-1111-111111111111")
+            .env("NB_MOVE_STATE_ROOT", &root)
+            .env("PATH", search_path)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut child| {
+                use std::io::Write;
+                child
+                    .stdin
+                    .as_mut()
+                    .expect("a stdin")
+                    .write_all(move_python().as_bytes())?;
+                child.wait_with_output()
+            })
+            .expect("the move program ran");
+
+        let log = format!(
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "the move program failed\n{log}");
+        // The lock was run with one argument, not with a list: that is the G11 fix.
+        assert_eq!(
+            std::fs::read_to_string(root.join("bin/lock-called")).expect("the lock ran"),
+            "strict"
+        );
+        let conf = std::fs::read_to_string(root.join("etc/wireguard/nb0.conf")).expect("conf");
+        assert!(conf.contains("Endpoint = 203.0.113.5:51821"), "{conf}");
+        assert!(conf.contains("AllowedIPs = 10.77.7.1/32"), "{conf}");
+        let said = bodies.lock().expect("the recording lock").join("\n");
+        assert!(said.contains("\"state\": \"applied\""), "no applied report: {said}");
+        assert!(said.contains("NEWPUB"), "the new key did not travel: {said}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

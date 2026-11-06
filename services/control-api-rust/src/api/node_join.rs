@@ -42,6 +42,10 @@ pub struct JoinTokenRequest {
     /// The node's LAN address, when it is known already.
     #[serde(default)]
     pub lan_address: Option<String>,
+    /// Where the node's traffic leaves: `strict` or `exit_local` (N1). Absent keeps what a
+    /// script join always did, a full tunnel.
+    #[serde(default)]
+    pub egress_lock: Option<String>,
 }
 
 /// Ask for a one-time link that joins one machine to a site of this data center.
@@ -58,6 +62,7 @@ pub async fn create_token(
         body.role.as_deref(),
         body.listen_port,
         body.lan_address.as_deref(),
+        body.egress_lock.as_deref(),
     )?;
     let made = node_join_service::create_token_with(
         &state.services,
@@ -97,6 +102,11 @@ pub async fn join(
     Path(token): Path<String>,
     Json(body): Json<JoinRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
+    // The lock the token asked for. A token from before the field keeps what a script join always
+    // did, a full tunnel; a gateway's token always reads `exit_local` (N1).
+    let lock = node_join_service::settings_from_token(&token)
+        .map(|settings| settings.lock())
+        .unwrap_or("strict");
     let answer: JoinAnswer = node_join_service::join_with_details(
         &state.services,
         &state.config,
@@ -104,7 +114,7 @@ pub async fn join(
         &body.public_key,
         &body.hostname,
         None,
-        "strict",
+        lock,
         body.lan_address.as_deref(),
     )
     .await?;

@@ -54,8 +54,12 @@ export function setEndpoint(id, body) {
 }
 
 /** A one-time link that joins a machine to a site of this data center (ADR 0047). */
-export function joinToken(nodeName, siteId) {
-  return request('node-join-tokens', { method: 'POST', body: { node_name: nodeName, site_id: siteId } });
+export function joinToken(nodeName, siteId, egressLock) {
+  const body = { node_name: nodeName, site_id: siteId };
+  // Where the node's traffic leaves. It travels in the token, so the machine is installed with
+  // the choice the console showed (N1); without it the control plane keeps a full tunnel.
+  if (egressLock) body.egress_lock = egressLock;
+  return request('node-join-tokens', { method: 'POST', body });
 }
 
 /** Remove a joined node that has nothing running on it. */

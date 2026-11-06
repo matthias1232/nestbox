@@ -1492,6 +1492,7 @@ mod tests {
                 endpoint: String::new(),
                 hub_ip: "10.77.0.1".into(),
                 registry: String::new(),
+                hub_image: None,
                 control_url: String::new(),
             },
         };
