@@ -12,6 +12,13 @@ Customers, data centers and sites (ADR 0044). One page, `TenantsPage.jsx`:
 borderless select whose label "Data center" is the accessible name only (V01). It reads the
 same tree, so it never offers a data center the caller cannot open.
 
+The site is the third scope (G07): a second select, labelled "Site", listing the active data
+center's sites with **All sites** first. The choice is a UI preference per data center
+(`nestbox:site-scope:<environmentId>`, localStorage only, never a token) and it is what the
+add-node wizard starts from; the wizard writes the site it used back under the same key and
+announces it with `nestbox:site-scope-changed`, so the bar follows without a reload. Nothing
+else filters by the site yet — a screen that does must read the same key, not a second one.
+
 Nothing here decides who may do what: the buttons are shown by role, and the API repeats the check.
 | `TenantsPage.jsx` | also embeds `PermissionsTab` (read-only) per organisation (F22) |
 

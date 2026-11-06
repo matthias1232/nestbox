@@ -78,7 +78,12 @@ export default function Topbar(props) {
         <span aria-hidden="true">☰</span>
       </button>
       <a class="brand-mark" href="/" onClick={(event) => { event.preventDefault(); navigate(paths.home()); }}>nestbox<i>_</i></a>
-      <div class="cc-context" data-tour="context"><ContextBar /></div>
+      {/* The scope the whole console reads: organisation ▸ data center ▸ site. The site is the
+          third level since the add-node wizard asks where a machine goes; ContextBar owns it. */}
+      <div class="cc-context" role="group" aria-label="Scope" data-tour="context"
+           title="Organisation, data center and site this console works in">
+        <ContextBar />
+      </div>
       <button class="cc-search" data-tour="search" aria-label="Search" onClick={() => ui.palette.open()}>
         <span>Search…</span>
         <KeyHint keys="mod+k" />

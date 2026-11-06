@@ -1487,6 +1487,182 @@
     ]
   },
   {
+    "name": "28-node-wizard",
+    "path": "/nodes",
+    "wait": 6000,
+    "note": "G07: the add-node wizard asks the real questions. The site is in the topbar's scope switcher; the wizard walks Source, site and name, role, gateway, connection (both LAN and WireGuard seen, ending on 'gateway dials the node'), SSH path, the optional model, and stops on Review, which states the dial sentence, the exact join line with the token placeholder, the rendered WireGuard profile and the JSON body. Nothing is submitted: Close leaves no wizard and no node.",
+    "steps": [
+      {
+        "expectText": "Nodes"
+      },
+      {
+        "expectSelector": ".cc-context-bar #context-site"
+      },
+      {
+        "click": ".page-head button.primary"
+      },
+      {
+        "wait": 700
+      },
+      {
+        "expectSelector": ".node-wizard .wizard"
+      },
+      {
+        "expectText": "Run a script"
+      },
+      {
+        "click": ".wizard-footer button.primary"
+      },
+      {
+        "wait": 400
+      },
+      {
+        "expectText": "Site and name"
+      },
+      {
+        "click": ".node-wizard input[placeholder='gpu-21']"
+      },
+      {
+        "type": "smoke-node-1"
+      },
+      {
+        "click": ".wizard-footer button.primary"
+      },
+      {
+        "wait": 400
+      },
+      {
+        "expectText": "Sandbox node"
+      },
+      {
+        "expectText": "Model node"
+      },
+      {
+        "expectText": "Gateway"
+      },
+      {
+        "eval": "(() => { const input = document.querySelectorAll('.node-wizard input[name=node-role]')[1]; if (!input) return false; input.click(); return true; })()"
+      },
+      {
+        "wait": 300
+      },
+      {
+        "click": ".wizard-footer button.primary"
+      },
+      {
+        "wait": 500
+      },
+      {
+        "eval": "document.querySelector('.node-wizard').textContent.includes('Gateway this node attaches to')"
+      },
+      {
+        "eval": "(() => { const select = document.querySelector('.node-wizard select'); if (!select) return false; return [...select.options].some((option) => option.value); })()"
+      },
+      {
+        "click": ".wizard-footer button.primary"
+      },
+      {
+        "wait": 400
+      },
+      {
+        "expectText": "Node dials the gateway"
+      },
+      {
+        "expectText": "Works behind NAT, no open port"
+      },
+      {
+        "expectText": "Gateway dials the node"
+      },
+      {
+        "expectText": "The node needs one open UDP port"
+      },
+      {
+        "eval": "(() => { const input = document.querySelectorAll('.node-wizard input[name=wiz-attach]')[1]; if (!input) return false; input.click(); return true; })()"
+      },
+      {
+        "wait": 300
+      },
+      {
+        "eval": "document.querySelector('.node-wizard').textContent.includes('Node address in the gateway LAN')"
+      },
+      {
+        "eval": "(() => { const input = document.querySelectorAll('.node-wizard input[name=wiz-attach]')[0]; if (!input) return false; input.click(); return true; })()"
+      },
+      {
+        "wait": 300
+      },
+      {
+        "eval": "(() => { const input = document.querySelectorAll('.node-wizard input[name=wiz-direction]')[1]; if (!input) return false; input.click(); return true; })()"
+      },
+      {
+        "wait": 300
+      },
+      {
+        "expectSelector": ".node-wizard input[type=number]"
+      },
+      {
+        "click": ".wizard-footer button.primary"
+      },
+      {
+        "wait": 400
+      },
+      {
+        "expectText": "Through the gateway"
+      },
+      {
+        "expectText": "Directly"
+      },
+      {
+        "eval": "(() => { const input = document.querySelectorAll('.node-wizard input[name=wiz-ssh]')[1]; if (!input) return false; input.click(); return true; })()"
+      },
+      {
+        "wait": 300
+      },
+      {
+        "click": ".wizard-footer button.primary"
+      },
+      {
+        "wait": 400
+      },
+      {
+        "eval": "document.querySelector('.node-wizard').textContent.includes('Deploy a model when the node is online')"
+      },
+      {
+        "click": ".wizard-footer button.primary"
+      },
+      {
+        "wait": 700
+      },
+      {
+        "eval": "document.querySelector('.node-wizard').textContent.includes('This will happen')"
+      },
+      {
+        "expectText": "the gateway dials the node on UDP 51820"
+      },
+      {
+        "eval": "(() => { const command = document.querySelector('.node-wizard-command'); return !!command && command.textContent.includes('/api/v1/join/') && command.textContent.includes('<token>'); })()"
+      },
+      {
+        "eval": "(() => { const profile = document.querySelector('.node-wizard-profile'); if (!profile) return false; const text = profile.textContent; return text.includes('[Interface]') && text.includes('__NB_PRIVATE_KEY__') && text.includes('ListenPort = 51820') && !text.includes('Endpoint ='); })()"
+      },
+      {
+        "eval": "(() => { const pre = [...document.querySelectorAll('.node-wizard pre')].map((node) => node.textContent).join('\\n'); return pre.includes('/api/v1/nodes/quick') && pre.includes('\"role\": \"model\"') && pre.includes('\"attach\": \"wireguard\"') && pre.includes('\"dial_direction\": \"gateway_dials\"') && pre.includes('\"ssh_path\": \"direct\"'); })()"
+      },
+      {
+        "click": ".node-wizard .page-head button.secondary"
+      },
+      {
+        "wait": 400
+      },
+      {
+        "eval": "!document.querySelector('.node-wizard')"
+      },
+      {
+        "expectSelector": ".page-head button.primary"
+      }
+    ]
+  },
+  {
     "name": "20-member",
     "path": "/my",
     "wait": 6000,
