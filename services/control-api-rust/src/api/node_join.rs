@@ -21,6 +21,27 @@ pub struct JoinTokenRequest {
     /// Lowercase letters, digits and dashes.
     pub node_name: String,
     pub site_id: Uuid,
+    /// The network gateway to attach to; absent means the hub (ADR 0072).
+    #[serde(default)]
+    pub gateway_id: Option<Uuid>,
+    /// `wireguard` or `lan`.
+    #[serde(default)]
+    pub attach: Option<String>,
+    /// `node_dials` or `gateway_dials`.
+    #[serde(default)]
+    pub dial_direction: Option<String>,
+    /// `via_gateway` or `direct`.
+    #[serde(default)]
+    pub ssh_path: Option<String>,
+    /// `sandbox`, `model`, `gateway` or `all`.
+    #[serde(default)]
+    pub role: Option<String>,
+    /// The UDP port the node listens on when the gateway dials it.
+    #[serde(default)]
+    pub listen_port: Option<u16>,
+    /// The node's LAN address, when it is known already.
+    #[serde(default)]
+    pub lan_address: Option<String>,
 }
 
 /// Ask for a one-time link that joins one machine to a site of this data center.
@@ -29,7 +50,24 @@ pub async fn create_token(
     auth: Auth,
     Json(body): Json<JoinTokenRequest>,
 ) -> Result<(StatusCode, Json<JoinToken>), ApiError> {
-    let made = node_join_service::create_token(&state.services, &state.config, &auth.principal, &body.node_name, body.site_id).await?;
+    let settings = crate::services::node_join_service::JoinSettings::from_fields(
+        body.gateway_id,
+        body.attach.as_deref(),
+        body.dial_direction.as_deref(),
+        body.ssh_path.as_deref(),
+        body.role.as_deref(),
+        body.listen_port,
+        body.lan_address.as_deref(),
+    )?;
+    let made = node_join_service::create_token_with(
+        &state.services,
+        &state.config,
+        &auth.principal,
+        &body.node_name,
+        body.site_id,
+        &settings,
+    )
+    .await?;
     Ok((StatusCode::CREATED, Json(made)))
 }
 
@@ -48,6 +86,9 @@ pub struct JoinRequest {
     pub public_key: String,
     #[serde(default)]
     pub hostname: String,
+    /// The machine's own address on the gateway LAN, which a LAN-attached node needs.
+    #[serde(default)]
+    pub lan_address: Option<String>,
 }
 
 /// Trade the token for an identity. Public; single use.
@@ -56,7 +97,17 @@ pub async fn join(
     Path(token): Path<String>,
     Json(body): Json<JoinRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let answer: JoinAnswer = node_join_service::join(&state.services, &state.config, &token, &body.public_key, &body.hostname).await?;
+    let answer: JoinAnswer = node_join_service::join_with_details(
+        &state.services,
+        &state.config,
+        &token,
+        &body.public_key,
+        &body.hostname,
+        None,
+        "strict",
+        body.lan_address.as_deref(),
+    )
+    .await?;
     let mut headers = HeaderMap::new();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok((StatusCode::OK, headers, Json(answer)))

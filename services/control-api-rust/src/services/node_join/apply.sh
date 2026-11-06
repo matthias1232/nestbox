@@ -30,16 +30,54 @@ for name in NB_NODE_NAME NB_OVERLAY_IP NB_HUB_PUBLIC_KEY NB_HUB_IP NB_REGISTRY \
   }
 done
 
-# Which side dials decides the shape of the tunnel, so exactly one of the two inputs is used.
+# The four fields of ADR 0072. An older control plane does not send them, and the defaults
+# below are exactly what a node did before they existed.
+ROLE=${NB_ROLE:-sandbox}
+ATTACH=${NB_ATTACH:-wireguard}
+SSH_PATH=${NB_SSH_PATH:-via_gateway}
+GATEWAY_NAME=${NB_GATEWAY_NAME:-hub}
+LAN_ADDRESS=${NB_LAN_ADDRESS:-}
+GATEWAY_LAN_IP=${NB_GATEWAY_LAN_IP:-}
 LISTEN_PORT=${NB_LISTEN_PORT:-}
+DIRECTION=${NB_DIAL_DIRECTION:-}
+if [ -z "$DIRECTION" ]; then
+  # The old way of saying it: a node that listens was dialled by the other side.
+  if [ -n "$LISTEN_PORT" ]; then DIRECTION=gateway_dials; else DIRECTION=node_dials; fi
+fi
 HUB_ENDPOINT=${NB_HUB_ENDPOINT:-}
-if [ -n "$LISTEN_PORT" ]; then
-  case "$LISTEN_PORT" in
-    *[!0-9]*) echo "apply.sh: NB_LISTEN_PORT must be a number, not '$LISTEN_PORT'." >&2; exit 1 ;;
-  esac
+
+case "$ROLE" in
+  sandbox|model|gateway|all) ;;
+  *) echo "apply.sh: NB_ROLE must be 'sandbox', 'model', 'gateway' or 'all', not '$ROLE'." >&2; exit 1 ;;
+esac
+case "$ATTACH" in
+  wireguard|lan) ;;
+  *) echo "apply.sh: NB_ATTACH must be 'wireguard' or 'lan', not '$ATTACH'." >&2; exit 1 ;;
+esac
+case "$DIRECTION" in
+  node_dials|gateway_dials) ;;
+  *) echo "apply.sh: NB_DIAL_DIRECTION must be 'node_dials' or 'gateway_dials', not '$DIRECTION'." >&2; exit 1 ;;
+esac
+case "$SSH_PATH" in
+  via_gateway|direct) ;;
+  *) echo "apply.sh: NB_SSH_PATH must be 'via_gateway' or 'direct', not '$SSH_PATH'." >&2; exit 1 ;;
+esac
+
+if [ "$ATTACH" = wireguard ]; then
+  if [ "$DIRECTION" = gateway_dials ]; then
+    case "$LISTEN_PORT" in
+      ''|*[!0-9]*) echo "apply.sh: a gateway-dialled node needs a numeric NB_LISTEN_PORT, not '$LISTEN_PORT'." >&2; exit 1 ;;
+    esac
+  else
+    [ -n "$HUB_ENDPOINT" ] || {
+      echo "apply.sh: NB_HUB_ENDPOINT is empty; a node that dials needs the address to dial." >&2
+      exit 1
+    }
+  fi
 else
-  [ -n "$HUB_ENDPOINT" ] || {
-    echo "apply.sh: NB_HUB_ENDPOINT is empty and NB_LISTEN_PORT is not set; one of the two decides which side dials." >&2
+  [ -n "$LAN_ADDRESS" ] || { echo "apply.sh: a LAN-attached node needs NB_LAN_ADDRESS." >&2; exit 1; }
+  [ -n "$GATEWAY_LAN_IP" ] || {
+    echo "apply.sh: a LAN-attached node needs NB_GATEWAY_LAN_IP: the gateway's address in this LAN." >&2
     exit 1
   }
 fi
@@ -49,12 +87,14 @@ case "$NB_EGRESS_LOCK" in
   *) echo "apply.sh: NB_EGRESS_LOCK must be 'strict' or 'exit_local', not '$NB_EGRESS_LOCK'." >&2; exit 1 ;;
 esac
 
-[ -s /etc/wireguard/nb0.key ] || {
-  echo "apply.sh: /etc/wireguard/nb0.key is missing. Run prepare.sh on this machine first." >&2
-  exit 1
-}
+if [ "$ATTACH" = wireguard ]; then
+  [ -s /etc/wireguard/nb0.key ] || {
+    echo "apply.sh: /etc/wireguard/nb0.key is missing. Run prepare.sh on this machine first." >&2
+    exit 1
+  }
+fi
 
-step "Bringing up the tunnel to the control plane"
+step "Connecting this node to its gateway ($GATEWAY_NAME, $ATTACH, $DIRECTION)"
 mkdir -p "$DIR/secrets" /etc/wireguard /etc/nestbox
 # The lock reads these back: the hub's address for a split tunnel, and the WAN interface for the
 # kill switch. The default route is still the WAN here, so it is the right moment to note it.
@@ -64,51 +104,79 @@ if [ ! -s /etc/nestbox/wan ]; then
   if [ -n "$wan" ]; then printf '%s\n' "$wan" > /etc/nestbox/wan; fi
 fi
 
-{
-  printf '[Interface]\n'
-  printf 'Address = %s/32\n' "$NB_OVERLAY_IP"
-  printf 'PrivateKey = %s\n' "$(cat /etc/wireguard/nb0.key)"
-  if [ -n "$LISTEN_PORT" ]; then
-    printf 'ListenPort = %s\n' "$LISTEN_PORT"
-  fi
-  printf '\n[Peer]\n'
-  printf 'PublicKey = %s\n' "$NB_HUB_PUBLIC_KEY"
-  if [ -n "$LISTEN_PORT" ]; then
-    # The hub dials this node, so the peer carries no Endpoint: the address is learned from the
-    # first handshake that arrives. That is what makes a machine behind CGNAT or a rented box
-    # with no reachable UDP port a node at all.
-    printf 'AllowedIPs = %s/32\n' "$NB_HUB_IP"
+if [ "$ATTACH" = wireguard ]; then
+  if [ -n "${NB_WG_CONF_B64:-}" ]; then
+    # The control plane rendered this from the same four fields for every install path.
+    # The private key is the one thing it never saw: the placeholder is filled in here.
+    printf '%s' "$NB_WG_CONF_B64" | base64 -d \
+      | sed "s|__NB_PRIVATE_KEY__|$(cat /etc/wireguard/nb0.key)|" > /etc/wireguard/nb0.conf
   else
-    printf 'Endpoint = %s\n' "$HUB_ENDPOINT"
-    printf 'AllowedIPs = %s/32\n' "$NB_HUB_IP"
-    printf 'PersistentKeepalive = 25\n'
+    # A control plane from before ADR 0072: build the split tunnel it used to build.
+    {
+      printf '[Interface]\n'
+      printf 'Address = %s/32\n' "$NB_OVERLAY_IP"
+      printf 'PrivateKey = %s\n' "$(cat /etc/wireguard/nb0.key)"
+      if [ -n "$LISTEN_PORT" ]; then
+        printf 'ListenPort = %s\n' "$LISTEN_PORT"
+      fi
+      printf '\n[Peer]\n'
+      printf 'PublicKey = %s\n' "$NB_HUB_PUBLIC_KEY"
+      if [ -n "$LISTEN_PORT" ]; then
+        # The gateway dials this node, so the peer carries no Endpoint: the address is learned
+        # from the first handshake that arrives. That is what makes a machine behind CGNAT or a
+        # rented box with no reachable UDP port a node at all.
+        printf 'AllowedIPs = %s/32\n' "$NB_HUB_IP"
+      else
+        printf 'Endpoint = %s\n' "$HUB_ENDPOINT"
+        printf 'AllowedIPs = %s/32\n' "$NB_HUB_IP"
+        printf 'PersistentKeepalive = 25\n'
+      fi
+    } > /etc/wireguard/nb0.conf
   fi
-} > /etc/wireguard/nb0.conf
-chmod 600 /etc/wireguard/nb0.conf
+  chmod 600 /etc/wireguard/nb0.conf
+  # What a split tunnel must route: the gateway and the control plane. Remembered here so the
+  # lock can go back from a full tunnel without cutting the gateway out of the path.
+  grep '^AllowedIPs = ' /etc/wireguard/nb0.conf | head -1 | sed 's/^AllowedIPs = //' > /etc/nestbox/split-allowed
 
-if [ -n "$LISTEN_PORT" ] && command -v iptables >/dev/null 2>&1; then
-  # A closed port is a node the hub can never dial: open the one port, once, and leave the rest
-  # of the firewall to whoever set the machine up.
-  iptables -C INPUT -p udp --dport "$LISTEN_PORT" -j ACCEPT 2>/dev/null \
-    || iptables -I INPUT -p udp --dport "$LISTEN_PORT" -j ACCEPT
-fi
+  if [ "$DIRECTION" = gateway_dials ] && command -v iptables >/dev/null 2>&1; then
+    # A closed port is a node its gateway can never dial: open the one port, once, and leave the
+    # rest of the firewall to whoever set the machine up.
+    iptables -C INPUT -p udp --dport "$LISTEN_PORT" -j ACCEPT 2>/dev/null \
+      || iptables -I INPUT -p udp --dport "$LISTEN_PORT" -j ACCEPT
+  fi
 
-systemctl enable wg-quick@nb0 >/dev/null 2>&1 || true
-wg-quick down nb0 >/dev/null 2>&1 || true
-wg-quick up nb0
-# A node that dials the hub is reachable within a second. A hub-dialled node answers only after
-# the hub has tried, so it waits longer.
-WAIT=20
-HINT="Is UDP ${HUB_ENDPOINT##*:} open between this machine and the hub?"
-if [ -n "$LISTEN_PORT" ]; then
-  WAIT=60
-  HINT="Is UDP $LISTEN_PORT reachable from the hub, and is the port open on this machine?"
+  systemctl enable wg-quick@nb0 >/dev/null 2>&1 || true
+  wg-quick down nb0 >/dev/null 2>&1 || true
+  wg-quick up nb0
+  # A node that dials is reachable within a second. A dialled node answers only after the other
+  # side has tried, so it waits longer.
+  WAIT=20
+  HINT="Is UDP ${HUB_ENDPOINT##*:} open between this machine and its gateway?"
+  if [ "$DIRECTION" = gateway_dials ]; then
+    WAIT=60
+    HINT="Is UDP $LISTEN_PORT reachable from the gateway, and is the port open on this machine?"
+  fi
+  for _ in $(seq 1 "$WAIT"); do ping -c1 -W1 "$NB_HUB_IP" >/dev/null 2>&1 && break; sleep 1; done
+  ping -c1 -W2 "$NB_HUB_IP" >/dev/null 2>&1 || {
+    echo "The tunnel is up but $NB_HUB_IP does not answer. $HINT" >&2
+    exit 1
+  }
+else
+  # LAN attach: no WireGuard on this node. The hub is reached through the gateway's LAN
+  # address, and the runner is reachable on this LAN only from the gateway.
+  ip route replace "$NB_HUB_IP/32" via "$GATEWAY_LAN_IP"
+  if command -v iptables >/dev/null 2>&1; then
+    iptables -C INPUT -p tcp --dport 9000 -s "$GATEWAY_LAN_IP" -j ACCEPT 2>/dev/null \
+      || iptables -I INPUT 1 -p tcp --dport 9000 -s "$GATEWAY_LAN_IP" -j ACCEPT
+    iptables -C INPUT -p tcp --dport 9000 ! -s "$GATEWAY_LAN_IP" -j DROP 2>/dev/null \
+      || iptables -I INPUT 2 -p tcp --dport 9000 ! -s "$GATEWAY_LAN_IP" -j DROP
+  fi
+  for _ in $(seq 1 20); do ping -c1 -W1 "$NB_HUB_IP" >/dev/null 2>&1 && break; sleep 1; done
+  ping -c1 -W2 "$NB_HUB_IP" >/dev/null 2>&1 || {
+    echo "The route to $NB_HUB_IP via $GATEWAY_LAN_IP does not work; is the gateway in this LAN?" >&2
+    exit 1
+  }
 fi
-for _ in $(seq 1 "$WAIT"); do ping -c1 -W1 "$NB_HUB_IP" >/dev/null 2>&1 && break; sleep 1; done
-ping -c1 -W2 "$NB_HUB_IP" >/dev/null 2>&1 || {
-  echo "The tunnel is up but $NB_HUB_IP does not answer. $HINT" >&2
-  exit 1
-}
 
 step "Letting Docker pull from the control plane's registry ($NB_REGISTRY)"
 CHANGED=$(python3 - "$NB_REGISTRY" <<'PY'
@@ -140,9 +208,27 @@ chmod 644 "$DIR/secrets/proxy/"*
 # The proxy and the runner run as their own users; they must be able to walk to these files.
 # (The umask of prepare.sh keeps the WireGuard key private, which is the one file that must stay so.)
 chmod 755 "$DIR" "$DIR/secrets" "$DIR/secrets/proxy"
+# What the role starts: a gateway has no runner, a model node has no egress proxy (ADR 0072).
+case "$ROLE" in
+  gateway) PROFILES="" ;;
+  model) PROFILES="model" ;;
+  *) PROFILES="sandbox" ;;
+esac
+# The runner, the forward range and the published sandbox ports bind to this address: the
+# overlay, or the LAN address on a node that has no tunnel.
+if [ "$ATTACH" = lan ]; then BIND_ADDRESS=$LAN_ADDRESS; else BIND_ADDRESS=$NB_OVERLAY_IP; fi
+printf '%s\n' "$SSH_PATH" > /etc/nestbox/ssh-path
+printf '%s\n' "$GATEWAY_NAME" > /etc/nestbox/gateway-name
 cat > "$DIR/.env" <<ENV
 REGISTRY=$NB_REGISTRY
-OVERLAY_IP=$NB_OVERLAY_IP
+OVERLAY_IP=$BIND_ADDRESS
+LAN_ADDRESS=$LAN_ADDRESS
+GATEWAY_LAN_IP=$GATEWAY_LAN_IP
+GATEWAY_NAME=$GATEWAY_NAME
+NODE_ROLE=$ROLE
+NODE_ATTACH=$ATTACH
+NODE_DIAL_DIRECTION=$DIRECTION
+COMPOSE_PROFILES=$PROFILES
 HUB_IP=$NB_HUB_IP
 CONTROL_OVERLAY=$NB_CONTROL_URL
 CONTROL_HOST=$(python3 -c 'import sys,urllib.parse as u; p=u.urlparse(sys.argv[1]); print(p.hostname)' "$NB_CONTROL_URL")
@@ -178,8 +264,18 @@ case "$want" in
 esac
 
 mkdir -p /etc/nestbox
+# A LAN-attached node has no tunnel and no lock to apply: the LAN is the path, and the runner
+# binds only to the address the gateway reaches.
+if [ ! -s "$conf" ]; then
+  echo exit_local > /etc/nestbox/egress-lock
+  echo "egress lock: exit_local (no tunnel on this node)"
+  exit 0
+fi
 # The hub's overlay address, remembered by the apply script; 10.77.0.1 is the hub's default.
 hub_ip="$(cat /etc/nestbox/hub-ip 2>/dev/null || echo 10.77.0.1)"
+# The addresses a split tunnel routes. On a gateway-attached node this is the gateway and the
+# control plane, not the control plane alone.
+split_allowed="$(cat /etc/nestbox/split-allowed 2>/dev/null || echo "${hub_ip}/32")"
 
 # The WAN interface the kill switch covers. Once a full tunnel is up the default route is the
 # tunnel itself, so the first non-tunnel answer is remembered and reused from then on.
@@ -211,7 +307,7 @@ case "$want" in
     fi
     ;;
   exit_local)
-    sed -i "s|^AllowedIPs = .*|AllowedIPs = ${hub_ip}/32|" "$conf"
+    sed -i "s|^AllowedIPs = .*|AllowedIPs = ${split_allowed}|" "$conf"
     sed -i '/^DNS = /d' "$conf"
     wg-quick down nb0 2>/dev/null || true; wg-quick up nb0
     if [ -n "$wan" ]; then
@@ -234,6 +330,18 @@ set -eu
 DIR=/opt/nestbox-node
 cd "$DIR"
 . ./.env
+
+# A node installed before the roles existed has no COMPOSE_PROFILES in its .env. Without this
+# default its runner would stop the first time this script applies the profile-aware package,
+# which is the opposite of what an upgrade should do.
+if [ -z "${COMPOSE_PROFILES+x}" ]; then
+  case "${NODE_ROLE:-sandbox}" in
+    gateway) COMPOSE_PROFILES="" ;;
+    model) COMPOSE_PROFILES=model ;;
+    *) COMPOSE_PROFILES=sandbox ;;
+  esac
+fi
+export COMPOSE_PROFILES
 
 TMP=$(mktemp)
 if curl -fsS -m 20 -H "Authorization: Bearer $(cat secrets/node-token)" -H "x-nestbox-node: $NODE_ID" \
@@ -278,19 +386,25 @@ UNIT
 systemctl daemon-reload
 systemctl enable --now nestbox-node-sync.timer >/dev/null 2>&1 || true
 
-step "Applying the egress lock ($NB_EGRESS_LOCK)"
-# Docker has to be running for the DOCKER-USER chain the kill switch lives in, and prepare.sh
-# started it. This runs before the first pull on purpose: the images then come through the lock's
-# tunnel instead of around it.
-nestbox-node-lock "$NB_EGRESS_LOCK"
+if [ "$ATTACH" = wireguard ]; then
+  step "Applying the egress lock ($NB_EGRESS_LOCK)"
+  # Docker has to be running for the DOCKER-USER chain the kill switch lives in, and prepare.sh
+  # started it. This runs before the first pull on purpose: the images then come through the
+  # lock's tunnel instead of around it.
+  nestbox-node-lock "$NB_EGRESS_LOCK"
+else
+  step "No egress lock on a LAN-attached node"
+fi
 
-step "Pulling and starting the runner and the egress proxy"
+step "Pulling and starting the $ROLE package"
 cd "$DIR"
 docker compose --env-file .env pull
 docker compose --env-file .env up -d
-for _ in $(seq 1 30); do curl -fsS "http://$NB_OVERLAY_IP:9000/healthz" >/dev/null 2>&1 && break; sleep 2; done
-curl -fsS "http://$NB_OVERLAY_IP:9000/healthz" >/dev/null 2>&1 || {
-  echo "The runner did not come up; see: docker compose -f $DIR/docker-compose.yml logs" >&2
-  exit 1
-}
-step "Done. This machine is node '$NB_NODE_NAME'. It shows up online in the console within a minute."
+if [ "$ROLE" != gateway ]; then
+  for _ in $(seq 1 30); do curl -fsS "http://$BIND_ADDRESS:9000/healthz" >/dev/null 2>&1 && break; sleep 2; done
+  curl -fsS "http://$BIND_ADDRESS:9000/healthz" >/dev/null 2>&1 || {
+    echo "The runner did not come up; see: docker compose -f $DIR/docker-compose.yml logs" >&2
+    exit 1
+  }
+fi
+step "Done. This machine is node '$NB_NODE_NAME' ($ROLE). It shows up online in the console within a minute."
