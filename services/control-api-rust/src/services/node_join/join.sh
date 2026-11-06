@@ -8,10 +8,14 @@
 # serves. It is safe to run again: the token is single-use, so a second run stops with a clear
 # message instead of making a second node.
 #
-# It is three pieces in one file. The control plane pastes the prepare half in place of
-# __PREPARE__ and the apply half in place of __APPLY__; the middleware below turns the join
-# answer into the NB_* variables the apply half reads, so the same apply half runs a join and a
-# "connect by IP" over SSH. Keep the two placeholders on their own line.
+# It is three pieces in one file. The control plane pastes the prepare half in place of the
+# prepare marker and the apply half in place of the apply marker; the middleware below turns the
+# join answer into the NB_* variables the apply half reads, so the same apply half runs a join
+# and a "connect by IP" over SSH. Keep the two markers on their own line.
+#
+# Never write the marker tokens themselves in a comment: the control plane replaces every
+# occurrence, and a replaced marker inside a comment splices a whole script into it, leaving the
+# rest of the line as code (`and: command not found`, measured 2026-11-06).
 #
 # The NB_* variables below are read by the apply half, which is spliced into this file after
 # the join answer; shellcheck cannot see across that seam, so the unused-variable check is off
