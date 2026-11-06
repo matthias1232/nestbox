@@ -3339,7 +3339,17 @@ pub async fn write_agent_files(
         .get("HTTPS_PROXY")
         .or_else(|| egress_env.get("https_proxy"))
         .cloned();
-    let relay = match (sandbox.gateway_id, modes.is_empty(), gateway_proxy) {
+    // ADR 0075's relay belongs to the OpenShell runtime: a Docker sandbox is attributed by its
+    // source address and has no listener on 127.0.0.1:18087, so its env.sh must keep the
+    // container proxy (measured 2026-11-06: desktop-01 got the relay address and env.sh
+    // disagreed with the container).
+    let gateway_runtime =
+        crate::runtime::http_runner::runtime_for(egress_mode.as_str()) == "openshell";
+    let relay = match (
+        sandbox.gateway_id.filter(|_| gateway_runtime),
+        modes.is_empty(),
+        gateway_proxy,
+    ) {
         (Some(_), false, Some(upstream)) => match ensure_proxy_credential(
             ctx,
             environment_id,
