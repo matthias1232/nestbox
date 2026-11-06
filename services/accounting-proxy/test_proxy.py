@@ -1462,6 +1462,47 @@ class ClusterPathTest(unittest.TestCase):
         self.assertGreater(proxy._UNHEALTHY[("c-three", "dead-1")], time.monotonic())
         self.assertGreater(proxy._UNHEALTHY[("c-three", "dead-2")], time.monotonic())
 
+    def test_a_sandbox_route_with_two_dead_members_writes_one_row_each(self) -> None:
+        """The sandbox route with three members and two dead: one answer, one row.
+
+        Round robin hands the first two requests one dead member each; both
+        must end on the survivor, and each request must write exactly one row
+        (a retry is not a second request). Once both dead members have failed
+        their one attempt they sit out, so the third request is a single
+        attempt. This is the `/s/<sandbox>/r` counterpart of the `/c/<id>` test
+        above, and the case the review asked for.
+        """
+        alive = self.member("alive-route")
+        self.cluster(
+            "c-three-route",
+            [
+                _member("install-1", endpoint=f"http://127.0.0.1:{_closed_port()}"),
+                _member("install-2", endpoint=f"http://127.0.0.1:{_closed_port()}"),
+                _member("install-3", endpoint=_base(alive) + "/v1", node="node-3"),
+            ],
+            strategy="round_robin",
+        )
+        self.grant("c-three-route")
+        for expected in (1, 2):
+            status, headers, _ = self.send("/s/sbx-0001/r/v1/chat/completions", self.chat())
+            self.assertEqual(status, 200, "a dead member never reaches the client")
+            self.assertEqual(headers[proxy.CLUSTER_MEMBER_HEADER], "install-3")
+            rows = self.wait_rows(expected)
+            self.assertEqual(len(rows), expected, "one row per request, not one per attempt")
+            detail = rows[-1]["detail"]
+            self.assertEqual(detail["attempted"][-1], "install-3", "the request ended on the survivor")
+            self.assertIn(f"install-{expected}", detail["attempted"], "a dead member was tried")
+            self.assertEqual(detail["install_id"], "install-3", "the row names the member that answered")
+            self.assertEqual(detail["node"], "node-3", "the row names its node")
+
+        # Both dead members sit out now: the next request never touches them.
+        status, headers, _ = self.send("/s/sbx-0001/r/v1/chat/completions", self.chat())
+        self.assertEqual(status, 200)
+        self.assertEqual(headers[proxy.CLUSTER_MEMBER_HEADER], "install-3")
+        rows = self.wait_rows(3)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[-1]["detail"]["attempted"], ["install-3"], "the dead members sat out")
+
     # -- step 4: passive health -------------------------------------------
 
     def test_a_member_that_sat_out_gets_one_trial_and_recovers(self) -> None:
