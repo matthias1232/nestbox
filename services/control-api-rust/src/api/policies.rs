@@ -689,7 +689,15 @@ pub async fn internal_check(
             .await
             .map_err(ApiError::from)?,
         None => match header_value(&headers, "x-nestbox-source-ip") {
-            Some(address) => resolve_source(&state, node_id, &address).await,
+            Some(address) => match resolve_source(&state, node_id, &address).await {
+                policy_service::AddressAnswer::Sandbox(id) => Some(id),
+                policy_service::AddressAnswer::Unknown => None,
+                // The runtime could not say whose address this is. Refuse, but
+                // name the reason so the proxy log and the alert carry it.
+                policy_service::AddressAnswer::Unreachable(known) => {
+                    return Ok(decider_unreachable(known));
+                }
+            },
             None => header_value(&headers, "x-nestbox-sandbox")
                 .or_else(|| header_value(&headers, "x-nestbox-sandbox-id"))
                 .and_then(|value| Uuid::parse_str(value.trim()).ok()),
@@ -900,33 +908,44 @@ fn original_path(headers: &HeaderMap, original: &axum::http::Uri) -> String {
     path
 }
 
-/// The sandbox that holds this address on the sandbox network, if any.
+/// The sandbox that holds this address on the sandbox network, or why not.
 ///
-/// The runner is asked for every container's address (a cheap read) and the one
-/// that matches is looked up by name. An address nobody holds, or a runner that
-/// cannot answer, is `None`: the check then refuses with "no sandbox identified",
-/// which is the honest fail-closed answer.
-async fn resolve_source(state: &AppState, node_id: Uuid, address: &str) -> Option<Uuid> {
-    let address = address.trim();
-    // Only the node that asked: every node's Docker hands out the same private addresses, so the
-    // merged list of all nodes would name the wrong sandbox for an address held on another one.
-    let facts = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        state.services.runtime_for(node_id).list(),
-    )
-    .await
-    .ok()?
-    .ok()?;
-    let name = facts
-        .iter()
-        .find(|fact| {
-            fact.ip == address || fact.network.iter().any(|interface| interface.ip == address)
-        })
-        .map(|fact| fact.name.clone())?;
-    crate::store::postgres::egress::sandbox_id_by_name(&state.services.pool, &name)
-        .await
-        .ok()
-        .flatten()
+/// The lookup lives in [`policy_service::sandbox_id_for_address`]: it asks the
+/// node's runner for every container's address once per five seconds, and a
+/// call that misses that copy lists again rather than remembering the miss. The
+/// two failures are kept apart: an address nobody holds is a rule-level deny,
+/// while a runner that cannot answer is a refusal the operator must be told
+/// about. Both fail closed.
+async fn resolve_source(
+    state: &AppState,
+    node_id: Uuid,
+    address: &str,
+) -> policy_service::AddressAnswer {
+    policy_service::sandbox_id_for_address(&state.services, node_id, address).await
+}
+
+/// The answer when the node's runtime could not say whose address asked.
+///
+/// `503`, not `403`, because the request was never judged: the check could not
+/// identify the sandbox. The decision is still `deny` — fail closed — and the
+/// reason travels in the header the proxy logs and the ingest reads, so the
+/// refusal becomes an alert that says "try again" instead of a bare status an
+/// operator cannot act on. A recent copy may still name the sandbox, which is
+/// enough to attribute the refusal without allowing anything.
+fn decider_unreachable(sandbox_id: Option<Uuid>) -> Response {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-nestbox-decision",
+        HeaderValue::from_static(Decision::Deny.as_str()),
+    );
+    headers.insert(
+        "x-nestbox-reason",
+        HeaderValue::from_static("decider_unreachable"),
+    );
+    if let Some(id) = sandbox_id {
+        insert_header(&mut headers, "x-nestbox-sandbox", &id.to_string());
+    }
+    (StatusCode::SERVICE_UNAVAILABLE, headers).into_response()
 }
 
 /// Answer a proxy's question about a CONNECT; anything else unmatched is a 404.

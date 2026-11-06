@@ -140,6 +140,48 @@ What to check when it does not work:
 - An exhausted pool is a `409 port.pool_exhausted` at create; it is not a proxy
   fault.
 
+## When the check is slow or does not answer
+
+A refusal an operator cannot act on is a bug, even when the refusal is correct.
+Three facts keep a slow check from becoming a silent one, and one of them is a
+cache that hides no miss.
+
+- **The address cache (API).** `internal_check` learns who is asking from the
+  sandbox's address when no hop port names it. That used to mean one runtime
+  listing per request, and a listing can take seconds on a node with many
+  images, so the check timed out. `policy_service::sandbox_name_for_address`
+  keeps a per-node address → sandbox-name map for **5 s**, refreshes it one call
+  at a time, and never stores a miss: an address the listing does not name is
+  absent, and the next call lists again. This is a short-lived copy of a runtime
+  fact, not control state — PostgreSQL stays the single control store, and the
+  map being lost costs one listing.
+- **The timers, inner before outer.** The runner listing gets **1.5 s**
+  (`ADDRESS_LIST_TIMEOUT`); the tunnel check's own call and all three
+  `ext_authz` filters get **4 s**. The inner timer must expire first, so the API
+  can still answer "no sandbox identified" as a decision instead of the proxy
+  answering with a bare status.
+- **A missing answer is named.** A non-200 without `x-nestbox-decision` is not
+  an answer: `check_tunnel` answers 503 with `deny` and
+  `decider_unreachable`, and `ext_authz` answers 403 the same way. Ingest reads
+  a 403/503 with no decision as `decider_unreachable`, and resolves a line with
+  no sandbox through the same address cache using `source_ip`, so the refusal is
+  attributed to its sandbox and an alert exists. The alert says: "The policy
+  check did not answer in time. Allowing this destination will not help; try
+  again." The allow buttons stay: the operator may still answer the destination.
+
+### `status 0, decision null` is not this
+
+The proxy also logs lines with `status` 0 and no decision. Measured on the box
+(24 h, 4,997 stored lines): `listener: proxy`, `channel: tunnel`, no SNI, no
+verdict, p50 126 ms and p95 571 ms, and the hosts are Chrome's speculative
+`CONNECT`s (`www.google.com`, `clients2.google.com`, `redirector.gvt1.com`). A
+`status` of 0 means Envoy wrote no response at all: the client reset the stream
+(or the tunnel's 10 s idle timer closed it) while the check was in flight, so
+the check was cancelled and no decision ever existed. Nothing was refused, so
+no alert is owed and there is nothing to fix. The silent-refusal defect looks
+different: `status` 403/503, duration at the timer (≈2000 ms before the 4 s
+timers), and a host the sandbox really wanted (e.g. `r.cdnst.net`).
+
 ## What a release covers
 
 `POST /sandboxes/{id}/allow` defaults to `cover: "site"`: `*.host`, every port,

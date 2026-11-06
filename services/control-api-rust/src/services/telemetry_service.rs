@@ -12,7 +12,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::{ServiceContext, require};
+use super::{ServiceContext, policy_service, require};
 use crate::domain::auth::{Permission, Principal};
 use crate::domain::egress::{ChannelFacts, TrafficChannel, channel_of};
 use crate::domain::mcp::{McpFrame, parse_mcp_frame};
@@ -76,6 +76,11 @@ pub struct ProxyTrafficEntry {
     pub bytes_out: i64,
     /// The sandbox's address as the proxy saw it.
     pub client: Option<String>,
+    /// The downstream address Envoy saw, before the broker rewrote it. This is
+    /// the address that identifies a refusal whose check never finished: such a
+    /// line carries no sandbox and no decision, but it does carry this.
+    #[serde(default)]
+    pub source_ip: Option<String>,
     /// The listener that logged the line: `proxy`, `terminated`, `inbound`,
     /// `vpn`. Absent from a proxy version that does not name it.
     pub listener: Option<String>,
@@ -253,7 +258,7 @@ pub async fn ingest_batch(
     node_token: &str,
     batch: ProxyBatch,
 ) -> Result<BatchOutcome, ApiError> {
-    authenticate_node(ctx, node_reference, node_token).await?;
+    let node_id = authenticate_node(ctx, node_reference, node_token).await?;
     check_batch_size(&batch)?;
 
     if !store::environment_exists(&ctx.pool, batch.environment_id)
@@ -268,8 +273,37 @@ pub async fn ingest_batch(
     let mut prepared = Vec::with_capacity(batch.traffic.len() + batch.dns.len());
     let mut body_bytes = 0usize;
 
+    // A refusal the decider never answered carries no sandbox: the proxy had no
+    // metadata to copy because no answer arrived. The address still is a
+    // runtime fact, so resolve it through the same cache the check uses and
+    // attach it before the event is stored. Without this the refusal is a line
+    // an operator cannot act on and no alert ever fires for it.
+    let mut attributed: Vec<Option<String>> = Vec::with_capacity(batch.traffic.len());
+    let mut names: Vec<String> = Vec::new();
     for entry in &batch.traffic {
-        let event = prepare_traffic(entry, batch.environment_id, now)?;
+        let name = match (is_unattributed_refusal(entry), entry.source_ip.as_deref()) {
+            (true, Some(address)) => {
+                policy_service::sandbox_name_for_attribution(ctx, node_id, address).await
+            }
+            _ => None,
+        };
+        if let Some(found) = name.as_ref()
+            && !names.iter().any(|known| known == found)
+        {
+            names.push(found.clone());
+        }
+        attributed.push(name);
+    }
+    let ids = resolve_attribute_names(ctx, batch.environment_id, &names).await?;
+
+    for (entry, name) in batch.traffic.iter().zip(attributed) {
+        let mut entry = entry.clone();
+        if entry.sandbox_id.is_none()
+            && let Some(id) = name.and_then(|name| ids.get(&name).copied())
+        {
+            entry.sandbox_id = Some(id);
+        }
+        let event = prepare_traffic(&entry, batch.environment_id, now)?;
         body_bytes += event.body_bytes();
         prepared.push(event);
     }
@@ -609,6 +643,45 @@ async fn ensure_known_sandboxes(ctx: &ServiceContext, batch: &ProxyBatch) -> Res
     Ok(())
 }
 
+/// Whether this line is a refusal that arrived without a sandbox.
+///
+/// A decider timeout produces exactly this: the proxy answers 403 (or the
+/// tunnel check answers 503), no `x-nestbox-sandbox` metadata exists because no
+/// answer arrived, and the event is stored against nobody. Only refusals are
+/// attributed: an allowed line without a sandbox is the listener's own traffic,
+/// not a sandbox an operator has to answer for.
+fn is_unattributed_refusal(entry: &ProxyTrafficEntry) -> bool {
+    entry.sandbox_id.is_none()
+        // An inbound or VPN line's address is the caller outside the sandbox
+        // network; resolving it would name a sandbox that did not ask.
+        && !matches!(entry.listener.as_deref(), Some("inbound") | Some("vpn"))
+        && matches!(entry.status, Some(403) | Some(503))
+        && parse_decision(entry.decision.as_deref()) == Decision::Deny
+}
+
+/// The sandbox ids those names have in the batch's environment.
+///
+/// One scoped query for the whole batch. A name that is not in this tenant
+/// resolves to nothing, so attribution can never put a line into another
+/// tenant's timeline.
+async fn resolve_attribute_names(
+    ctx: &ServiceContext,
+    environment_id: Uuid,
+    names: &[String],
+) -> Result<std::collections::HashMap<String, Uuid>, ApiError> {
+    if names.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let mut scope = TenantScope::begin(&ctx.pool, environment_id)
+        .await
+        .map_err(ApiError::from)?;
+    let resolved = crate::store::postgres::metrics::resolve_sandbox_names(&mut scope, names)
+        .await
+        .map_err(ApiError::from)?;
+    scope.commit().await.map_err(ApiError::from)?;
+    Ok(resolved)
+}
+
 /// What a sandbox's recording mutes say right now.
 #[derive(Debug, Clone, Copy, Default)]
 struct MuteState {
@@ -764,6 +837,13 @@ fn prepare_traffic(
     );
     let ts = entry.ts.unwrap_or(now);
     let decision = parse_decision(entry.decision.as_deref());
+    // A refusal the decider never answered has no reason of its own: Envoy's
+    // ext_authz timeout answers 403 with no decision and no metadata. Naming it
+    // here is what turns that line into an answer an operator can act on,
+    // because the alert list groups by this reason.
+    let reason = decision_text(entry.reason.as_deref())
+        .map(str::to_string)
+        .or_else(|| is_silent_refusal(entry).then(|| "decider_unreachable".to_string()));
 
     // The channel is decided from what the proxy observed, once, here: the read
     // path then colours a row without re-deriving it from three fields.
@@ -863,7 +943,7 @@ fn prepare_traffic(
         if let Some(path) = entry.path.as_deref().filter(|value| !value.is_empty()) {
             map.insert("path".into(), serde_json::json!(path));
         }
-        if let Some(reason) = entry.reason.as_deref().filter(|value| !value.is_empty()) {
+        if let Some(reason) = reason.as_deref() {
             map.insert("reason".into(), serde_json::json!(reason));
         }
         if let Some(tool) = entry.mcp_tool.as_deref().filter(|value| !value.is_empty()) {
@@ -1157,6 +1237,26 @@ fn parse_decision(raw: Option<&str>) -> Decision {
         .unwrap_or(Decision::Deny)
 }
 
+/// The text of a dynamic-metadata field, with Envoy's holes treated as absent.
+///
+/// A missing field arrives as an empty string or as `-` depending on the
+/// placeholder, and neither is a value to store or compare.
+fn decision_text(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim)
+        .filter(|value| !value.is_empty() && *value != "-")
+}
+
+/// Whether this line is a refusal nobody answered.
+///
+/// `failure_mode_allow: false` makes Envoy answer 403 when ext_authz does not
+/// answer at all; that answer carries no decision. A 503 is the tunnel check's
+/// own "no answer" status. Both are the shape this ingest must name, or the
+/// console shows a refusal with no reason and no advice.
+fn is_silent_refusal(entry: &ProxyTrafficEntry) -> bool {
+    matches!(entry.status, Some(403) | Some(503))
+        && decision_text(entry.decision.as_deref()).is_none()
+}
+
 /// The protocol as the console groups it.
 ///
 /// Envoy logs `%PROTOCOL%` as `HTTP/1.1` or `HTTP/2`; the console filters on
@@ -1357,6 +1457,7 @@ mod tests {
             bytes_in: 12,
             bytes_out: 34,
             client: Some("10.244.0.2".into()),
+            source_ip: Some("10.244.0.2".into()),
             listener: Some("proxy".into()),
             connect: None,
             sni: None,
@@ -1508,6 +1609,62 @@ mod tests {
         assert!(!would_deny_flag(Some("-")));
         assert!(!would_deny_flag(Some("")));
         assert!(!would_deny_flag(None));
+    }
+
+    #[test]
+    fn a_refusal_without_a_decision_is_named_decider_unreachable() {
+        // The shape an ext_authz timeout writes: 403, no decision, no reason.
+        // Without this the alert says "refused" and offers no advice.
+        let mut entry = traffic_entry();
+        entry.status = Some(403);
+        entry.decision = None;
+        entry.reason = None;
+        assert!(is_silent_refusal(&entry));
+        let prepared = prepare_traffic(&entry, Uuid::nil(), Utc::now()).expect("built");
+        assert_eq!(prepared.detail["reason"], "decider_unreachable");
+
+        // An answered refusal keeps the decider's own reason.
+        entry.decision = Some("deny".into());
+        entry.reason = Some("default_deny".into());
+        assert!(!is_silent_refusal(&entry));
+        let prepared = prepare_traffic(&entry, Uuid::nil(), Utc::now()).expect("built");
+        assert_eq!(prepared.detail["reason"], "default_deny");
+
+        // A client reset has no response at all; it is not a refusal to explain.
+        entry.status = Some(0);
+        entry.decision = None;
+        entry.reason = None;
+        assert!(!is_silent_refusal(&entry));
+        let prepared = prepare_traffic(&entry, Uuid::nil(), Utc::now()).expect("built");
+        assert!(prepared.detail.get("reason").is_none());
+    }
+
+    #[test]
+    fn only_a_refusal_without_a_sandbox_is_attributed() {
+        // An allowed line with no sandbox is the listener's own traffic, not a
+        // sandbox an operator has to answer for, so it must not trigger a lookup.
+        let mut entry = traffic_entry();
+        entry.sandbox_id = None;
+        entry.status = Some(403);
+        entry.decision = None;
+        assert!(is_unattributed_refusal(&entry));
+
+        entry.decision = Some("allow".into());
+        assert!(!is_unattributed_refusal(&entry));
+
+        entry.decision = None;
+        entry.sandbox_id = Some(Uuid::nil());
+        assert!(!is_unattributed_refusal(&entry));
+
+        entry.sandbox_id = None;
+        entry.status = Some(200);
+        assert!(!is_unattributed_refusal(&entry));
+
+        // The inbound listener's address is the caller outside the sandbox
+        // network; it must never name a sandbox.
+        entry.status = Some(403);
+        entry.listener = Some("inbound".into());
+        assert!(!is_unattributed_refusal(&entry));
     }
 
     #[test]
@@ -1841,6 +1998,7 @@ pub async fn pull_openshell_events(ctx: &ServiceContext) -> Result<u64, ApiError
                     .get("binary")
                     .and_then(|v| v.as_str())
                     .map(str::to_string),
+                source_ip: None,
                 listener: Some("openshell".to_string()),
                 connect: None,
                 sni: None,

@@ -377,12 +377,22 @@ local function check_tunnel(handle, authority, source_address, hop_port)
         ["user-agent"] = handle:headers():get("user-agent") or "",
       },
       "",
-      2000
+      4000
     )
     return result
   end)
   local meta = handle:streamInfo():dynamicMetadata()
   if not ok or response_headers == nil then
+    meta:set("envoy.filters.http.ext_authz", "x-nestbox-decision", "deny")
+    meta:set("envoy.filters.http.ext_authz", "x-nestbox-reason", "decider_unreachable")
+    handle:respond({ [":status"] = "503", ["x-nestbox-decision"] = "deny" }, "")
+    return
+  end
+  -- A non-200 without a decision is not an answer either: the API timed out, or
+  -- something between us did. Treating it as a plain 403 would log a refusal
+  -- with no reason, which is the silence this check exists to remove. The
+  -- decision and the reason are set here, so the access log names it.
+  if response_headers[":status"] ~= "200" and response_headers["x-nestbox-decision"] == nil then
     meta:set("envoy.filters.http.ext_authz", "x-nestbox-decision", "deny")
     meta:set("envoy.filters.http.ext_authz", "x-nestbox-reason", "decider_unreachable")
     handle:respond({ [":status"] = "503", ["x-nestbox-decision"] = "deny" }, "")

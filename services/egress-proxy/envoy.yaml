@@ -228,6 +228,10 @@ static_resources:
                           node: "%ENVIRONMENT(NESTBOX_NODE_NAME)%"
                           listener: proxy
                           sandbox: "%DYNAMIC_METADATA(envoy.filters.http.ext_authz:x-nestbox-sandbox)%"
+                          # The downstream address, before the broker rewrote
+                          # it. It is the one identity a refusal keeps when the
+                          # check never answered and no sandbox metadata exists.
+                          source_ip: "%DOWNSTREAM_REMOTE_ADDRESS_WITHOUT_PORT%"
                           # For a CONNECT this is `host:port`, for a plain
                           # request the Host header. `target_host`/`target_port`
                           # are the same value split by the Lua filter.
@@ -401,9 +405,13 @@ static_resources:
                         server_uri:
                           uri: http://control-api:8000
                           cluster: control_api
-                          # The policy check is one database read; 1 s was too tight under
-                          # load and a timeout answers 403 with no decision and no alert.
-                          timeout: 3s
+                          # The check is not one read: it asks the node's runner
+                          # for its sandbox list (cached for 5 s), reads about ten
+                          # rows, and may write up to three. The API's own timers
+                          # (1.5 s for the runner) expire first; this outer timer
+                          # is the last resort and only exists so a hung check
+                          # cannot hold the request forever.
+                          timeout: 4s
                         # Envoy appends the original request path to
                         # `path_prefix`; the control API registers the exact
                         # path and the suffixed form.
@@ -597,9 +605,13 @@ static_resources:
                             server_uri:
                               uri: http://control-api:8000
                               cluster: control_api
-                              # The policy check is one database read; 1 s was too tight under
-                              # load and a timeout answers 403 with no decision and no alert.
-                              timeout: 3s
+                              # The check is not one read: it asks the node's
+                              # runner for its sandbox list (cached for 5 s),
+                              # reads about ten rows, and may write up to three.
+                              # The inner timer (1.5 s) expires first; this outer
+                              # one is the last resort so a hung check cannot
+                              # hold the request forever.
+                              timeout: 4s
                             path_prefix: /api/v1/internal/policy/check
                             authorization_request:
                               headers_to_add:
@@ -635,6 +647,10 @@ static_resources:
                           node: "%ENVIRONMENT(NESTBOX_NODE_NAME)%"
                           listener: terminated
                           sandbox: "%DYNAMIC_METADATA(envoy.filters.http.ext_authz:x-nestbox-sandbox)%"
+                          # The sandbox's own address: the broker carried it in
+                          # the PROXY header, so a line whose check never answered
+                          # can still be attributed at ingest.
+                          source_ip: "%DOWNSTREAM_REMOTE_ADDRESS_WITHOUT_PORT%"
                           host: "%REQ(:authority)%"
                           target_host: "%DYNAMIC_METADATA(nestbox:target_host)%"
                           target_port: "%DYNAMIC_METADATA(nestbox:target_port)%"
@@ -714,9 +730,13 @@ static_resources:
                         server_uri:
                           uri: http://control-api:8000
                           cluster: control_api
-                          # The policy check is one database read; 1 s was too tight under
-                          # load and a timeout answers 403 with no decision and no alert.
-                          timeout: 3s
+                          # The check is not one read: it asks the node's runner
+                          # for its sandbox list (cached for 5 s), reads about ten
+                          # rows, and may write up to three. The API's own timers
+                          # (1.5 s for the runner) expire first; this outer timer
+                          # is the last resort and only exists so a hung check
+                          # cannot hold the request forever.
+                          timeout: 4s
                         path_prefix: /api/v1/internal/policy/check
                         # This node's identity and token. They are filled in when
                         # the container starts (`start-egress-proxy.sh`) and they
