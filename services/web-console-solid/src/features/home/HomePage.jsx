@@ -13,7 +13,7 @@ import { usePolling } from '../../components/Poll.js';
 import * as jobsApi from '../../api/jobs.js';
 import * as systemApi from '../../api/system.js';
 import StatTile from '../../components/StatTile.jsx';
-import TopologyCanvas from '../../components/TopologyCanvas.jsx';
+import TopologyView from './TopologyView.jsx';
 import AlertPopup from '../../components/AlertPopup.jsx';
 import Meter from '../../components/Meter.jsx';
 import Empty from '../../components/Empty.jsx';
@@ -28,7 +28,6 @@ export default function HomePage() {
   const inventory = useInventory();
   const alerts = useAlerts();
   const [jobs, setJobs] = createSignal([]);
-  const [selectedId, setSelectedId] = createSignal(null);
   // The appliance's free disk, read once a minute. A failure keeps the last answer and
   // never surfaces as an error: a warning about the disk is not worth a broken page.
   const [ready, setReady] = createSignal(null);
@@ -67,6 +66,12 @@ export default function HomePage() {
   });
 
   const open = (kind, id) => {
+    // A gateway has no path of its own in `pathFor`: its card in the network layer opens
+    // the gateway page, which is where its join facts, peers and port maps live.
+    if (kind === 'gateway' || kind === 'hub') {
+      navigate(paths.gateway(id));
+      return;
+    }
     const path = pathFor(kind, id);
     if (path) navigate(path);
   };
@@ -154,22 +159,12 @@ export default function HomePage() {
               </div>
               <div class="home-columns">
                 <div class="home-map">
-                  <h2 class="eyebrow">Infrastructure map</h2>
-                  <TopologyCanvas
+                  <TopologyView
                     nodes={graph().nodes}
                     edges={graph().edges}
                     layers={LAYERS}
                     height={420}
-                    selectedId={selectedId()}
-                    onSelect={(id) => {
-                      setSelectedId(id);
-                      const node = graph().nodes.find((item) => item.id === id);
-                      if (node) open(node.kind, node.id);
-                    }}
-                    onAction={(id, action) => {
-                      const node = graph().nodes.find((item) => item.id === id);
-                      if (node && action === 'open') open(node.kind, node.id);
-                    }}
+                    onOpen={open}
                   />
                 </div>
                 <div class="home-side">

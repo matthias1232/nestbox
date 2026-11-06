@@ -104,7 +104,10 @@ Topology (F16): `TopologyCanvas.jsx` is the layered SVG drawing with zoom, pan, 
 each card draws an `Icon` per kind from `icons.jsx` inside a `translate(10, 10)` group (X10);
 `TopologyPanel.jsx` is its side panel (facts, receives/sends lists, Open/Policies/Logs, Allow 15/30/60 on a refused
 destination); `Minimap.jsx` is the 160 px overview; `topologyLayout.js` is the pure layout, edge path, fit, zoom and the
-`fromCluster` / `fromStack` mappers (`node --test topologyLayout.test.js`). Styles: `styles/topology.css`.
+`fromCluster` / `fromStack` / `fromNetwork` mappers (`node --test topologyLayout.test.js`); `fromNetwork` reads
+`GET /topology?layer=network` — hub, gateways, nodes and client profiles in four layers, a down tunnel and a revoked
+profile drawn refused, and each card's link facts (`bytesLabel`/`ageLabel`/`tunnelLabel`) where the panel shows them;
+network edges keep `requests` at zero because the panel prints it as "N req", not bytes (G10). Styles: `styles/topology.css`.
 Layout contract (V22): the stage is one flex row of the drawing column (`.topo-view`: SVG, toolbar, legend), the minimap
 and the side panel, so the minimap has a reserved corner and can never cover a card — it is outside the SVG on purpose,
 because a reserve inside the scaled viewBox would shrink below the minimap's fixed 160 px. `layout` reports `width` that

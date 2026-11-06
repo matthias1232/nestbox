@@ -43,7 +43,7 @@ component never contains a URL.
 | `policies.js` | policies, rules, drafts, traffic windows; `allowDestination` sends `cover: 'site'` (two rules, `*.host` and `host`, every port), `denyDestination` sends an exact deny (ADR 0069); `draftRequestBody`/`draftRequest` build the rule-draft request once, so a preview and the send cannot disagree (tested in `policies.test.js`) |
 | `telemetry.js` | History and facets. No stream: the app holds exactly one telemetry connection in `state/live.jsx`, and a screen subscribes through `useLive()` |
 | `traffic.js` | the environment-wide traffic list, with counts |
-| `cluster.js` | gateways, settings, sync, supervisors, topology |
+| `cluster.js` | gateways, settings, sync, supervisors, topology (`topology(live)` is the cluster graph, `networkTopology()` the `?layer=network` answer) |
 | `providers.js` | profiles, probe; locators only, never a value |
 | `models.js` | catalog with filters, hardware, facets, requirements, installs, install, uninstall (with `deleteArtifact`), |
 | `nodes.js` | nodes with their budget, one node, its sandboxes, probe, display rename |

@@ -67,7 +67,7 @@ The architecture test enforces the last two.
 | `media.rs` | Media settings, a sandbox's choice, renders and assets, and the media-token bridge |
 | `sandboxes_terminal.rs` | The terminal WebSocket and the stored tab list a reload reopens (`feat/terminal`) |
 | `display.rs` | `GET` and `PUT /sandboxes/{id}/display`: the monitor layout of a desktop sandbox (U10a). The `PUT` body is `{ layout, expected_applied_at }`; a stale stamp is a `409 display.changed` whose `details` carry the current layout |
-| `topology.rs` | The cluster graph and its live edges (`feat/live-traffic`) |
+| `topology.rs` | The cluster graph, its live edges (`feat/live-traffic`), and — with `?layer=network` — the network layer from `topology_service` |
 
 The Admin Center's read endpoints (`traffic.rs`, `topology.rs`) take a window and
 return a bounded page. `GET /topology` without `?live=` is the static graph

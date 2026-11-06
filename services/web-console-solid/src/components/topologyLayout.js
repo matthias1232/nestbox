@@ -119,8 +119,8 @@ export function zoomAt(vb, factor, px = 0.5, py = 0.5) {
 // The status words every host may use, folded into the four tones of the canvas.
 export function toneOf(status) {
   const value = String(status ?? '').toLowerCase();
-  if (['ok', 'running', 'healthy', 'online', 'up', 'reachable', 'installed', 'allowed'].includes(value)) return 'ok';
-  if (['warn', 'degraded', 'starting', 'provisioning', 'pending', 'attention'].includes(value)) return 'warn';
+  if (['ok', 'running', 'healthy', 'online', 'up', 'reachable', 'installed', 'allowed', 'active'].includes(value)) return 'ok';
+  if (['warn', 'degraded', 'starting', 'provisioning', 'pending', 'attention', 'stale', 'expired'].includes(value)) return 'warn';
   if (['bad', 'error', 'failed', 'unhealthy', 'offline', 'blocked', 'refused', 'down', 'unreachable'].includes(value)) return 'bad';
   return 'muted';
 }
@@ -203,4 +203,101 @@ export function fromStack(topology) {
     label: edge.label,
   }));
   return { nodes, edges, layers: names };
+}
+
+// The layers of the network map, left to right: the hub, the gateways behind it, the nodes
+// they hub, and the people who dial in with a personal profile.
+export const NETWORK_LAYERS = ['hub', 'gateway', 'node', 'client'];
+
+// Bytes as a person reads them: `948 B`, `12.4 kB`, `3.1 MB`, `1.2 GB`. Powers of 1000, the
+// unit `wg show` and every interface counter use.
+export function bytesLabel(bytes) {
+  const value = Math.max(0, Number(bytes) || 0);
+  if (value < 1000) return `${Math.round(value)} B`;
+  const units = ['kB', 'MB', 'GB', 'TB'];
+  let scaled = value;
+  let unit = units[0];
+  for (const next of units) {
+    scaled /= 1000;
+    unit = next;
+    if (scaled < 1000) break;
+  }
+  return `${scaled.toFixed(scaled < 100 ? 1 : 0)} ${unit}`;
+}
+
+// A handshake age as a person reads it; `null` when nobody reported a handshake.
+export function ageLabel(seconds) {
+  if (seconds === null || seconds === undefined || seconds === '') return null;
+  const value = Number(seconds);
+  if (!Number.isFinite(value) || value < 0) return null;
+  if (value < 60) return `${Math.round(value)} s`;
+  if (value < 3600) return `${Math.round(value / 60)} min`;
+  if (value < 86400) return `${Math.round(value / 3600)} h`;
+  return `${Math.round(value / 86400)} d`;
+}
+
+// What one network edge is doing: state, handshake age and the bytes it carried. A LAN edge
+// has no tunnel, and a profile has no bytes; each says only what is true for it.
+export function tunnelLabel(edge) {
+  if (!edge) return '';
+  if (edge.kind === 'lan') return 'LAN';
+  if (edge.kind === 'peer') return edge.state || 'profile';
+  const parts = [];
+  if (edge.state) parts.push(edge.state);
+  const age = ageLabel(edge.handshake_age_seconds);
+  if (age) parts.push(age);
+  const bytes = (Number(edge.rx_bytes) || 0) + (Number(edge.tx_bytes) || 0);
+  if (bytes > 0) parts.push(bytesLabel(bytes));
+  return parts.join(' · ');
+}
+
+// Map the network layer answer (`GET /topology?layer=network`) to contract C15.
+//
+// A gateway that runs on a node is the gateway card, not a second node card: the server
+// already leaves that node out, so the map shows one thing per machine. A tunnel that is
+// down, a gateway that is offline and a profile that was revoked are drawn as refused, which
+// is the red line of the design system; stale is attention, not failure.
+export function fromNetwork(answer) {
+  // The edge that ends at a card is that card's link to its gateway. It is read before the
+  // cards are built so a card can carry what the link is doing — state, handshake, bytes —
+  // where the side panel shows it as a fact. The panel prints an edge's `requests` as
+  // "N req", so a network edge keeps that at zero rather than passing bytes off as requests.
+  const incoming = new Map();
+  for (const edge of answer?.edges || []) {
+    if (edge.kind === 'tunnel' || edge.kind === 'lan') incoming.set(edge.to, edge);
+  }
+  const nodes = (answer?.nodes || []).map((node) => {
+    const meta = {};
+    if (node.role) meta.role = node.role;
+    if (node.attach) meta.attach = node.attach;
+    if (node.overlay_ip) meta.overlay = node.overlay_ip;
+    if (node.overlay_cidr) meta.net = node.overlay_cidr;
+    if (node.lan_address) meta.lan = node.lan_address;
+    if (node.exit_ip) meta.exit = node.exit_ip;
+    if (node.endpoint) meta.endpoint = node.endpoint;
+    const link = incoming.get(node.id);
+    if (link) meta.tunnel = tunnelLabel(link);
+    return {
+      id: node.id,
+      kind: node.kind,
+      label: node.display_name || node.name,
+      status: node.status,
+      layer: node.kind === 'hub' || node.kind === 'gateway' || node.kind === 'client' ? node.kind : 'node',
+      meta,
+      source: node,
+    };
+  });
+  const edges = (answer?.edges || []).map((edge) => ({
+    from: edge.from,
+    to: edge.to,
+    kind: edge.kind,
+    requests: 0,
+    refused: edge.kind === 'tunnel'
+      ? edge.state === 'down'
+      : edge.kind === 'peer'
+        ? edge.state !== 'active'
+        : false,
+    label: tunnelLabel(edge),
+  }));
+  return { nodes, edges, layers: NETWORK_LAYERS };
 }
