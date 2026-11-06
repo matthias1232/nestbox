@@ -154,5 +154,5 @@ test in `tests/control_center.rs` holds them to it.
 | `vault.rs` | Stored secrets: ciphertext in, metadata out. The value never leaves this layer |
 | File | Responsibility |
 |---|---|
-| `network_gateways.rs` | The `network_gateways` row (list, get, hub, create, endpoint update, node attachment, status, delete), its node count, `client_peers` (list, active list, get, insert, revoke), `gateway_port_maps` (list per gateway/node, insert, delete, next free public port) and `node_access_facts`/`forward_target` for the Access tab. All reads are tenant-scoped; the hub is the row with `node_id IS NULL` and the name `hub` |
+| `network_gateways.rs` | The `network_gateways` row (list, get, hub, create, endpoint update, node attachment, status, delete), its node count, `client_peers` (list, active list, get, insert, revoke), `gateway_port_maps` (list per gateway/node, insert, delete, next free public port) and `node_access_facts`/`forward_target` for the Access tab, and `record_node_lan_address` for the address a gateway reports in its own LAN (G04). All reads are tenant-scoped; the hub is the row with `node_id IS NULL` and the name `hub` |
 | `data_stores.rs` | `data_stores` (list, list per node, get, default per node, create, measurement, default switch, state, root count, delete) and the per-node store/root-count read the console tab uses |

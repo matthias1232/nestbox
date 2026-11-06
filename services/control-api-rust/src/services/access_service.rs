@@ -1436,16 +1436,17 @@ pub fn build_node_access(input: NodeAccessInput<'_>) -> crate::domain::node_tunn
         }
     }
 
-    // 3. On the node's LAN, when it has an address there.
+    // 3. On the node's LAN, when it has an address there. A LAN-attached node is reached at this
+    // address by the gateway, by the appliance (when it is the gateway and shares the LAN) and by
+    // anyone the operator routes into the segment; sandbox ports bind to it too (G04).
     if let Some(lan) = input.lan_address.as_deref() {
         ways.push(AccessWay {
             kind: "lan".into(),
             address: Some(lan.to_string()),
             commands: vec![format!("ssh {user}@{lan}")],
-            note: Some(
-                "Only from the gateway's LAN or a machine routed into it; this is the trusted segment."
-                    .into(),
-            ),
+            note: Some(format!(
+                "Only from {gateway_name}'s LAN or a machine routed into it; this is the trusted segment."
+            )),
         });
     }
 

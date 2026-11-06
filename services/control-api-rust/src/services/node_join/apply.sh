@@ -76,16 +76,24 @@ if [ "$ATTACH" = wireguard ]; then
   fi
 else
   [ -n "$LAN_ADDRESS" ] || { echo "apply.sh: a LAN-attached node needs NB_LAN_ADDRESS." >&2; exit 1; }
-  [ -n "$GATEWAY_LAN_IP" ] || {
-    echo "apply.sh: a LAN-attached node needs NB_GATEWAY_LAN_IP: the gateway's address in this LAN." >&2
-    exit 1
-  }
 fi
 
 case "$NB_EGRESS_LOCK" in
   strict|exit_local) ;;
   *) echo "apply.sh: NB_EGRESS_LOCK must be 'strict' or 'exit_local', not '$NB_EGRESS_LOCK'." >&2; exit 1 ;;
 esac
+
+# The gateway's address in this LAN. The control plane sends it when it knows it. When it does
+# not, this machine answers: on a LAN-attached node the default route is the router that also
+# reaches the hub — the gateway itself on its own LAN, the appliance on the appliance's LAN.
+if [ "$ATTACH" = lan ] && [ -z "$GATEWAY_LAN_IP" ]; then
+  GATEWAY_LAN_IP=$(ip route show default 2>/dev/null | awk '$1 == "default" {print $3; exit}')
+  [ -n "$GATEWAY_LAN_IP" ] || {
+    echo "apply.sh: no gateway LAN address. The control plane named none and this machine has no default route to read one from." >&2
+    exit 1
+  }
+  echo "The control plane did not name the gateway's LAN address; using this machine's default route: $GATEWAY_LAN_IP"
+fi
 
 if [ "$ATTACH" = wireguard ]; then
   [ -s /etc/wireguard/nb0.key ] || {
@@ -166,10 +174,15 @@ else
   # address, and the runner is reachable on this LAN only from the gateway.
   ip route replace "$NB_HUB_IP/32" via "$GATEWAY_LAN_IP"
   if command -v iptables >/dev/null 2>&1; then
-    iptables -C INPUT -p tcp --dport 9000 -s "$GATEWAY_LAN_IP" -j ACCEPT 2>/dev/null \
-      || iptables -I INPUT 1 -p tcp --dport 9000 -s "$GATEWAY_LAN_IP" -j ACCEPT
-    iptables -C INPUT -p tcp --dport 9000 ! -s "$GATEWAY_LAN_IP" -j DROP 2>/dev/null \
-      || iptables -I INPUT 2 -p tcp --dport 9000 ! -s "$GATEWAY_LAN_IP" -j DROP
+    # One chain, rebuilt on every run, so a changed gateway address cannot leave an old
+    # ACCEPT behind. Port 9000 is the runner: only the gateway may open it, and the chain
+    # makes that a rule instead of a hope about where the runner binds.
+    LAN_CHAIN=NB-LAN-IN
+    iptables -N "$LAN_CHAIN" 2>/dev/null || true
+    iptables -F "$LAN_CHAIN"
+    iptables -C INPUT -j "$LAN_CHAIN" 2>/dev/null || iptables -I INPUT 1 -j "$LAN_CHAIN"
+    iptables -A "$LAN_CHAIN" -p tcp --dport 9000 -s "$GATEWAY_LAN_IP" -j ACCEPT
+    iptables -A "$LAN_CHAIN" -p tcp --dport 9000 -j DROP
   fi
   for _ in $(seq 1 20); do ping -c1 -W1 "$NB_HUB_IP" >/dev/null 2>&1 && break; sleep 1; done
   ping -c1 -W2 "$NB_HUB_IP" >/dev/null 2>&1 || {

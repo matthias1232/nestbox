@@ -353,6 +353,7 @@ pub async fn record_status(
     node_id: Uuid,
     presented: &str,
     public_key: Option<&str>,
+    lan_address: Option<&str>,
     dump: &str,
 ) -> Result<(), ApiError> {
     if config.overlay.dir.as_os_str().is_empty() {
@@ -366,6 +367,15 @@ pub async fn record_status(
     if let Some(key) = public_key {
         if !node_join_service::valid_wg_key(key) {
             return Err(ApiError::validation("x-nestbox-wg-public-key is not a WireGuard public key."));
+        }
+    }
+    // The gateway reports the address it stands on in its own LAN. A LAN-attached node routes
+    // `10.77.0.1/32` through it, so the control plane keeps it as the gateway node's LAN address
+    // instead of asking an operator to type a value the machine already knows (G04).
+    let lan_address = lan_address.map(str::trim).filter(|value| !value.is_empty());
+    if let Some(address) = lan_address {
+        if address.parse::<std::net::Ipv4Addr>().is_err() {
+            return Err(ApiError::validation("x-nestbox-lan-address is not an IPv4 address."));
         }
     }
     if dump.len() > STATUS_LIMIT_BYTES {
@@ -390,6 +400,11 @@ pub async fn record_status(
     store::mark_node_online(&ctx.pool, node_id)
         .await
         .map_err(ApiError::from)?;
+    if let Some(address) = lan_address {
+        store::record_node_lan_address(&ctx.pool, node_id, address)
+            .await
+            .map_err(ApiError::from)?;
+    }
     apply_dump(ctx, gateway.id, dump).await
 }
 

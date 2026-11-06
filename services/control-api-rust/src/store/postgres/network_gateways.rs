@@ -427,6 +427,25 @@ pub async fn mark_node_online(pool: &sqlx::PgPool, node_id: Uuid) -> Result<(), 
     Ok(())
 }
 
+/// Store the address the gateway reports for the LAN it fronts.
+///
+/// Unscoped like its neighbours above: the caller is a node that has just proved its token, and
+/// `nodes` carries no row-level security (ADR 0034). A gateway's `lan_address` describes its own
+/// LAN, not its uplink, so the CHECK that ties a node's address to `attach = 'lan'` allows the
+/// gateway role (migration 0099).
+pub async fn record_node_lan_address(
+    pool: &sqlx::PgPool,
+    node_id: Uuid,
+    lan_address: &str,
+) -> Result<(), StoreError> {
+    sqlx::query("UPDATE nodes SET lan_address = $2::inet, updated_at = now() WHERE id = $1")
+        .bind(node_id)
+        .bind(lan_address)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// The client profiles of one gateway, newest first. Revoked and expired rows stay for the
 /// audit trail; the console shows them greyed out.
 pub async fn client_peers(

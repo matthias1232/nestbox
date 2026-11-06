@@ -374,6 +374,8 @@ fn nb_env(answer: &node_join_service::JoinAnswer) -> BTreeMap<String, String> {
     env.insert("NB_LISTEN_PORT".to_string(), answer.listen_port.map(|port| port.to_string()).unwrap_or_default());
     env.insert("NB_LAN_ADDRESS".to_string(), answer.lan_address.clone().unwrap_or_default());
     env.insert("NB_GATEWAY_LAN_IP".to_string(), answer.gateway_lan_ip.clone().unwrap_or_default());
+    // The LANs a gateway fronts; empty for every other role, which ignores the variable.
+    env.insert("NB_GATEWAY_LAN_CIDRS".to_string(), answer.gateway_lan_cidrs.join(","));
     env.insert(
         "NB_WG_CONF_B64".to_string(),
         answer.wireguard_config.as_deref().map(|text| engine.encode(text)).unwrap_or_default(),

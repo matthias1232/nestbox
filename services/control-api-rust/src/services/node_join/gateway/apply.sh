@@ -162,8 +162,11 @@ if [ -s "$STATUS" ]; then
   # plane learns the key it has to hand to the nodes that dial this gateway. The private half never
   # leaves the machine.
   KEY="$(cat "$DIR/overlay/hub.pub" 2>/dev/null || true)"
+  # `x-nestbox-lan-address` is this gateway's address in the LAN it fronts, so the control plane
+  # can join a LAN-attached node without an operator typing it. Empty on a tunnel-only gateway.
   if ! curl -fsS -m 20 -X POST -H "Authorization: Bearer $TOKEN" -H "x-nestbox-node: $NODE_ID" \
        -H 'content-type: text/plain' -H "x-nestbox-wg-public-key: ${KEY}" \
+       -H "x-nestbox-lan-address: ${GATEWAY_LAN_ADDRESS:-}" \
        --data-binary "@$STATUS" -o /dev/null "$CONTROL_OVERLAY/api/v1/gateway/status"; then
     echo "gateway status: the control plane did not take the dump" >&2
   fi
@@ -270,6 +273,14 @@ if [ -z "$GATEWAY_LAN_IF" ] && [ -n "$GATEWAY_LAN_CIDRS" ]; then
     echo "apply.sh: none of the LANs ($GATEWAY_LAN_CIDRS) is directly attached here; the gateway will route into the tunnels only. Pass NB_GATEWAY_LAN_IF to name the interface." >&2
   fi
 fi
+# This gateway's own address in that LAN: the address a LAN-attached node routes 10.77.0.1
+# through and the only source its runner accepts on port 9000. The control plane learns it from
+# the status push, so an operator does not have to type a value the machine already knows.
+GATEWAY_LAN_ADDRESS=${NB_LAN_ADDRESS:-}
+if [ -z "$GATEWAY_LAN_ADDRESS" ] && [ -n "$GATEWAY_LAN_IF" ]; then
+  GATEWAY_LAN_ADDRESS=$(ip -o -4 addr show dev "$GATEWAY_LAN_IF" 2>/dev/null \
+    | awk 'NR == 1 { sub(/\/.*/, "", $4); print $4 }')
+fi
 
 [ -s /etc/wireguard/nb0.key ] || {
   echo "apply.sh: /etc/wireguard/nb0.key is missing. Run prepare.sh on this machine first." >&2
@@ -358,6 +369,7 @@ chmod 755 "$DIR" "$DIR/secrets" "$DIR/overlay"
   printf 'GATEWAY_EXIT_IF=%s\n' "${NB_GATEWAY_EXIT_IF:-}"
   printf 'GATEWAY_LAN_CIDRS="%s"\n' "$GATEWAY_LAN_CIDRS"
   printf 'GATEWAY_LAN_IF=%s\n' "$GATEWAY_LAN_IF"
+  printf 'GATEWAY_LAN_ADDRESS=%s\n' "$GATEWAY_LAN_ADDRESS"
   printf 'HUB_IP=%s\n' "$NB_HUB_IP"
   printf 'CONTROL_OVERLAY=%s\n' "$NB_CONTROL_URL"
   printf 'CONTROL_HOST=%s\n' "$(python3 -c 'import sys,urllib.parse as u; p=u.urlparse(sys.argv[1]); print(p.hostname)' "$NB_CONTROL_URL")"

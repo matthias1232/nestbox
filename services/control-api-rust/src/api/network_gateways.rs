@@ -212,12 +212,16 @@ pub async fn gateway_status(
 ) -> Result<StatusCode, ApiError> {
     let (node_id, token) = node_credentials(&headers)?;
     let public_key = header_value(&headers, "x-nestbox-wg-public-key");
+    // The address this gateway stands on in the LAN it fronts; a LAN node routes the hub through
+    // it. Optional, because a gateway with no LAN has none (G04).
+    let lan_address = header_value(&headers, "x-nestbox-lan-address");
     network_gateway_service::record_status(
         &state.services,
         &state.config,
         node_id,
         &token,
         public_key.as_deref(),
+        lan_address.as_deref(),
         &body,
     )
     .await?;

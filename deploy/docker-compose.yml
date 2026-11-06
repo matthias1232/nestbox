@@ -275,6 +275,11 @@ services:
     environment:
       NESTBOX_OVERLAY_HUB_IP: ${NESTBOX_OVERLAY_HUB_IP:-10.77.0.1}
       NESTBOX_OVERLAY_PORT: ${NESTBOX_OVERLAY_PORT:-51821}
+      # A LAN-attached node in the appliance's own LAN reaches 10.77.0.1 through its LAN
+      # interface. Empty keeps today's rules; set both to accept that segment's allow-list
+      # traffic (ADR 0072, section 3; G04).
+      NESTBOX_WG_LAN_CIDRS: ${NESTBOX_WG_LAN_CIDRS:-}
+      NESTBOX_WG_LAN_IF: ${NESTBOX_WG_LAN_IF:-}
     volumes:
       - ./data/overlay:/overlay
 

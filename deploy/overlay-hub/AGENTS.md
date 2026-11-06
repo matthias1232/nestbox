@@ -13,7 +13,7 @@ own hub, which routes its nodes' traffic up to the control plane and relays noth
 | File | What it does |
 |---|---|
 | `Dockerfile` | Debian slim with `wireguard-tools`, `iproute2`, `iptables`, `socat` and `mawk`. Debian because the host's Docker uses the nftables iptables front end. |
-| `entrypoint.sh` | Makes the key, brings the interface up, installs the INPUT/FORWARD/NAT rules of the role, starts the socat relays (hub only) and the optional health listener, and applies `peers.conf` within three seconds. |
+| `entrypoint.sh` | Makes the key, brings the interface up, installs the INPUT/FORWARD/NAT rules of the role, starts the socat relays (hub only) and the optional health listener, and applies `peers.conf` within three seconds. In the gateway role the one decision chain is jumped for the LAN interface as well: a LAN-attached node's packets go to the control plane or the internet without ever touching the overlay interface (G04). |
 
 ## Environment
 
@@ -29,7 +29,7 @@ own hub, which routes its nodes' traffic up to the control plane and relays noth
 | `NESTBOX_WG_UPLINK` | `nb0` | The interface a gateway's traffic leaves by towards the control plane. |
 | `NESTBOX_WG_SERVICES_IP` | `10.77.0.1` | Where a gateway's nodes reach the control plane's shared services. |
 | `NESTBOX_WG_ALLOW_PORTS` | `8000,5000,8500,18087,18088,18089,18099` | The only TCP ports a node may open there. |
-| `NESTBOX_WG_LAN_CIDRS`, `NESTBOX_WG_LAN_IF` | empty | The LANs a gateway fronts, and their interface. No LAN rules without both. |
+| `NESTBOX_WG_LAN_CIDRS`, `NESTBOX_WG_LAN_IF` | empty | The LANs a gateway fronts, and their interface. No LAN rules without both. On the hub role the same pair is the appliance's own LAN, whose nodes reach `10.77.0.1` through the LAN interface; the allow-list INPUT rule then accepts that source too. |
 | `NESTBOX_WG_EXIT_IF` | empty | A gateway's exit interface; empty reads the default route. |
 | `NESTBOX_WG_HEALTH_PORT` | empty | A one-line HTTP health answer on `<HUB_IP>:<port>`; off unless set. |
 | `NESTBOX_API_UID` | `10001` | Owner of the peer list, so the control plane can write it. A gateway passes 0. |

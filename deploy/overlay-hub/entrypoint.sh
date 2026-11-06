@@ -142,6 +142,17 @@ if [ "$ROLE" = hub ]; then
   # egress proxy asks it about CONNECT requests, which nginx refuses.
   iptables -C INPUT -i "$IFACE" -p tcp -m multiport --dports "$ALLOW_PORTS" -j ACCEPT 2>/dev/null \
     || iptables -I INPUT 1 -i "$IFACE" -p tcp -m multiport --dports "$ALLOW_PORTS" -j ACCEPT
+  # A LAN-attached node lives in the appliance's own LAN and reaches 10.77.0.1 through the
+  # appliance's LAN interface. The services answer without a new listener, so the same allow-list
+  # has to accept that source as well (ADR 0072, section 3; G04). Empty by default: the appliance
+  # behaves exactly as before unless an operator names its LAN.
+  if [ -n "$LAN_CIDRS" ] && [ -n "$LAN_IF" ]; then
+    # shellcheck disable=SC2086 # a space-separated list is the interface's contract
+    for cidr in $LAN_CIDRS; do
+      iptables -C INPUT -s "$cidr" -p tcp -m multiport --dports "$ALLOW_PORTS" -j ACCEPT 2>/dev/null \
+        || iptables -A INPUT -s "$cidr" -p tcp -m multiport --dports "$ALLOW_PORTS" -j ACCEPT
+    done
+  fi
 
   # The registry listens on the host's loopback (Docker treats that as insecure-allowed, so the
   # host can push without a daemon change); nodes pull it at the hub address.
@@ -166,6 +177,13 @@ else
   iptables -F "$CHAIN"
   iptables -C FORWARD -i "$IFACE" -j "$CHAIN" 2>/dev/null || iptables -I FORWARD 1 -i "$IFACE" -j "$CHAIN"
   iptables -C FORWARD -o "$IFACE" -j "$CHAIN" 2>/dev/null || iptables -I FORWARD 1 -o "$IFACE" -j "$CHAIN"
+  # A LAN-attached node's packets do not touch the overlay interface when they go to the control
+  # plane or to the internet: they arrive and leave on the LAN interface. The chain is jumped for
+  # those too, or its LAN rules would never see a packet (measured in G04).
+  if [ -n "$LAN_CIDRS" ] && [ -n "$LAN_IF" ]; then
+    iptables -C FORWARD -i "$LAN_IF" -j "$CHAIN" 2>/dev/null || iptables -I FORWARD 1 -i "$LAN_IF" -j "$CHAIN"
+    iptables -C FORWARD -o "$LAN_IF" -j "$CHAIN" 2>/dev/null || iptables -I FORWARD 1 -o "$LAN_IF" -j "$CHAIN"
+  fi
   iptables -N "$CLIENT_CHAIN" 2>/dev/null || true
   iptables -F "$CLIENT_CHAIN"
 
@@ -222,6 +240,10 @@ else
   fi
   # 7. Answers to anything allowed above, and then nothing else in either direction.
   iptables -A "$CHAIN" -o "$IFACE" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+  if [ -n "$LAN_CIDRS" ] && [ -n "$LAN_IF" ]; then
+    # The answer to a LAN node's request for a shared service comes back through the tunnel.
+    iptables -A "$CHAIN" -i "$UPLINK" -o "$LAN_IF" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+  fi
   iptables -A "$CHAIN" -i "$IFACE" -j DROP
   iptables -A "$CHAIN" -o "$IFACE" -j DROP
 

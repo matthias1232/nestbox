@@ -118,8 +118,14 @@ impl JoinSettings {
             ssh_path,
             role,
             listen_port,
-            // An address only means something on a LAN-attached node.
-            lan_address: if attach == NodeAttachment::Lan { lan_address } else { None },
+            // An address means two things: where a LAN-attached node lives, and where a gateway
+            // stands in the LAN its own nodes live in. A gateway's uplink is a tunnel, so its
+            // LAN address must not depend on `attach` (G04).
+            lan_address: if attach == NodeAttachment::Lan || role == NodeRole::Gateway {
+                lan_address
+            } else {
+                None
+            },
         })
     }
 
@@ -198,14 +204,21 @@ pub fn settings_from_token(token: &str) -> Option<JoinSettings> {
         return None;
     }
     let attach = NodeAttachment::parse(&payload.a)?;
+    let role = NodeRole::parse(&payload.r)?;
     Some(JoinSettings {
         gateway_id: payload.g,
         attach,
         direction: DialDirection::parse(&payload.d)?,
         ssh_path: SshPath::parse(&payload.s)?,
-        role: NodeRole::parse(&payload.r)?,
+        role,
         listen_port: payload.p.filter(|port| *port > 0),
-        lan_address: if attach == NodeAttachment::Lan { payload.l } else { None },
+        // The same rule as `from_fields`: a gateway carries its LAN address although its uplink
+        // is a tunnel.
+        lan_address: if attach == NodeAttachment::Lan || role == NodeRole::Gateway {
+            payload.l
+        } else {
+            None
+        },
     })
 }
 
@@ -224,6 +237,8 @@ struct AttachedGateway {
     wg_listen_port: i32,
     public_endpoint: Option<String>,
     node_id: Option<Uuid>,
+    /// The LANs behind this gateway, as the gateway package's own firewall needs them (G04).
+    lan_cidrs: Vec<String>,
 }
 
 /// The first half of an install: packages, Docker and this machine's WireGuard key. Run over SSH
@@ -335,6 +350,9 @@ pub struct JoinAnswer {
     pub lan_address: Option<String>,
     /// The gateway's address in the node's LAN; a LAN node routes the hub through it.
     pub gateway_lan_ip: Option<String>,
+    /// The LANs the gateway fronts. A gateway package opens its firewall for them; a node
+    /// ignores the field.
+    pub gateway_lan_cidrs: Vec<String>,
     /// The UDP port the node listens on when the gateway dials it.
     pub listen_port: Option<u16>,
     /// `/etc/wireguard/nb0.conf` with a placeholder for the key the node made itself.
@@ -348,6 +366,27 @@ pub struct JoinAnswer {
 /// Whether joining is set up on this installation: a hub directory and an endpoint.
 pub fn enabled(config: &Config) -> bool {
     !config.overlay.dir.as_os_str().is_empty() && !config.overlay.endpoint.is_empty()
+}
+
+/// Where the control plane reaches a node's runner.
+///
+/// A gateway runs no runner, so it has none. A LAN-attached node has no overlay address to be
+/// reached at; the gateway reaches its runner at its LAN address, and that is the URL the
+/// control plane stores (ADR 0072, section 3; G04). Every other node keeps the overlay address
+/// the hub already routes to.
+pub fn runner_url_for(
+    role: NodeRole,
+    attach: NodeAttachment,
+    lan_address: Option<&str>,
+    overlay_ip: &str,
+) -> String {
+    match (role, attach) {
+        (NodeRole::Gateway, _) => String::new(),
+        (_, NodeAttachment::Lan) => lan_address
+            .map(|lan| format!("http://{lan}:9000"))
+            .unwrap_or_default(),
+        _ => format!("http://{overlay_ip}:9000"),
+    }
 }
 
 /// The next free host address in a site's /24. `.1` is never handed out; the hub is `10.77.0.1`
@@ -685,22 +724,49 @@ async fn load_gateway(
     environment_id: Uuid,
     id: Uuid,
 ) -> Result<Option<AttachedGateway>, ApiError> {
-    let row: Option<(Uuid, String, String, String, Option<String>, i32, Option<String>, Option<Uuid>)> =
-        sqlx::query_as(
-            "SELECT id, name, overlay_cidr, overlay_ip, wg_public_key, wg_listen_port,
-                    public_endpoint, node_id
-               FROM network_gateways
-              WHERE environment_id = $1 AND id = $2
-              FOR UPDATE",
-        )
-        .bind(environment_id)
-        .bind(id)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(db)?;
+    let row: Option<(
+        Uuid,
+        String,
+        String,
+        String,
+        Option<String>,
+        i32,
+        Option<String>,
+        Option<Uuid>,
+        Vec<String>,
+    )> = sqlx::query_as(
+        "SELECT id, name, overlay_cidr, overlay_ip, wg_public_key, wg_listen_port,
+                public_endpoint, node_id, lan_cidrs
+           FROM network_gateways
+          WHERE environment_id = $1 AND id = $2
+          FOR UPDATE",
+    )
+    .bind(environment_id)
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
     Ok(row.map(
-        |(id, name, overlay_cidr, overlay_ip, wg_public_key, wg_listen_port, public_endpoint, node_id)| {
-            AttachedGateway { id, name, overlay_cidr, overlay_ip, wg_public_key, wg_listen_port, public_endpoint, node_id }
+        |(
+            id,
+            name,
+            overlay_cidr,
+            overlay_ip,
+            wg_public_key,
+            wg_listen_port,
+            public_endpoint,
+            node_id,
+            lan_cidrs,
+        )| AttachedGateway {
+            id,
+            name,
+            overlay_cidr,
+            overlay_ip,
+            wg_public_key,
+            wg_listen_port,
+            public_endpoint,
+            node_id,
+            lan_cidrs,
         },
     ))
 }
@@ -913,25 +979,27 @@ pub async fn join_with_details(
     } else {
         None
     };
+    // A LAN node's own address is required; a gateway's is optional, because a gateway is a
+    // machine in a LAN of its own whose uplink is a tunnel (G04). The gateway's address in a
+    // LAN node's segment is best effort: when the control plane does not know it, `apply.sh`
+    // reads it from the node's default route, which is the gateway in either arrangement.
     let lan_address = if settings.attach == NodeAttachment::Lan {
         let detected = parse_lan_address(settings.lan_address.as_deref().or(lan_address))?;
         Some(detected.ok_or_else(|| {
             ApiError::validation("A LAN-attached node needs its LAN address; the join request named none.")
         })?)
     } else {
-        None
+        parse_lan_address(settings.lan_address.as_deref())?
     };
     let gateway_lan_ip = if settings.attach == NodeAttachment::Lan {
         gateway_lan_address(&mut tx, gateway.as_ref()).await?
     } else {
         None
     };
-    if settings.attach == NodeAttachment::Lan && gateway_lan_ip.is_none() {
-        return Err(ApiError::unavailable(
-            ErrorCode::GATEWAY_NOT_READY,
-            "The gateway has no LAN address yet. Give it a public address, then join the node again.",
-        ));
-    }
+    let gateway_lan_cidrs = gateway
+        .as_ref()
+        .map(|gateway| gateway.lan_cidrs.clone())
+        .unwrap_or_default();
 
     let plan = InstallPlan {
         role: settings.role,
@@ -949,11 +1017,12 @@ pub async fn join_with_details(
     let wireguard_config = plan.wireguard_config();
 
     let node_token = session::random_token();
-    let runner_url = if settings.role == NodeRole::Gateway {
-        String::new()
-    } else {
-        format!("http://{overlay_ip}:9000")
-    };
+    let runner_url = runner_url_for(
+        settings.role,
+        settings.attach,
+        lan_address.as_deref(),
+        &overlay_ip,
+    );
     let runner_ref = if settings.role == NodeRole::Gateway {
         None
     } else {
@@ -1064,6 +1133,7 @@ pub async fn join_with_details(
         role: settings.role.as_str().to_string(),
         lan_address,
         gateway_lan_ip,
+        gateway_lan_cidrs,
         listen_port,
         wireguard_config,
         admin_public_key,
@@ -2179,6 +2249,59 @@ mod tests {
     }
 
     #[test]
+    fn a_gateway_keeps_its_lan_address_although_its_uplink_is_a_tunnel() {
+        // A gateway is dialled over WireGuard like any node, and is at the same time the router
+        // of a LAN of its own. Its address there is not about its uplink (G04).
+        let gateway = JoinSettings::from_fields(
+            Some(Uuid::from_u128(7)),
+            Some("wireguard"),
+            Some("node_dials"),
+            Some("via_gateway"),
+            Some("gateway"),
+            None,
+            Some("192.168.10.1"),
+        )
+        .expect("settings");
+        assert_eq!(gateway.attach, NodeAttachment::Wireguard);
+        assert_eq!(gateway.lan_address.as_deref(), Some("192.168.10.1"));
+        // The token carries it to the machine that runs the gateway's package.
+        assert_eq!(
+            settings_from_token(&token_with_settings("abc123", &gateway)),
+            Some(gateway)
+        );
+    }
+
+    #[test]
+    fn a_runner_is_reached_at_the_lan_address_of_a_lan_node_and_nowhere_on_a_gateway() {
+        assert_eq!(
+            runner_url_for(NodeRole::Sandbox, NodeAttachment::Wireguard, None, "10.77.7.2"),
+            "http://10.77.7.2:9000"
+        );
+        assert_eq!(
+            runner_url_for(NodeRole::Sandbox, NodeAttachment::Lan, Some("192.168.10.9"), "10.77.7.2"),
+            "http://192.168.10.9:9000"
+        );
+        // A gateway runs no runner at all, whatever its attach says.
+        assert_eq!(
+            runner_url_for(NodeRole::Gateway, NodeAttachment::Wireguard, Some("192.168.10.1"), "10.77.7.1"),
+            ""
+        );
+    }
+
+    #[test]
+    fn the_lan_apply_half_routes_through_the_gateway_and_opens_9000_to_it_only() {
+        // The rendered script, not a re-description of it: these are the lines that make a LAN
+        // attach work, and the tunnel is not begun at all on that path.
+        assert!(APPLY_SCRIPT.contains("ip route replace \"$NB_HUB_IP/32\" via \"$GATEWAY_LAN_IP\""));
+        assert!(APPLY_SCRIPT.contains("NB-LAN-IN"));
+        assert!(APPLY_SCRIPT.contains("--dport 9000 -s \"$GATEWAY_LAN_IP\" -j ACCEPT"));
+        assert!(APPLY_SCRIPT.contains("--dport 9000 -j DROP"));
+        assert!(APPLY_SCRIPT.contains("wg-quick up nb0"));
+        // The runner and the forward range are told the same address the gateway reaches.
+        assert!(COMPOSE.contains("NESTBOX_FORWARD_BIND: ${OVERLAY_IP}"));
+    }
+
+    #[test]
     fn a_gateway_peer_routes_its_network_and_its_lan_nodes() {
         let text = render_peers_allowed(&[(
             "berlin".into(),
@@ -2224,6 +2347,7 @@ mod tests {
             role: "sandbox".into(),
             lan_address: None,
             gateway_lan_ip: None,
+            gateway_lan_cidrs: Vec::new(),
             listen_port: None,
             wireguard_config: None,
             admin_public_key,

@@ -28,6 +28,9 @@ Keep them free of `__PLACEHOLDER__` markers unless the service fills them.
 - The join answer passes `NB_OVERLAY_IP` (this gateway's `.1` in its own `/24`), and optionally
   `NB_GATEWAY_CIDR`, `NB_GATEWAY_PORT`, `NB_GATEWAY_HEALTH_PORT`, `NB_GATEWAY_LAN_CIDRS`,
   `NB_GATEWAY_LAN_IF`, `NB_GATEWAY_EXIT_IF`. Everything else is the node package's `NB_*` set.
+- `POST /gateway/status` also accepts `x-nestbox-lan-address`, the gateway's own address in the LAN
+  it fronts. `apply.sh` detects it on the LAN interface and reports it, so a LAN-attached node can
+  join without an operator typing it (G04).
 
 ## Rules
 
