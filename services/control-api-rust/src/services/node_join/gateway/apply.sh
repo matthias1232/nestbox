@@ -417,7 +417,13 @@ esac
 wg-quick down nb0 2>/dev/null || true
 wg-quick up nb0
 echo "$want" > /etc/nestbox/egress-lock
-echo "egress lock: $want"
+# Where the nodes behind this gateway leave, in one line an operator can read back: a strict
+# gateway sends them up its own tunnel to the control plane, an `exit_local` gateway out of its
+# own WAN. The node page of a strict node shows that exit as measured by the node itself (G09).
+case "$want" in
+  strict) echo "egress lock: strict (its nodes exit through the control plane)" ;;
+  *) echo "egress lock: exit_local (its nodes exit at this gateway's own uplink)" ;;
+esac
 
 # The overlay hub decides from the default route where a strict node's traffic leaves, so it has to
 # look again after the route changed.

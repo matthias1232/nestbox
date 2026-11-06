@@ -52,11 +52,9 @@ pub async fn set_egress_lock(
     Ok(Json(answer))
 }
 
-/// What the node itself reads with its token: the lock it should apply.
-pub async fn node_egress_lock(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Result<Json<serde_json::Value>, ApiError> {
+/// The node id and token a node presents. One reader for every node-token route here, so a new
+/// route cannot check them differently from the ones beside it.
+fn node_credentials(headers: &HeaderMap) -> Result<(Uuid, String), ApiError> {
     let text = |name: &str| {
         headers
             .get(name)
@@ -71,9 +69,33 @@ pub async fn node_egress_lock(
     let token = text("authorization")
         .and_then(|raw| raw.split_once(' ').map(|(_, token)| token.trim().to_string()))
         .ok_or_else(missing)?;
+    Ok((node_id, token))
+}
+
+/// What the node itself reads with its token: the lock it should apply.
+pub async fn node_egress_lock(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (node_id, token) = node_credentials(&headers)?;
     // The service verifies the token against the node's own locator (the same check the node's
     // package fetch gets) and answers the lock only after it matches, so a wrong token learns
     // nothing about which lock a node applies.
     let lock = node_connect_service::egress_lock_for_node(&state.services, node_id, &token).await?;
     Ok(Json(serde_json::json!({ "lock": lock })))
+}
+
+/// What a node itself reports: the exit address it measured (G09).
+///
+/// The body is the IP literal as `text/plain`. The node measures it through its own route, so a
+/// strict node reports its gateway's exit and a LAN node the exit of that LAN, which is exactly
+/// what an operator needs to know and what the control plane cannot see from here.
+pub async fn node_exit_ip(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: String,
+) -> Result<StatusCode, ApiError> {
+    let (node_id, token) = node_credentials(&headers)?;
+    node_connect_service::record_exit_ip_for_node(&state.services, node_id, &token, &body).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

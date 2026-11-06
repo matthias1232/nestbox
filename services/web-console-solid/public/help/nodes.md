@@ -31,10 +31,13 @@ The node page shows the tunnel as *up*, *stale*, *down* or *unknown*, with the t
 
 ## Egress lock
 
-The egress lock decides how the node reaches the internet (ADR 0058). *Strict* sends everything through the hub's tunnel and keeps the node's own exit shut; *exit_local* sends only the overlay through the hub and lets the internet leave from the node itself. The lock does not replace policy: a sandbox still needs an allow rule for a destination. The node applies a change with its sync timer within five minutes.
-The egress lock decides where a node's traffic leaves; only an administrator can change it. **Strict** is the default. The node is then a full WireGuard tunnel: every connection from a sandbox leaves through the gateway and is decided there, and the node blocks the local network interface for containers. **Exit locally** keeps only the overlay on the tunnel and lets internet traffic leave from the node, decided by the node's own egress proxy.
+The egress lock decides where a node's traffic leaves (ADR 0058); only an administrator can change it. It is about the node's **gateway**, not necessarily about the control plane: a node behind a gateway leaves at that gateway, and the gateway itself may exit locally or through the hub.
 
-Policy still applies in both modes: the lock chooses the path, not the answer. A node applies a change within a few minutes, not at once.
+**Strict** is the default. On a node with a tunnel, every connection — a sandbox's and the host's own — leaves through the gateway, and the node blocks its WAN interface for containers so nothing can bypass the tunnel. On a LAN-attached node there is no tunnel to switch: its default route becomes the gateway's LAN address, so the gateway is its only way out, and if the gateway cannot forward, the node has no internet rather than falling back to its own line.
+
+**Exit locally** keeps only the gateway and the control plane on the tunnel and lets the internet leave from the node itself. On a LAN-attached node it puts back the default route the machine had before any lock changed it.
+
+Policy applies in both modes: the lock chooses the path, not the answer. A node applies a change within a few minutes, not at once. The node page then shows the **exit IP** the node measured after the change — the address the internet sees, measured by the machine itself, not by the browser that happens to be open. An old measurement says so; a node that cannot reach the echo service keeps its last value.
 
 ## Drain a node
 

@@ -140,7 +140,7 @@ pub async fn record_tunnel_system(
 pub async fn tunnels(scope: &mut TenantScope<'_>) -> Result<Vec<TunnelStatus>, StoreError> {
     let rows = sqlx::query(
         "SELECT id, name, tunnel_state, tunnel_handshake_at, tunnel_rx_bytes, tunnel_tx_bytes,
-                public_endpoint
+                public_endpoint, exit_ip, exit_ip_measured_at
            FROM nodes
           WHERE environment_id = $1
           ORDER BY is_local DESC, name",
@@ -152,6 +152,7 @@ pub async fn tunnels(scope: &mut TenantScope<'_>) -> Result<Vec<TunnelStatus>, S
     let mut out = Vec::new();
     for row in rows {
         let handshake: Option<chrono::DateTime<chrono::Utc>> = row.try_get("tunnel_handshake_at")?;
+        let measured: Option<chrono::DateTime<chrono::Utc>> = row.try_get("exit_ip_measured_at")?;
         out.push(TunnelStatus {
             node_id: row.try_get("id")?,
             node_name: row.try_get("name")?,
@@ -160,6 +161,8 @@ pub async fn tunnels(scope: &mut TenantScope<'_>) -> Result<Vec<TunnelStatus>, S
             rx_bytes: row.try_get("tunnel_rx_bytes")?,
             tx_bytes: row.try_get("tunnel_tx_bytes")?,
             endpoint: row.try_get("public_endpoint")?,
+            exit_ip: row.try_get("exit_ip")?,
+            exit_ip_age_seconds: measured.map(|at| (now - at).num_seconds().max(0)),
         });
     }
     Ok(out)
@@ -186,6 +189,28 @@ pub async fn set_egress_lock(
     } else {
         Ok(())
     }
+}
+
+/// Store the exit address a node measured for itself.
+///
+/// Unscoped like `record_node_lan_address`: the caller is a node that has just proved its token,
+/// and `nodes` carries no row-level security (ADR 0034). The service validates the value as an IP
+/// literal before this write, so the column never holds a sentence.
+pub async fn record_exit_ip(
+    pool: &sqlx::PgPool,
+    node_id: Uuid,
+    exit_ip: &str,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "UPDATE nodes
+            SET exit_ip = $2, exit_ip_measured_at = now(), updated_at = now()
+          WHERE id = $1",
+    )
+    .bind(node_id)
+    .bind(exit_ip)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// The lock a node should apply, read by the node itself.

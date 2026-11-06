@@ -147,6 +147,7 @@ pub const OPERATIONS: &[Operation] = &[
     op("POST", "/api/v1/gateway/status", "A gateway node reports its WireGuard dump (node token)", "network", "operator", true, StreamKind::None),
     op("PUT", "/api/v1/nodes/{id}/egress-lock", "Choose how a node reaches the internet", "nodes", "admin", true, StreamKind::None),
     op("GET", "/api/v1/node/egress-lock", "The lock a node should apply", "internal", "admin", false, StreamKind::None),
+    op("POST", "/api/v1/node/exit-ip", "A node reports the exit address it measured", "internal", "admin", true, StreamKind::None),
     op("GET", "/api/v1/rule-drafts", "Pending rule drafts", "policies", "viewer", false, StreamKind::None),
     op("POST", "/api/v1/rule-drafts", "Draft a rule from an event", "policies", "operator", true, StreamKind::None),
     op("POST", "/api/v1/rule-drafts/{id}/approve", "Approve a draft and enforce it", "policies", "operator", true, StreamKind::None),

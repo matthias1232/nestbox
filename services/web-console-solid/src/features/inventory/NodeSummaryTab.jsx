@@ -3,7 +3,7 @@ import { Show } from 'solid-js';
 import Gauge from '../../components/Gauge.jsx';
 import StatTile from '../../components/StatTile.jsx';
 import StatusBadge from '../../components/StatusBadge.jsx';
-import { gib, pairText, stamp, toGib } from './inventoryTabs.js';
+import { ageText, gib, pairText, stamp, toGib } from './inventoryTabs.js';
 
 // Props: `summary` (the answer of GET /nodes/{id}/summary).
 export default function NodeSummaryTab(props) {
@@ -47,6 +47,13 @@ export default function NodeSummaryTab(props) {
             <dt>Received</dt><dd class="mono">{gib(tunnel().rx_bytes)}</dd>
             <dt>Sent</dt><dd class="mono">{gib(tunnel().tx_bytes)}</dd>
             <dt>Egress lock</dt><dd>{tunnel().egress_lock === 'exit_local' ? 'Exit locally' : tunnel().egress_lock === 'strict' ? 'Strict' : '–'}</dd>
+            {/* Measured by the node, never by the browser (G09). */}
+            <dt>Exit IP</dt>
+            <dd class="mono small">
+              <Show when={tunnel().exit_ip} fallback="not measured yet">
+                {tunnel().exit_ip} <span class="muted">({ageText(tunnel().exit_ip_age_seconds)})</span>
+              </Show>
+            </dd>
           </dl>
         </section>
 

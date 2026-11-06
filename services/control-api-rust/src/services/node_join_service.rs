@@ -2289,6 +2289,31 @@ mod tests {
     }
 
     #[test]
+    fn strict_is_a_full_tunnel_to_the_gateway_and_exit_local_keeps_the_local_line() {
+        // Strict: every address through the peer, which is the node's gateway, plus the kill
+        // switch that stops a container from using the WAN instead.
+        assert!(APPLY_SCRIPT.contains("AllowedIPs = 0.0.0.0/0"));
+        assert!(APPLY_SCRIPT.contains("DOCKER-USER -o \"$wan\" -j REJECT"));
+        // On a LAN node the same mode is the default route via the gateway's LAN address; there
+        // is no tunnel to take down, so the route is the lock (G09).
+        assert!(APPLY_SCRIPT.contains("ip route replace default via \"$gateway\""));
+        // Exit local: the split list the control plane rendered (gateway and hub), and the
+        // default route this machine had before a lock moved it.
+        assert!(APPLY_SCRIPT.contains("AllowedIPs = ${split_allowed}"));
+        assert!(APPLY_SCRIPT.contains("ip route replace default $restore"));
+        assert!(APPLY_SCRIPT.contains("/etc/nestbox/default-route"));
+    }
+
+    #[test]
+    fn the_node_reports_the_exit_address_it_measured_itself() {
+        // Measured on the node, not in the console, and never taken from a captive portal.
+        assert!(APPLY_SCRIPT.contains("nestbox-node-exit-ip"));
+        assert!(APPLY_SCRIPT.contains("/api/v1/node/exit-ip"));
+        assert!(APPLY_SCRIPT.contains("api.ipify.org"));
+        assert!(APPLY_SCRIPT.contains("*[!0-9a-fA-F:.]*)"));
+    }
+
+    #[test]
     fn the_lan_apply_half_routes_through_the_gateway_and_opens_9000_to_it_only() {
         // The rendered script, not a re-description of it: these are the lines that make a LAN
         // attach work, and the tunnel is not begun at all on that path.
