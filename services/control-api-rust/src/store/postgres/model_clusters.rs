@@ -104,7 +104,7 @@ pub async fn create(
     scope: &mut TenantScope<'_>,
     id: Uuid,
     name: &str,
-    model_key: &str,
+    model_key: Option<&str>,
     strategy: ClusterStrategy,
     provider_profile_id: Option<Uuid>,
     created_by: Option<Uuid>,
@@ -175,8 +175,11 @@ pub async fn add_member(
     weight: i32,
 ) -> Result<(), StoreError> {
     sqlx::query(
-        "INSERT INTO model_cluster_members (cluster_id, install_id, weight)
-         SELECT c.id, $3, $4 FROM model_clusters c
+        "INSERT INTO model_cluster_members (cluster_id, install_id, weight, position)
+         SELECT c.id, $3, $4,
+                COALESCE((SELECT max(position) + 1 FROM model_cluster_members
+                           WHERE cluster_id = c.id), 0)
+           FROM model_clusters c
           WHERE c.environment_id = $1 AND c.id = $2
          ON CONFLICT (cluster_id, install_id) DO UPDATE SET weight = EXCLUDED.weight",
     )
@@ -211,18 +214,27 @@ pub async fn remove_member(
 }
 
 /// The members of one cluster, joined to their node and provider profile.
+///
+/// A local member reaches its install's node and profile; an external member
+/// reaches the profile it names, and its "node" is that profile's name so a
+/// reader still has a label (ME3).
 pub async fn members(scope: &mut TenantScope<'_>, cluster: Uuid) -> Result<Vec<ClusterMember>, StoreError> {
     let rows = sqlx::query(
-        "SELECT m.install_id, i.node_id, n.name AS node, i.state, m.weight,
+        "SELECT m.id, m.install_id, m.provider_profile_id, m.upstream_model,
+                m.position, m.weight, i.node_id,
+                COALESCE(n.name, p.name) AS node,
+                COALESCE(i.state, 'external') AS state,
                 COALESCE(p.status, 'unknown') AS provider_status,
                 COALESCE(p.endpoint, '') AS endpoint
            FROM model_cluster_members m
            JOIN model_clusters c ON c.id = m.cluster_id
-           JOIN model_installs i ON i.id = m.install_id
-           JOIN nodes n ON n.id = i.node_id
-           LEFT JOIN provider_profiles p ON p.id = i.provider_profile_id
-          WHERE c.environment_id = $1 AND i.environment_id = $1 AND m.cluster_id = $2
-          ORDER BY m.added_at, n.name",
+           LEFT JOIN model_installs i ON i.id = m.install_id
+           LEFT JOIN nodes n ON n.id = i.node_id
+           LEFT JOIN provider_profiles p
+                  ON p.id = COALESCE(m.provider_profile_id, i.provider_profile_id)
+          WHERE c.environment_id = $1 AND m.cluster_id = $2
+            AND (i.id IS NULL OR i.environment_id = $1)
+          ORDER BY m.position, node",
     )
     .bind(scope.environment_id())
     .bind(cluster)
@@ -231,16 +243,40 @@ pub async fn members(scope: &mut TenantScope<'_>, cluster: Uuid) -> Result<Vec<C
     let mut out = Vec::new();
     for row in rows {
         out.push(ClusterMember {
+            id: row.try_get("id")?,
             install_id: row.try_get("install_id")?,
+            provider_profile_id: row.try_get("provider_profile_id")?,
+            upstream_model: row.try_get("upstream_model")?,
             node_id: row.try_get("node_id")?,
             node: row.try_get("node")?,
             state: row.try_get("state")?,
             provider_status: row.try_get("provider_status")?,
             endpoint: row.try_get("endpoint")?,
             weight: row.try_get("weight")?,
+            position: row.try_get("position")?,
         });
     }
     Ok(out)
+}
+
+/// The cluster that owns a provider profile, or none.
+///
+/// A profile that a cluster created is not an ordinary provider: deleting it
+/// removes the cluster's routing. The service uses this to refuse a delete that
+/// would strand grants instead of taking them silently (ADR 0076).
+pub async fn cluster_of_profile(
+    scope: &mut TenantScope<'_>,
+    provider_profile_id: Uuid,
+) -> Result<Option<Uuid>, StoreError> {
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM model_clusters
+          WHERE environment_id = $1 AND provider_profile_id = $2",
+    )
+    .bind(scope.environment_id())
+    .bind(provider_profile_id)
+    .fetch_optional(scope.connection())
+    .await?;
+    Ok(id)
 }
 
 /// The accounting proxy's view of a cluster (contract C7).
@@ -259,10 +295,15 @@ pub async fn proxy_view(
         .iter()
         .map(|m| {
             serde_json::json!({
+                "member_id": m.id,
                 "install_id": m.install_id,
+                "node": m.node,
+                "upstream_model": m.upstream_model,
+                "position": m.position,
                 "endpoint": m.endpoint,
                 "weight": m.weight,
-                "healthy": m.state == "installed" && m.provider_status == "reachable",
+                "healthy": (m.state == "installed" || m.state == "external")
+                    && m.provider_status == "reachable",
             })
         })
         .collect();

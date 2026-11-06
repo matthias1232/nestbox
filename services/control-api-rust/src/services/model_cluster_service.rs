@@ -22,7 +22,10 @@ use crate::store::postgres::providers as provider_store;
 #[derive(Debug, Deserialize)]
 struct CreateBody {
     name: String,
-    model_key: String,
+    /// The catalogue key the members install; absent for a virtual model that
+    /// routes to providers or mixes models (ME3).
+    #[serde(default)]
+    model_key: Option<String>,
     #[serde(default)]
     strategy: Option<String>,
     #[serde(default)]
@@ -67,13 +70,17 @@ fn not_found() -> ApiError {
 }
 
 /// Refuse an install that is not of the cluster's model or not in this data center.
+///
+/// A cluster without a model key may mix models or route to providers (ME3), so
+/// any install in this data center is allowed; a cluster with a key accepts only
+/// installs of that key.
 async fn check_install(
     scope: &mut TenantScope<'_>,
-    model_key: &str,
+    model_key: Option<&str>,
     install: Uuid,
 ) -> Result<(), ApiError> {
     match store::install_model_key(scope, install).await.map_err(ApiError::from)? {
-        Some(key) if key == model_key => Ok(()),
+        Some(key) if model_key.is_none_or(|wanted| wanted == key) => Ok(()),
         Some(_) => Err(ApiError::validation(
             "Every member must be an install of the cluster's model.",
         )),
@@ -144,7 +151,7 @@ pub async fn create(
 ) -> Result<serde_json::Value, ApiError> {
     require(principal, Permission::ModelInstall)?;
     let body: CreateBody = serde_json::from_value(body)
-        .map_err(|_| ApiError::validation("The body needs name and model_key."))?;
+        .map_err(|_| ApiError::validation("The body needs a name and, for a local cluster, a model_key."))?;
     let name = body.name.trim().to_string();
     validate_name(&name).map_err(ApiError::validation)?;
     let strategy = match body.strategy.as_deref() {
@@ -153,11 +160,13 @@ pub async fn create(
     };
 
     let mut scope = TenantScope::begin_for(&ctx.pool, principal).await.map_err(ApiError::from)?;
-    if !store::model_exists(&mut scope, &body.model_key).await.map_err(ApiError::from)? {
-        return Err(ApiError::not_found(ErrorCode::MODEL_NOT_FOUND, "No such model."));
+    if let Some(key) = &body.model_key {
+        if !store::model_exists(&mut scope, key).await.map_err(ApiError::from)? {
+            return Err(ApiError::not_found(ErrorCode::MODEL_NOT_FOUND, "No such model."));
+        }
     }
     for install in &body.install_ids {
-        check_install(&mut scope, &body.model_key, *install).await?;
+        check_install(&mut scope, body.model_key.as_deref(), *install).await?;
     }
 
     let id = Uuid::new_v4();
@@ -168,7 +177,7 @@ pub async fn create(
             name: &name,
             kind: ProviderKind::LocalOpenaiCompatible,
             endpoint: &endpoint,
-            model: Some(&body.model_key),
+            model: body.model_key.as_deref(),
             secret_ref: None,
             labels: &serde_json::json!({}),
         },
@@ -179,7 +188,7 @@ pub async fn create(
         &mut scope,
         id,
         &name,
-        &body.model_key,
+        body.model_key.as_deref(),
         strategy,
         Some(profile.id),
         Some(principal.user_id),
@@ -239,16 +248,19 @@ pub async fn update(
 
 /// Delete a cluster and its provider profile.
 ///
-/// A profile that sandboxes still use refuses with 409 `provider.in_use`; the
-/// transaction then rolls back and the cluster stays.
+/// A profile that sandboxes still use refuses with 409 `provider.in_use`, and one
+/// that still carries releases refuses with `model_grant.in_use` naming them
+/// (ADR 0076). The profile goes first, while the cluster still names it, so the
+/// guard can tell a cluster profile from an install's; the transaction rolls
+/// back and the cluster stays when either refusal fires.
 pub async fn delete(ctx: &ServiceContext, principal: &Principal, id: Uuid) -> Result<(), ApiError> {
     require(principal, Permission::ModelInstall)?;
     let mut scope = TenantScope::begin_for(&ctx.pool, principal).await.map_err(ApiError::from)?;
     let cluster = store::get(&mut scope, id).await.map_err(ApiError::from)?.ok_or_else(not_found)?;
-    store::delete(&mut scope, id).await.map_err(ApiError::from)?;
     if let Some(profile) = cluster.provider_profile_id {
         super::provider_service::delete_for_install(&mut scope, profile).await?;
     }
+    store::delete(&mut scope, id).await.map_err(ApiError::from)?;
     record(
         &mut scope,
         principal,
@@ -277,7 +289,7 @@ pub async fn add_member(
     }
     let mut scope = TenantScope::begin_for(&ctx.pool, principal).await.map_err(ApiError::from)?;
     let cluster = store::get(&mut scope, id).await.map_err(ApiError::from)?.ok_or_else(not_found)?;
-    check_install(&mut scope, &cluster.model_key, install_id).await?;
+    check_install(&mut scope, cluster.model_key.as_deref(), install_id).await?;
     store::add_member(&mut scope, id, install_id, weight).await.map_err(ApiError::from)?;
     record(
         &mut scope,

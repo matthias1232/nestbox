@@ -31,6 +31,12 @@ pub struct ModelGrant {
     pub is_default: bool,
     /// Keep the model loaded even when no sandbox runs.
     pub keep_warm: bool,
+    /// Place the model in the sandboxes of the scope as well as releasing it.
+    pub auto_assign: bool,
+    /// The holder may point the release at another provider profile.
+    pub can_configure: bool,
+    /// When a scan found the upstream model missing.
+    pub upstream_gone_at: Option<DateTime<Utc>>,
     /// When it was granted.
     pub created_at: DateTime<Utc>,
 }
@@ -59,6 +65,131 @@ pub struct NewModelGrant {
     /// Keep warm.
     #[serde(default)]
     pub keep_warm: bool,
+    /// Place the model in the sandboxes of the scope as well as releasing it.
+    ///
+    /// Old rows and old clients meant yes, which is why the default is `true`;
+    /// a release from the console sends `false` and places the model where it
+    /// is wanted (ME2, MP1).
+    #[serde(default = "yes")]
+    pub auto_assign: bool,
+    /// The holder may point the release at another provider profile.
+    #[serde(default = "yes")]
+    pub can_configure: bool,
+}
+
+/// The serde default of a decision that keeps existing behaviour.
+fn yes() -> bool {
+    true
+}
+
+/// The body of `PATCH /model-grants/{id}`: only the decisions it carries.
+///
+/// Every field is optional and an absent one is unchanged. A body with no field
+/// is refused rather than treated as a no-op, so a client that forgot the body
+/// hears about it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct ModelGrantUpdate {
+    /// Default model of the scope.
+    #[serde(default)]
+    pub is_default: Option<bool>,
+    /// Keep the model warm.
+    #[serde(default)]
+    pub keep_warm: Option<bool>,
+    /// Place the model in every sandbox of the scope.
+    #[serde(default)]
+    pub auto_assign: Option<bool>,
+    /// The holder may point at another profile.
+    #[serde(default)]
+    pub can_configure: Option<bool>,
+    /// The profile that serves the grant.
+    #[serde(default)]
+    pub provider_profile_id: Option<Uuid>,
+    /// The model id at that provider.
+    #[serde(default)]
+    pub upstream_model: Option<String>,
+}
+
+impl ModelGrantUpdate {
+    /// Refuse an empty change.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.is_default.is_none()
+            && self.keep_warm.is_none()
+            && self.auto_assign.is_none()
+            && self.can_configure.is_none()
+            && self.provider_profile_id.is_none()
+            && self.upstream_model.is_none()
+        {
+            return Err("A grant change needs at least one field.".into());
+        }
+        if let Some(model) = &self.upstream_model {
+            crate::domain::provider_model::validate_model_id(model)?;
+        }
+        Ok(())
+    }
+}
+
+/// The most models one bulk release may carry.
+pub const BULK_RELEASE_MAX: usize = 100;
+
+/// The body of `POST /model-grants/bulk`: release several models to several users.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct BulkRelease {
+    /// The model names to release, as the directory shows them.
+    pub models: Vec<String>,
+    /// The users who receive them. Empty means the whole data center.
+    #[serde(default)]
+    pub user_ids: Vec<Uuid>,
+    /// Place the model in the recipients' sandboxes too.
+    #[serde(default)]
+    pub auto_assign: bool,
+    /// The recipients may point the release at another profile.
+    #[serde(default = "yes")]
+    pub can_configure: bool,
+}
+
+impl BulkRelease {
+    /// Check the size and the shape of one release.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.models.is_empty() {
+            return Err("A bulk release needs at least one model.".into());
+        }
+        if self.models.len() > BULK_RELEASE_MAX {
+            return Err(format!(
+                "A bulk release carries at most {BULK_RELEASE_MAX} models."
+            ));
+        }
+        if self.user_ids.len() > BULK_RELEASE_MAX {
+            return Err(format!(
+                "A bulk release carries at most {BULK_RELEASE_MAX} users."
+            ));
+        }
+        for model in &self.models {
+            validate_model_name(model)?;
+        }
+        Ok(())
+    }
+}
+
+/// Check the name an agent types for a model.
+///
+/// The database enforces the same shape in 0078; this copy names the rule before
+/// a query runs. A provider id that needs more characters is released under a
+/// grant name, which is exactly why the two are separate values.
+pub fn validate_model_name(name: &str) -> Result<(), String> {
+    let length = name.chars().count();
+    if length == 0 || length > 120 {
+        return Err("A model name must be between 1 and 120 characters.".into());
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '/' | '@' | '-'))
+    {
+        return Err(
+            "A model name may only contain letters, digits, '.', '_', ':', '/', '@' and '-'."
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 /// A model as one sandbox sees it after inheritance.
@@ -154,6 +285,9 @@ mod tests {
             upstream_model: None,
             is_default,
             keep_warm: false,
+            auto_assign: true,
+            can_configure: true,
+            upstream_gone_at: None,
             created_at: Utc::now(),
         }
     }
@@ -217,5 +351,68 @@ mod tests {
     #[test]
     fn no_grant_is_no_model() {
         assert!(effective(&[]).is_empty());
+    }
+
+    #[test]
+    fn an_empty_grant_change_is_refused() {
+        let none = ModelGrantUpdate::default();
+        assert!(none.validate().is_err());
+    }
+
+    #[test]
+    fn a_grant_change_accepts_one_decision_or_one_repoint() {
+        assert!(ModelGrantUpdate {
+            keep_warm: Some(false),
+            ..Default::default()
+        }
+        .validate()
+        .is_ok());
+        assert!(ModelGrantUpdate {
+            provider_profile_id: Some(Uuid::nil()),
+            ..Default::default()
+        }
+        .validate()
+        .is_ok());
+        assert!(ModelGrantUpdate {
+            upstream_model: Some("llama-3.3-70b".into()),
+            ..Default::default()
+        }
+        .validate()
+        .is_ok());
+        assert!(ModelGrantUpdate {
+            upstream_model: Some(" llama".into()),
+            ..Default::default()
+        }
+        .validate()
+        .is_err());
+    }
+
+    #[test]
+    fn a_bulk_release_is_bounded_and_uses_grant_names() {
+        let mut release = BulkRelease {
+            models: vec!["llama-3.3-70b".into()],
+            user_ids: vec![Uuid::nil()],
+            auto_assign: false,
+            can_configure: true,
+        };
+        assert!(release.validate().is_ok());
+
+        release.models = Vec::new();
+        assert!(release.validate().is_err());
+        release.models = vec!["llama 3".into()];
+        assert!(release.validate().is_err(), "a space is not a grant name");
+        release.models = (0..=BULK_RELEASE_MAX)
+            .map(|index| format!("m-{index}"))
+            .collect();
+        assert!(release.validate().is_err());
+    }
+
+    #[test]
+    fn a_model_name_keeps_the_shape_the_database_enforces() {
+        assert!(validate_model_name("llama-3.3-70b").is_ok());
+        assert!(validate_model_name("openrouter/meta/muse-image").is_ok());
+        assert!(validate_model_name("").is_err());
+        assert!(validate_model_name("a b").is_err());
+        assert!(validate_model_name(&"a".repeat(121)).is_err());
     }
 }

@@ -71,6 +71,9 @@ impl ErrorCode {
     pub const MODEL_SERVE_FAILED: Self = Self("model.serve_failed");
     /// The install is between the reservation and the answer; wait or let it fail.
     pub const MODEL_INSTALL_IN_PROGRESS: Self = Self("model.install_in_progress");
+    /// A release or a cluster is still held; deleting what carries it would
+    /// take it silently, so the answer names the releases instead (ADR 0076).
+    pub const MODEL_GRANT_IN_USE: Self = Self("model_grant.in_use");
 
     /// A named site is not part of the caller's data center.
     pub const SITE_NOT_FOUND: Self = Self("site.not_found");

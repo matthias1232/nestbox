@@ -144,3 +144,15 @@ until its answer is fully relayed. It is not a load average, not GPU utilisation
 and not a cluster-wide number: two proxy processes keep two independent counts,
 the same approximation round robin already lives with. The count is per install,
 so a member that belongs to two clusters carries the requests of both.
+
+## Addendum (2026-11-06, ADR 0076)
+
+A cluster is still "members behind one provider profile routed by the proxy", but a
+member no longer has to be an install. `model_cluster_members` carries either
+`install_id` or a provider pair (`provider_profile_id`, `upstream_model`), and
+`model_clusters.model_key` is nullable, so a virtual model may route to the gateway or
+mix models. `position` is the failover order and replaces `added_at, node name` as the
+ordering; the migration backfilled it from that order, so an existing cluster behaves as
+before. The proxy view keeps `install_id` for install members and adds `member_id`,
+`node` and `upstream_model`; a member keyed by a provider pair reports `install_id: null`
+and the proxy keys it by `member_id` (MV1 completes that path).

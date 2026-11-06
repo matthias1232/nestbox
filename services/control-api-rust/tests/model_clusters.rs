@@ -288,3 +288,71 @@ async fn the_proxy_finds_a_cluster_in_a_second_data_center() {
         .await
         .expect("remove the organization");
 }
+
+/// ADR 0076: a cluster that still carries releases is refused, not deleted with them.
+#[tokio::test]
+async fn a_granted_cluster_is_not_deleted_silently() {
+    let Some(pool) = pool().await else {
+        eprintln!("skipping: TEST_DATABASE_URL is not set");
+        return;
+    };
+    let runtime = Arc::new(FakeRuntime::new());
+    let ctx = context(&pool, &runtime);
+    let environment = default_environment(&pool).await;
+    let admin = principal(environment);
+
+    let first = node(&pool, "gpu-mf-granted-1").await;
+    let one = install(&pool, environment, "mf-granted-model", first, "http://10.77.3.6:8080").await;
+    let created = model_cluster_service::create(
+        &ctx,
+        &admin,
+        json!({ "name": "mf-granted", "model_key": "mf-granted-model", "install_ids": [one] }),
+    )
+    .await
+    .expect("create the cluster");
+    let id = Uuid::parse_str(created["id"].as_str().expect("an id")).expect("a uuid");
+    let profile = Uuid::parse_str(created["provider_profile_id"].as_str().expect("a profile"))
+        .expect("a uuid");
+
+    nestbox_control_api::services::model_grant_service::create(
+        &ctx,
+        &admin,
+        nestbox_control_api::domain::model_grant::NewModelGrant {
+            scope: "environment".into(),
+            user_id: None,
+            sandbox_id: None,
+            model_name: "mf-granted".into(),
+            provider_profile_id: profile,
+            upstream_model: Some("mf-granted-model".into()),
+            is_default: false,
+            keep_warm: false,
+            auto_assign: false,
+            can_configure: true,
+        },
+    )
+    .await
+    .expect("release the model");
+
+    let refused = model_cluster_service::delete(&ctx, &admin, id)
+        .await
+        .expect_err("a granted cluster is refused");
+    assert_eq!(refused.status.as_u16(), 409);
+    assert_eq!(refused.code.0, "model_grant.in_use");
+    assert!(refused.message.contains("mf-granted"), "{}", refused.message);
+    // The transaction rolled back: the cluster is still there.
+    model_cluster_service::get(&ctx, &admin, id)
+        .await
+        .expect("the cluster survived the refusal");
+
+    let grant: Uuid = sqlx::query_scalar("SELECT id FROM model_grants WHERE provider_profile_id = $1")
+        .bind(profile)
+        .fetch_one(&pool)
+        .await
+        .expect("the grant row");
+    nestbox_control_api::services::model_grant_service::remove(&ctx, &admin, grant)
+        .await
+        .expect("revoke the release");
+    model_cluster_service::delete(&ctx, &admin, id)
+        .await
+        .expect("delete after the revoke");
+}

@@ -6,8 +6,10 @@ use serde::Deserialize;
 
 use crate::api::principal::Auth;
 use crate::domain::model::HardwareProfile;
+use crate::domain::model_directory::{DirectoryFilter, ModelOrigin};
 use crate::domain::node::Node;
 use crate::error::ApiError;
+use crate::services::model_directory_service;
 use crate::services::model_service;
 use crate::services::model_service::CatalogQuery as CatalogFilter;
 use crate::state::AppState;
@@ -85,6 +87,61 @@ pub(crate) fn hardware_json(profile: &HardwareProfile, node: &Node) -> serde_jso
         "detected_at": profile.detected_at,
         "note": profile.detection_note,
     })
+}
+
+/// Query parameters of the directory.
+///
+/// `origin` narrows to one way a model reaches an agent; `usable` keeps what an
+/// agent can reach now (the console's "Not installed" chip sends `false`).
+/// `q` is a case-insensitive substring of the model id or its display name.
+#[derive(Debug, Default, Deserialize)]
+pub struct DirectoryQuery {
+    /// `external`, `local`, `virtual` or `catalog`.
+    #[serde(default)]
+    pub origin: Option<String>,
+    /// `true` keeps only usable rows, `false` keeps only the rest.
+    #[serde(default)]
+    pub usable: Option<bool>,
+    /// Search text.
+    #[serde(default)]
+    pub q: Option<String>,
+}
+
+impl DirectoryQuery {
+    fn filter(&self) -> Result<DirectoryFilter, ApiError> {
+        let origin = match self.origin.as_deref() {
+            Some(value) => Some(ModelOrigin::parse(value).ok_or_else(|| {
+                ApiError::validation("The origin must be external, local, virtual or catalog.")
+            })?),
+            None => None,
+        };
+        let query = match self.q.as_deref() {
+            Some(value) => crate::domain::model_directory::validate_query(value)
+                .map_err(ApiError::validation)?,
+            None => None,
+        };
+        Ok(DirectoryFilter {
+            origin,
+            usable_only: self.usable == Some(true),
+            query,
+        })
+    }
+}
+
+/// Every way a model reaches an agent here (ADR 0076).
+///
+/// One list, four origins: external (a provider reported it), local (an install
+/// serves it), virtual (a cluster routes it), and catalogue-only. Usable rows
+/// come first; the filter is applied after the merge.
+pub async fn directory(
+    State(state): State<AppState>,
+    auth: Auth,
+    Query(query): Query<DirectoryQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let filter = query.filter()?;
+    let rows =
+        model_directory_service::directory(&state.services, &auth.principal, &filter).await?;
+    Ok(Json(serde_json::json!({ "items": rows })))
 }
 
 /// The catalog, classified against what one node has left.

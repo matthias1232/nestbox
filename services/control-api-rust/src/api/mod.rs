@@ -30,6 +30,7 @@ pub mod mcp;
 pub mod media;
 pub mod metrics;
 pub mod model_clusters;
+pub mod model_directory;
 pub mod model_grants;
 pub mod model_readiness;
 pub mod models;
@@ -170,6 +171,15 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v1/environments/current",
             get(system::current_environment),
+        )
+        // Whether a sandbox without a grant still sees every gateway model (ME1).
+        .route(
+            "/api/v1/environment/model-access",
+            put(model_directory::put_access),
+        )
+        .route(
+            "/api/v1/environment/model-access/preview",
+            get(model_directory::preview_access),
         )
         // Sandboxes
         .route(
@@ -621,6 +631,8 @@ pub fn router(state: AppState) -> Router {
         )
         // Registered before `{id}` so a static path is never read as an id.
         .route("/api/v1/providers/probe-all", post(providers::probe_all))
+        // What each profile offers, stored for the directory (ADR 0076).
+        .route("/api/v1/providers/scan", post(providers::scan))
         .route("/api/v1/providers/{id}/probe", post(providers::probe))
         // Exit proxies: the catalogue, and which entry a sandbox or a provider
         // leaves through. The exit is a separate question from the egress mode
@@ -647,6 +659,7 @@ pub fn router(state: AppState) -> Router {
         )
         // Models
         .route("/api/v1/models", get(models::catalog))
+        .route("/api/v1/models/directory", get(models::directory))
         .route("/api/v1/models/installed", get(models::installed))
         .route("/api/v1/models/hardware", get(models::hardware))
         .route("/api/v1/models/facets", get(models::facets))
@@ -683,7 +696,12 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/model-grants",
             get(model_grants::list).post(model_grants::create),
         )
-        .route("/api/v1/model-grants/{id}", delete(model_grants::remove))
+        // Registered before `{id}` so a static path is never read as an id.
+        .route("/api/v1/model-grants/bulk", post(model_grants::bulk))
+        .route(
+            "/api/v1/model-grants/{id}",
+            patch(model_grants::update).delete(model_grants::remove),
+        )
         // Nodes
         .route("/api/v1/nodes", get(nodes::list))
         .route("/api/v1/sandboxes/{id}/move", post(node_join::move_sandbox))
@@ -934,6 +952,7 @@ pub fn router(state: AppState) -> Router {
                 .delete(permissions::delete),
         )
         .route("/api/v1/users/me/tours", get(tours::list_seen))
+        .route("/api/v1/users/me/models", get(model_directory::my_models))
         .route("/api/v1/users/me/tours/{tour}", put(tours::mark_seen))
         .route(
             "/api/v1/users/me/preferences",

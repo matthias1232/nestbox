@@ -70,3 +70,13 @@ the router, so a grant is the whole permission.
 When OpenShell providers inject credentials per request, the router's authorization
 step goes away and the router becomes a pure selector; the grants and the effective list
 stay as they are.
+
+## Addendum (2026-11-06, ADR 0076)
+
+A grant now carries three pieces of the release decision: `auto_assign` (place the model
+in the sandboxes of the scope as well as releasing it; old rows keep `true`),
+`can_configure` (the holder may point it at another profile) and `upstream_gone_at` (a
+scan found the upstream model missing). `environments.model_access` says whether a
+sandbox without a grant still receives the gateway key (`open`, today) or sees only what
+was released (`released`); the preview route names what a switch would cost before it
+happens. `GET /users/me/models` exposes the same effective list the sandbox gets.

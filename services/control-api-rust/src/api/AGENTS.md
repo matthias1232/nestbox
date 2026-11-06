@@ -49,8 +49,9 @@ The architecture test enforces the last two.
 | `telemetry.rs` | History, facets, ingest, and the node-token batch from an egress proxy |
 | `events.rs` | SSE streams |
 | `cluster.rs` | Gateways, supervisors |
-| `providers.rs` | Provider profiles, probe |
-| `models.rs` | Catalog per node with filters, per-node hardware, facets, requirements, installs with reservations, editing an install (`PATCH /models/{key}/install`), uninstall (`POST /models/{key}/uninstall?delete_artifact=true` removes the file on that node), sync |
+| `providers.rs` | Provider profiles, probe, and `POST /providers/scan` (registered; MS1 fills it) |
+| `models.rs` | Catalog per node with filters, per-node hardware, facets, requirements, installs with reservations, editing an install (`PATCH /models/{key}/install`), uninstall (`POST /models/{key}/uninstall?delete_artifact=true` removes the file on that node), sync, and `GET /models/directory` (origin, state, holders; ADR 0076) |
+| `model_directory.rs` | `GET /users/me/models` (the caller's shelf) and `GET`/`PUT /environment/model-access` plus its preview: the ME1 switch and what it would cost (ADR 0076) |
 | `nodes.rs` | Nodes with budget and sandbox count, one node, its sandboxes, display rename, probe through the runner |
 | `packs.rs` | Baselines, agent packs, tool catalog with `?baseline=` resolution, and the live package catalogue |
 | `recipes.rs` | Recipe CRUD, build, instantiate, apply-template (`feat/recipes-build`) |
@@ -156,7 +157,8 @@ handler parses, authorises through `Auth`, and delegates; the two internal route
 (`accounting/models/{sandbox}`, `node/egress-lock`) authenticate a service instead — `node/egress-lock`
 verifies the node token in the service, with the same check that guards the node package fetch.
 | `chats.rs` | Chat turns, groups, one turn, the live-watch audit |
-| `chat_live.rs` | The internal live report from the broker and the accounting proxy; a node may only report for a sandbox it hosts (OP A13) |
+| `model_grants.rs` | Grants list/create/delete, the sandbox's effective models, the accounting payload, and `PATCH /model-grants/{id}` / `POST /model-grants/bulk` (registered; MP1 fills them) |
+| `model_directory.rs` | The caller's shelf and the environment access switch with its preview (ADR 0076) || `chat_live.rs` | The internal live report from the broker and the accounting proxy; a node may only report for a sandbox it hosts (OP A13) |
 | `privacy_exceptions.rs` | DLP exceptions: list, create, delete |
 | `privacy_refusal.rs` | A refusal without a finding, reported by the proxy; a node may only report one for a sandbox it hosts (OP A13) |
 | `quick_allow.rs` | Allow rules with an end: `POST /sandboxes/{id}/quick-allow`, `GET /sandboxes/{id}/quick-allow` (A15) |
