@@ -1,9 +1,14 @@
 # The node package: a runner and an egress proxy, the same images the control plane runs.
 # Written by the join script; values come from .env.
+#
+# The role decides which profiles start (ADR 0072). A sandbox node starts the runner, the
+# egress proxy and the forwarders; a model node starts the runner only; a gateway node starts
+# no runner at all, because its work is the tunnel, not a sandbox.
 name: nestbox-node
 
 services:
   sandbox-runner:
+    profiles: ["sandbox", "model"]
     image: ${REGISTRY}/nestbox-sandbox-runner:latest
     restart: unless-stopped
     environment:
@@ -42,6 +47,7 @@ services:
       - runtime
 
   egress-proxy:
+    profiles: ["sandbox"]
     image: ${REGISTRY}/nestbox-egress-proxy:latest
     restart: unless-stopped
     environment:
@@ -78,6 +84,7 @@ services:
   # sandbox that runs on this node asks for `mcp-hub:8080`, `media-mcp:8080` or
   # `accounting-proxy:8099` and reaches the hub without knowing it is not on the same machine.
   mcp-hub:
+    profiles: ["sandbox"]
     image: alpine/socat:latest
     restart: unless-stopped
     command: ["TCP-LISTEN:8080,fork,reuseaddr", "TCP:${HUB_IP}:18088"]
@@ -86,6 +93,7 @@ services:
       - runtime
 
   media-mcp:
+    profiles: ["sandbox"]
     image: alpine/socat:latest
     restart: unless-stopped
     command: ["TCP-LISTEN:8080,fork,reuseaddr", "TCP:${HUB_IP}:18089"]
@@ -94,6 +102,7 @@ services:
       - runtime
 
   accounting-proxy:
+    profiles: ["sandbox"]
     image: alpine/socat:latest
     restart: unless-stopped
     command: ["TCP-LISTEN:8099,fork,reuseaddr", "TCP:${HUB_IP}:18099"]
@@ -106,6 +115,7 @@ services:
   # MCP hub, 18089 media renderer, 18099 accounting proxy). The last socat runs in the foreground
   # so the container stays up; the others end with it.
   hub-forward-host:
+    profiles: ["sandbox"]
     image: alpine/socat:latest
     restart: unless-stopped
     network_mode: host

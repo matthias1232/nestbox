@@ -12,6 +12,11 @@
 # __PREPARE__ and the apply half in place of __APPLY__; the middleware below turns the join
 # answer into the NB_* variables the apply half reads, so the same apply half runs a join and a
 # "connect by IP" over SSH. Keep the two placeholders on their own line.
+#
+# The NB_* variables below are read by the apply half, which is spliced into this file after
+# the join answer; shellcheck cannot see across that seam, so the unused-variable check is off
+# for the whole file.
+# shellcheck disable=SC2034
 set -euo pipefail
 
 CONTROL="__CONTROL_URL__"
@@ -26,9 +31,13 @@ __PREPARE__
 PUB=$(wg pubkey < /etc/wireguard/nb0.key)
 
 say "Joining the control plane"
-REQUEST=$(python3 - "$PUB" "$(hostname)" <<'PY'
+# A LAN-attached node has no tunnel: the control plane stores this address so the route to
+# the hub can be made. The first address of the default interface is the best guess; an
+# operator can correct it in the console.
+LAN_ADDRESS=$(hostname -I 2>/dev/null | tr ' ' '\n' | awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ { print; exit }')
+REQUEST=$(python3 - "$PUB" "$(hostname)" "$LAN_ADDRESS" <<'PY'
 import json, sys
-print(json.dumps({"public_key": sys.argv[1], "hostname": sys.argv[2]}))
+print(json.dumps({"public_key": sys.argv[1], "hostname": sys.argv[2], "lan_address": sys.argv[3] or None}))
 PY
 )
 ANSWER=$(curl -fsS -X POST -H 'content-type: application/json' -d "$REQUEST" "$CONTROL/api/v1/join/$TOKEN") || {
@@ -36,6 +45,11 @@ ANSWER=$(curl -fsS -X POST -H 'content-type: application/json' -d "$REQUEST" "$C
   exit 1
 }
 field() { python3 -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1" <<<"$ANSWER"; }
+# A field an older control plane does not answer reads as empty, and the apply half keeps
+# today's behaviour for it.
+opt() { python3 -c 'import json,sys
+value = json.load(sys.stdin).get(sys.argv[1])
+print("" if value is None else value)' "$1" <<<"$ANSWER"; }
 
 # The join answer, in the names the apply half reads. Nothing is parsed twice: a field that is
 # missing here is a control plane that does not answer the shape this script was built for.
@@ -54,9 +68,20 @@ NB_ENVIRONMENT_ID=$(field environment_id)
 NB_EGRESS_LOCK=$(python3 -c 'import json,sys
 lock = json.load(sys.stdin).get("egress_lock") or "exit_local"
 print(lock if lock in ("strict", "exit_local") else "exit_local")' <<<"$ANSWER")
-# Empty: this node dials the hub, which is what a join from behind any NAT can do. A hub-dialled
-# node is told its port by whoever registered it from the control plane side.
-NB_LISTEN_PORT=""
+# The four fields of ADR 0072. Each falls back to what a node did before they existed, so an
+# older control plane, or a token issued before the upgrade, installs exactly as it used to.
+NB_ROLE=$(opt role);                    NB_ROLE=${NB_ROLE:-sandbox}
+NB_ATTACH=$(opt attach);                NB_ATTACH=${NB_ATTACH:-wireguard}
+NB_DIAL_DIRECTION=$(opt dial_direction); NB_DIAL_DIRECTION=${NB_DIAL_DIRECTION:-node_dials}
+NB_SSH_PATH=$(opt ssh_path);            NB_SSH_PATH=${NB_SSH_PATH:-via_gateway}
+NB_GATEWAY_NAME=$(opt gateway_name);    NB_GATEWAY_NAME=${NB_GATEWAY_NAME:-hub}
+NB_GATEWAY_LAN_IP=$(opt gateway_lan_ip)
+NB_LAN_ADDRESS=$(opt lan_address);      NB_LAN_ADDRESS=${NB_LAN_ADDRESS:-$LAN_ADDRESS}
+NB_LISTEN_PORT=$(opt listen_port)
+# The tunnel is rendered by the control plane, with a placeholder where the private key goes:
+# one renderer for the join script, cloud-init, a rented machine and connect-by-IP.
+NB_WG_CONF=$(opt wireguard_config)
+NB_WG_CONF_B64=$(printf '%s' "$NB_WG_CONF" | base64 | tr -d '\n')
 COMPOSE_TEXT=$(cat <<'COMPOSE'
 __COMPOSE__
 COMPOSE

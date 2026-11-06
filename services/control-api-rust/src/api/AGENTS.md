@@ -143,7 +143,10 @@ so a console redraws instead of overwriting a change an agent made in between.
 `tenancy.rs` (organisations, sites, grants, invitations), `oidc.rs` (sign-in providers, callback),
 `node_join.rs` (join tokens and the public join routes, node package, moves), `images.rs` (registry,
 assignments, matrix), `hosting.rs` (provider accounts, rented machines, cloud-init). The join routes and
-the invitation preview are public on purpose: the token in the path is the credential.
+the invitation preview are public on purpose: the token in the path is the credential. A join token
+request may name its network gateway, attachment, direction, SSH path, role and LAN address; omitting
+all of them asks for the same token as before ADR 0072, and the join call reports the LAN address a
+script detected.
 
 ## Workbox control routes
 

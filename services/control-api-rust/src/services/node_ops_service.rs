@@ -109,6 +109,24 @@ struct QuickRequest {
     model_key: Option<String>,
     #[serde(default)]
     wait_minutes: Option<i64>,
+    /// The network gateway to attach to; absent means the hub (ADR 0072).
+    #[serde(default)]
+    gateway_id: Option<Uuid>,
+    /// `wireguard` or `lan`.
+    #[serde(default)]
+    attach: Option<String>,
+    /// `node_dials` or `gateway_dials`.
+    #[serde(default)]
+    dial_direction: Option<String>,
+    /// `via_gateway` or `direct`.
+    #[serde(default)]
+    ssh_path: Option<String>,
+    /// `sandbox`, `model`, `gateway` or `all`.
+    #[serde(default)]
+    role: Option<String>,
+    /// The node's LAN address, when it is known already.
+    #[serde(default)]
+    lan_address: Option<String>,
 }
 
 /// The human message of a service error, for a job log line.
@@ -649,6 +667,21 @@ pub async fn quick(
     let node_name = node_join_service::valid_node_name(&request.name)?;
     let wait = Duration::from_secs(request.wait_minutes.unwrap_or(DEFAULT_WAIT_MINUTES).clamp(1, 120) as u64 * 60);
     let model_key = request.model_key.as_deref().map(str::trim).filter(|key| !key.is_empty()).map(str::to_string);
+    // The source decides the old default direction: connect used to mean the hub dials the
+    // machine, script meant the node dials. A caller that names one overrides both.
+    let (source_direction, source_port) = match &request.source {
+        QuickSource::Connect { wg_port, .. } => (Some("gateway_dials"), *wg_port),
+        _ => (None, None),
+    };
+    let settings = node_join_service::JoinSettings::from_fields(
+        request.gateway_id,
+        request.attach.as_deref(),
+        request.dial_direction.as_deref().or(source_direction),
+        request.ssh_path.as_deref(),
+        request.role.as_deref(),
+        source_port,
+        request.lan_address.as_deref(),
+    )?;
 
     if let QuickSource::Connect { address, ssh_password, ssh_private_key, egress_lock, .. } = &request.source {
         if address.trim().is_empty() {
@@ -688,7 +721,11 @@ pub async fn quick(
     // The script source hands out the join command now; the other sources create theirs inside
     // the provision step.
     let join_command = match &request.source {
-        QuickSource::Script => Some(node_join_service::create_token(ctx, config, principal, &node_name, request.site_id).await?.command),
+        QuickSource::Script => Some(
+            node_join_service::create_token_with(ctx, config, principal, &node_name, request.site_id, &settings)
+                .await?
+                .command,
+        ),
         _ => None,
     };
 
@@ -738,7 +775,7 @@ pub async fn quick(
     let source = request.source;
     tokio::spawn(async move {
         tracker.begin().await;
-        let outcome = run_quick(&ctx2, &config2, &principal2, &tracker, &steps, site_id, &node_name, source, model_key.as_deref(), wait).await;
+        let outcome = run_quick(&ctx2, &config2, &principal2, &tracker, &steps, site_id, &node_name, source, settings, model_key.as_deref(), wait).await;
         // Steps after a failure never ran; mark them so the job's counters are final.
         let mut ran = 0;
         if let Err((failed_at, _)) = &outcome {
@@ -773,13 +810,14 @@ async fn run_quick(
     site_id: Uuid,
     node_name: &str,
     source: QuickSource,
+    settings: node_join_service::JoinSettings,
     model_key: Option<&str>,
     wait: Duration,
 ) -> Result<Uuid, (usize, String)> {
     let mut node_id = Uuid::nil();
     for (index, (step, subject)) in steps.iter().enumerate() {
         let result: Result<(TargetState, String), String> = match *step {
-            "provision" => provision_step(ctx, config, principal, site_id, node_name, &source).await,
+            "provision" => provision_step(ctx, config, principal, site_id, node_name, &source, &settings).await,
             "join" => match wait_for_node(ctx, principal.environment_id, node_name, wait).await {
                 Ok(id) => {
                     node_id = id;
@@ -817,6 +855,7 @@ async fn provision_step(
     site_id: Uuid,
     node_name: &str,
     source: &QuickSource,
+    settings: &node_join_service::JoinSettings,
 ) -> Result<(TargetState, String), String> {
     match source {
         QuickSource::Script => Ok((TargetState::Skipped, "waiting for the join command to be run".into())),
@@ -846,6 +885,14 @@ async fn provision_step(
                 "password": ssh_password,
                 "private_key": ssh_private_key,
                 "egress_lock": egress_lock.clone().unwrap_or_else(|| "strict".into()),
+                // The four fields travel with the connect request, which is the one place that
+                // turns them into a token and an install.
+                "gateway_id": settings.gateway_id,
+                "attach": settings.attach.as_str(),
+                "dial_direction": settings.direction.as_str(),
+                "ssh_path": settings.ssh_path.as_str(),
+                "role": settings.role.as_str(),
+                "lan_address": settings.lan_address,
             });
             // Both ports are optional in the quick body but not in the connect request, whose
             // deserialiser defaults would answer for an absent number; only a given port is sent.

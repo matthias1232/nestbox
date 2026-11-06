@@ -14,9 +14,11 @@ use std::collections::BTreeMap;
 use base64::Engine;
 use uuid::Uuid;
 
+use super::node_join_service::JoinSettings;
 use super::{node_join_service, require, ServiceContext};
 use crate::config::Config;
 use crate::domain::auth::{Permission, Principal};
+use crate::domain::node::{DialDirection, NodeAttachment};
 use crate::domain::node_tunnel::{parse_wg_dump, state_of, ConnectNodeRequest, TunnelStatus};
 use crate::domain::runtime::{ExecResult, RemoteSshRun};
 use crate::domain::telemetry::LiveEvent;
@@ -92,6 +94,27 @@ pub async fn connect(
     if !matches!(request.egress_lock.as_str(), "strict" | "exit_local") {
         return Err(ApiError::validation("A lock is 'strict' or 'exit_local'."));
     }
+    // The direction the connect route had before the field existed: the hub dials the machine
+    // it just installed, because it knows the address and the port.
+    let mut settings = JoinSettings::from_fields(
+        request.gateway_id,
+        request.attach.as_deref(),
+        request.dial_direction.as_deref().or(Some("gateway_dials")),
+        request.ssh_path.as_deref(),
+        request.role.as_deref(),
+        Some(request.wg_listen_port),
+        request.lan_address.as_deref(),
+    )?;
+    if settings.attach == NodeAttachment::Lan && settings.lan_address.is_none() {
+        // On a LAN the machine's SSH address is the address the gateway reaches it at.
+        let address = request.host.trim();
+        if address.parse::<std::net::Ipv4Addr>().is_err() {
+            return Err(ApiError::validation(
+                "A LAN-attached machine needs its IPv4 LAN address as 'host' or 'lan_address'.",
+            ));
+        }
+        settings.lan_address = Some(address.to_string());
+    }
     if crate::store::postgres::node_gateway::name_taken(&ctx.pool, &node_name)
         .await
         .map_err(ApiError::from)?
@@ -107,19 +130,26 @@ pub async fn connect(
     let site_known = crate::store::postgres::node_gateway::site_in_environment(&mut scope, request.site_id)
         .await
         .map_err(ApiError::from)?;
+    if let Some(gateway_id) = settings.gateway_id {
+        // A gateway of another data center is a 404 here, not an install that fails later.
+        crate::store::postgres::network_gateways::get(&mut scope, gateway_id)
+            .await
+            .map_err(ApiError::from)?;
+    }
     scope.commit().await.map_err(ApiError::from)?;
     if !site_known {
         return Err(ApiError::not_found(ErrorCode::NODE_NOT_FOUND, "site"));
     }
 
     request.host = host;
-    let token = node_join_service::issue_token_system(
+    let token = node_join_service::issue_token_system_with(
         ctx,
         config,
         principal.environment_id,
         request.site_id,
         &node_name,
         Some(principal.user_id),
+        &settings,
     )
     .await?;
     let actor = Actor {
@@ -131,7 +161,7 @@ pub async fn connect(
     let job_config = config.clone();
     let job_name = node_name.clone();
     tokio::spawn(async move {
-        run(&job_ctx, &job_config, &actor, request, &job_name, &token.token).await;
+        run(&job_ctx, &job_config, &actor, request, settings, &job_name, &token.token).await;
     });
     Ok(serde_json::json!({ "node_name": node_name, "job": "connecting" }))
 }
@@ -145,6 +175,7 @@ async fn run(
     config: &Config,
     actor: &Actor,
     mut request: ConnectNodeRequest,
+    settings: JoinSettings,
     node_name: &str,
     token: &str,
 ) {
@@ -156,7 +187,7 @@ async fn run(
         password: request.password.take(),
         private_key: request.private_key.take(),
     };
-    let outcome = install(ctx, config, &login, &request, node_name, token).await;
+    let outcome = install(ctx, config, &login, &request, &settings, node_name, token).await;
     // The credentials have done their work after the second script. Dropping them here, rather
     // than at the end of the task, is what keeps the last half of this function free of them.
     drop(login);
@@ -204,6 +235,7 @@ async fn install(
     config: &Config,
     login: &SshLogin,
     request: &ConnectNodeRequest,
+    settings: &JoinSettings,
     node_name: &str,
     token: &str,
 ) -> Result<Uuid, InstallFailure> {
@@ -220,13 +252,20 @@ async fn install(
         step: "prepare",
         output: tail(&prepared),
     })?;
+    // Only a gateway-dialled node needs the gateway to know where it is; one that dials out
+    // is reachable from the first handshake and needs no open port.
+    let endpoint = if settings.attach.uses_tunnel() && settings.direction == DialDirection::GatewayDials {
+        Some((login.host.clone(), settings.listen_port.unwrap_or(request.wg_listen_port)))
+    } else {
+        None
+    };
     let answer = node_join_service::join_with_key(
         ctx,
         config,
         token,
         &public_key,
         node_name,
-        Some((login.host.clone(), request.wg_listen_port)),
+        endpoint,
         &request.egress_lock,
     )
     .await
@@ -234,7 +273,7 @@ async fn install(
         step: "join",
         output: tail(&error.message),
     })?;
-    let env = nb_env(&answer, request.wg_listen_port, &request.egress_lock);
+    let env = nb_env(&answer);
     must_run(
         ctx,
         login,
@@ -290,12 +329,8 @@ async fn must_run(
 ///
 /// `NB_NODE_TOKEN` is the node's own credential: it travels over SSH to the machine that will
 /// hold it, and it is never written anywhere on the control plane, which keeps only its hash.
-fn nb_env(
-    answer: &node_join_service::JoinAnswer,
-    listen_port: u16,
-    lock: &str,
-) -> BTreeMap<String, String> {
-    let compose = base64::engine::general_purpose::STANDARD.encode(node_join_service::compose_text());
+fn nb_env(answer: &node_join_service::JoinAnswer) -> BTreeMap<String, String> {
+    let engine = base64::engine::general_purpose::STANDARD;
     let mut env = BTreeMap::new();
     env.insert("NB_NODE_NAME".to_string(), answer.node_name.clone());
     env.insert("NB_OVERLAY_IP".to_string(), answer.overlay_ip.clone());
@@ -307,9 +342,21 @@ fn nb_env(
     env.insert("NB_NODE_TOKEN".to_string(), answer.node_token.clone());
     env.insert("NB_NODE_ID".to_string(), answer.node_id.to_string());
     env.insert("NB_ENVIRONMENT_ID".to_string(), answer.environment_id.to_string());
-    env.insert("NB_LISTEN_PORT".to_string(), listen_port.to_string());
-    env.insert("NB_EGRESS_LOCK".to_string(), lock.to_string());
-    env.insert("NB_COMPOSE_B64".to_string(), compose);
+    env.insert("NB_EGRESS_LOCK".to_string(), answer.egress_lock.clone());
+    // The four fields and the role, so the same apply half renders every install path.
+    env.insert("NB_ROLE".to_string(), answer.role.clone());
+    env.insert("NB_ATTACH".to_string(), answer.attach.clone());
+    env.insert("NB_DIAL_DIRECTION".to_string(), answer.dial_direction.clone());
+    env.insert("NB_SSH_PATH".to_string(), answer.ssh_path.clone());
+    env.insert("NB_GATEWAY_NAME".to_string(), answer.gateway_name.clone());
+    env.insert("NB_LISTEN_PORT".to_string(), answer.listen_port.map(|port| port.to_string()).unwrap_or_default());
+    env.insert("NB_LAN_ADDRESS".to_string(), answer.lan_address.clone().unwrap_or_default());
+    env.insert("NB_GATEWAY_LAN_IP".to_string(), answer.gateway_lan_ip.clone().unwrap_or_default());
+    env.insert(
+        "NB_WG_CONF_B64".to_string(),
+        answer.wireguard_config.as_deref().map(|text| engine.encode(text)).unwrap_or_default(),
+    );
+    env.insert("NB_COMPOSE_B64".to_string(), engine.encode(node_join_service::compose_text()));
     env
 }
 
