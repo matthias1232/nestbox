@@ -520,6 +520,10 @@ services:
     environment:
       NESTBOX_CONTROL_API: http://control-api:8000
       NESTBOX_ACCOUNTING_PROXY_PORT: "8099"
+      # A cluster member that does not take a TCP connection within 5 s is out
+      # and the next one is tried; the answer itself may still take
+      # NESTBOX_UPSTREAM_TIMEOUT (120 s), so a slow model is not cut off.
+      NESTBOX_CLUSTER_CONNECT_TIMEOUT: "5"
     volumes:
       - ./data/accounting-secrets:/run/accounting:ro
     ports:

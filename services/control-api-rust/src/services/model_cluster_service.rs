@@ -39,9 +39,14 @@ struct UpdateBody {
 }
 
 /// Where sandboxes reach a cluster: the proxy base plus `/c/<id>`.
+///
+/// The fallback is the compose service and its *container* port (8099, see
+/// `deploy/docker-compose.yml`); the old `18092` was the published host port of
+/// an earlier draft, which nothing listens on inside the network, so every
+/// cluster that relied on the fallback answered 502.
 fn endpoint_for(id: Uuid) -> String {
     let base = super::provider_service::accounting_proxy_url()
-        .unwrap_or_else(|| "http://accounting-proxy:18092".to_string());
+        .unwrap_or_else(|| "http://accounting-proxy:8099".to_string());
     format!("{}/c/{id}", base.trim_end_matches('/'))
 }
 
@@ -323,6 +328,10 @@ pub async fn remove_member(
 /// the function, where only one data center can exist anyway — and only for a
 /// missing function: a database error must surface, because a fallback would
 /// turn it into a misleading validation error.
+///
+/// Each member names its **node** as well as its install: the proxy writes the
+/// node into the request's accounting row, and the console reads a usage row by
+/// node name rather than by a UUID nobody recognises.
 pub async fn proxy_view(ctx: &ServiceContext, id: Uuid) -> Result<serde_json::Value, ApiError> {
     let environment = match store::environment_of(&ctx.pool, id).await {
         Ok(Some(environment)) => environment,
@@ -335,7 +344,30 @@ pub async fn proxy_view(ctx: &ServiceContext, id: Uuid) -> Result<serde_json::Va
         }
     };
     let mut scope = TenantScope::begin(&ctx.pool, environment).await.map_err(ApiError::from)?;
-    let value = store::proxy_view(&mut scope, id).await.map_err(ApiError::from)?;
+    let cluster = store::get(&mut scope, id)
+        .await
+        .map_err(ApiError::from)?
+        .ok_or_else(not_found)?;
     scope.commit().await.map_err(ApiError::from)?;
-    value.ok_or_else(not_found)
+    let members: Vec<serde_json::Value> = cluster
+        .members
+        .iter()
+        .map(|member| {
+            serde_json::json!({
+                "install_id": member.install_id,
+                "node": member.node,
+                "endpoint": member.endpoint,
+                "weight": member.weight,
+                // The same rule as `healthy_count`: the install is there and
+                // its provider profile answered the last probe.
+                "healthy": member.state == "installed" && member.provider_status == "reachable",
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({
+        "id": cluster.id,
+        "strategy": cluster.strategy.as_str(),
+        "model_key": cluster.model_key,
+        "members": members,
+    }))
 }

@@ -1039,8 +1039,22 @@ class RouterTest(unittest.TestCase):
         self.assertEqual(row["privacy_action"], "allowed")
 
 
-def _member(install: str, weight: int = 1, healthy: bool = True, endpoint: str = "http://x") -> dict:
-    return {"install_id": install, "endpoint": endpoint, "weight": weight, "healthy": healthy}
+def _member(
+    install: str,
+    weight: int = 1,
+    healthy: bool = True,
+    endpoint: str = "http://x",
+    node: str | None = None,
+) -> dict:
+    member = {
+        "install_id": install,
+        "endpoint": endpoint,
+        "weight": weight,
+        "healthy": healthy,
+    }
+    if node is not None:
+        member["node"] = node
+    return member
 
 
 class ChooseMemberTest(unittest.TestCase):
@@ -1098,54 +1112,453 @@ class ClusterViewTest(unittest.TestCase):
             self.assertEqual(proxy.cluster_view("cy")["id"], "cy")
 
 
-class _Echo(_Quiet):
+class _Member(_Quiet):
+    """A cluster member stand-in: records the path it got, answers a set status."""
+
     def do_POST(self) -> None:  # noqa: N802 - stdlib naming
         length = int(self.headers.get("content-length") or 0)
-        self.rfile.read(length)
-        data = json.dumps({"model": "m", "who": self.server.name}).encode()
-        self.send_response(200)
+        body = self.rfile.read(length) if length else b""
+        self.server.seen.append(  # type: ignore[attr-defined]
+            {"path": self.path, "body": body}
+        )
+        data = json.dumps({"served_by": self.server.name}).encode()  # type: ignore[attr-defined]
+        self.send_response(self.server.status)  # type: ignore[attr-defined]
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
-
-
-class ClusterFailoverTest(unittest.TestCase):
-    def test_a_dead_first_member_falls_over_to_the_next(self) -> None:
-        proxy._CLUSTERS.clear()
-        proxy._UNHEALTHY.clear()
-        good = ThreadingHTTPServer(("127.0.0.1", 0), _Echo)
-        good.name = "good"
-        threading.Thread(target=good.serve_forever, daemon=True).start()
-        dead = ThreadingHTTPServer(("127.0.0.1", 0), _Echo)
-        dead_port = dead.server_address[1]
-        dead.server_close()  # nothing listens there any more
-        view = {"id": "cz", "strategy": "failover", "model_key": "m", "members": [
-            _member("dead", endpoint=f"http://127.0.0.1:{dead_port}"),
-            _member("good", endpoint=f"http://127.0.0.1:{good.server_address[1]}"),
-        ]}
-        rows: list[dict] = []
-        front = ThreadingHTTPServer(("127.0.0.1", 0), proxy.Handler)
-        threading.Thread(target=front.serve_forever, daemon=True).start()
         try:
-            with mock.patch.object(proxy, "control_get", return_value=view), \
-                 mock.patch.object(proxy, "control_post", side_effect=lambda c, p, row: rows.append(row) or {}), \
-                 mock.patch.object(proxy, "inspect_request",
-                                   side_effect=lambda c, b, d: proxy.Outcome("allowed", None, b)):
-                conn = http.client.HTTPConnection("127.0.0.1", front.server_address[1], timeout=10)
-                body = json.dumps({"model": "m"})
-                conn.request("POST", "/c/cz/v1/chat/completions", body=body,
-                             headers={"Content-Type": "application/json"})
-                response = conn.getresponse()
-                data = json.loads(response.read())
-                self.assertEqual(response.status, 200)
-                self.assertEqual(data["who"], "good")
-                self.assertEqual(response.getheader("x-nestbox-cluster-member"), "good")
-                self.assertGreater(proxy._UNHEALTHY[("cz", "dead")], time.monotonic())
-            self.assertEqual(rows[-1]["detail"]["install_id"], "good")
-        finally:
-            front.shutdown()
-            good.shutdown()
+            self.wfile.write(data)
+        except OSError:
+            pass  # the proxy stopped reading a body it does not use
+
+
+def _closed_port() -> int:
+    """A port nothing listens on any more: a connection there is refused."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Quiet)
+    port = int(server.server_address[1])
+    server.server_close()
+    return port
+
+
+def _base(server: ThreadingHTTPServer) -> str:
+    return f"http://127.0.0.1:{server.server_address[1]}"
+
+
+AUTH = {"Authorization": f"Bearer {ACCOUNTING_TOKEN}"}
+
+
+class ClusterPathTest(unittest.TestCase):
+    """`/c/<id>` and the sandbox router to a cluster, end to end.
+
+    One proxy process, real member servers and a control API that answers with
+    a cluster view and a grant document. Every test names its own cluster id, so
+    the caches and the sit-out table cannot leak a previous test's state.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.saved = proxy.CONFIG
+        proxy.CONFIG = proxy.Config(
+            anthropic_upstream="",
+            openai_upstream="",
+            default_upstream="",
+            control_api="http://127.0.0.1:1",
+            accounting_token=ACCOUNTING_TOKEN,
+            sandbox="",
+            agent_instance=AGENT,
+            privacy_fail_closed=False,
+            port=0,
+            upstream_timeout=10.0,
+            control_timeout=5.0,
+            cluster_connect_timeout=2.0,
+        )
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), proxy.Handler)
+        cls.server.daemon_threads = True
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.server.shutdown()
+        cls.server.server_close()
+        proxy.CONFIG = cls.saved
+
+    def setUp(self) -> None:
+        proxy._CLUSTERS.clear()
+        proxy._ROUTES.clear()
+        proxy._UNHEALTHY.clear()
+        proxy._INFLIGHT.clear()
+        proxy._COUNTERS.clear()
+        self.view: dict | None = None
+        self.routes: dict = {"default": None, "models": []}
+        self.rows: list[dict] = []
+        self.getter = mock.patch.object(proxy, "control_get", side_effect=self._get)
+        self.poster = mock.patch.object(proxy, "control_post", side_effect=self._post)
+        self.getter.start()
+        self.poster.start()
+
+    def tearDown(self) -> None:
+        self.getter.stop()
+        self.poster.stop()
+
+    # -- the fake control API ----------------------------------------------
+
+    def _get(self, config: object, path: str) -> dict:
+        if path.startswith(proxy.CLUSTERS_PATH):
+            if self.view is None:
+                raise proxy.ControlError("no such cluster")
+            return self.view
+        if path.startswith(proxy.MODELS_PATH):
+            return self.routes
+        raise proxy.ControlError("unexpected path " + path)
+
+    def _post(self, config: object, path: str, payload: dict) -> dict:
+        if path == proxy.INSPECT_PATH:
+            return {"permitted": True, "action": "allowed"}
+        if path == proxy.ACCOUNT_PATH:
+            self.rows.append(payload)
+            return {}
+        if path == proxy.LIVE_PATH:
+            return {}
+        raise proxy.ControlError("unexpected path " + path)
+
+    # -- helpers -----------------------------------------------------------
+
+    def member(self, name: str, status: int = 200) -> ThreadingHTTPServer:
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _Member)
+        server.daemon_threads = True
+        server.name = name  # type: ignore[attr-defined]
+        server.status = status  # type: ignore[attr-defined]
+        server.seen = []  # type: ignore[attr-defined]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(_stop, server)
+        return server
+
+    def send(
+        self, path: str, payload: object, headers: dict[str, str] | None = None
+    ) -> tuple[int, dict[str, str], bytes]:
+        sent = {"Content-Type": "application/json"}
+        sent.update(headers if headers is not None else AUTH)
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+        connection.request("POST", path, body=json.dumps(payload).encode(), headers=sent)
+        response = connection.getresponse()
+        data = response.read()
+        result = (
+            response.status,
+            {name.lower(): value for name, value in response.getheaders()},
+            data,
+        )
+        connection.close()
+        return result
+
+    def cluster(
+        self,
+        cluster_id: str,
+        members: list[dict],
+        strategy: str = "failover",
+    ) -> dict:
+        self.view = {
+            "id": cluster_id,
+            "strategy": strategy,
+            "model_key": "dgx",
+            "members": members,
+        }
+        return self.view
+
+    def grant(self, cluster_id: str, model: str = "dgx", base: str | None = None) -> None:
+        """A grant whose model lives in a cluster, as the control API sends it."""
+        self.routes = {
+            "default": model,
+            "models": [
+                {
+                    "model_name": model,
+                    "upstream_base": base or f"http://accounting-proxy.invalid:18092/c/{cluster_id}",
+                    "cluster_id": cluster_id,
+                    "upstream_model": None,
+                    "authorization": None,
+                }
+            ],
+        }
+
+    def chat(self, model: str = "dgx") -> dict:
+        return {"model": model, "messages": [{"role": "user", "content": "hi"}]}
+
+    def wait_rows(self, count: int, settle: float = 0.2) -> list[dict]:
+        """Wait until `count` rows have landed, then let a possible extra one land.
+
+        A row is posted after the client has its answer (that is the design), so
+        reading the list right after a response proves nothing. The settle after
+        the count is what catches a second row, which is the defect this guards.
+        """
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and len(self.rows) < count:
+            time.sleep(0.01)
+        time.sleep(settle)
+        return self.rows
+
+    # -- step 1: the member base -------------------------------------------
+
+    def test_a_member_endpoint_with_v1_is_not_doubled(self) -> None:
+        bare = self.member("bare")
+        with_v1 = self.member("with-v1")
+        self.cluster(
+            "c-double",
+            [
+                _member("one", endpoint=_base(bare)),
+                _member("two", endpoint=_base(with_v1) + "/v1"),
+            ],
+            strategy="round_robin",
+        )
+        for _ in range(4):
+            status, _, _ = self.send("/c/c-double/v1/chat/completions", self.chat())
+            self.assertEqual(status, 200)
+        self.assertEqual(
+            [request["path"] for request in bare.seen],  # type: ignore[attr-defined]
+            ["/v1/chat/completions"] * 2,
+        )
+        self.assertEqual(
+            [request["path"] for request in with_v1.seen],  # type: ignore[attr-defined]
+            ["/v1/chat/completions"] * 2,
+            "a stored /v1 is not repeated",
+        )
+
+    def test_the_upstream_target_keeps_one_v1(self) -> None:
+        for base in ("http://h:8080", "http://h:8080/", "http://h:8080/v1", "http://h:8080/v1/"):
+            with self.subTest(base=base):
+                self.assertEqual(
+                    proxy.upstream_target(base, "/v1/chat/completions"),
+                    "/v1/chat/completions",
+                )
+        self.assertEqual(
+            proxy.upstream_target("http://h/c/abc", "/v1/chat/completions"),
+            "/c/abc/v1/chat/completions",
+        )
+
+    # -- step 2: the sandbox router dispatches in process ------------------
+
+    def test_a_sandbox_route_to_a_cluster_is_served_in_process(self) -> None:
+        member = self.member("dgx-1")
+        self.cluster("c-proc", [_member("install-a", endpoint=_base(member) + "/v1", node="dgx-1")])
+        # The grant's own URL is unresolvable on purpose: using it would be an
+        # HTTP hop to this proxy's address, which is exactly what must not happen.
+        self.grant("c-proc")
+        status, headers, _ = self.send("/s/sbx-0001/r/v1/chat/completions", self.chat())
+        self.assertEqual(status, 200)
+        self.assertEqual(headers[proxy.CLUSTER_MEMBER_HEADER], "install-a")
+        self.assertEqual(headers[proxy.CLUSTER_MEMBER_HEADER_LEGACY], "install-a")
+        self.assertEqual(
+            [request["path"] for request in member.seen],  # type: ignore[attr-defined]
+            ["/v1/chat/completions"],
+        )
+        self.assertEqual(len(self.wait_rows(1)), 1, "one request, one accounting row")
+        row = self.rows[0]
+        self.assertEqual(row["sandbox"], "sbx-0001", "the row names the sandbox")
+        self.assertEqual(row["detail"]["cluster_id"], "c-proc")
+        self.assertEqual(row["detail"]["install_id"], "install-a")
+        self.assertEqual(row["detail"]["node"], "dgx-1", "the row names the node")
+
+    def test_a_cluster_grant_is_recognised_by_its_endpoint_path(self) -> None:
+        member = self.member("fallback")
+        self.cluster("c-path", [_member("install-b", endpoint=_base(member))])
+        # A proxy newer than its control API: no marker, only the /c/<id> path.
+        base = f"http://127.0.0.1:{self.port}/c/c-path"
+        self.grant("c-path", base=base)
+        status, headers, _ = self.send("/s/sbx-0001/r/v1/chat/completions", self.chat())
+        self.assertEqual(status, 200)
+        self.assertEqual(headers[proxy.CLUSTER_MEMBER_HEADER], "install-b")
+        self.assertEqual(len(self.wait_rows(1)), 1)
+
+    def test_ten_requests_alternate_and_write_one_row_each(self) -> None:
+        first = self.member("first")
+        second = self.member("second")
+        installs = [
+            _member("install-1", endpoint=_base(first) + "/v1", node="dgx-1"),
+            _member("install-2", endpoint=_base(second) + "/v1", node="dgx-2"),
+        ]
+        self.cluster("c-ten", installs, strategy="round_robin")
+        self.grant("c-ten")
+        answered = []
+        for _ in range(10):
+            status, headers, _ = self.send("/s/sbx-0001/r/v1/chat/completions", self.chat())
+            self.assertEqual(status, 200)
+            answered.append(headers[proxy.CLUSTER_MEMBER_HEADER])
+        self.assertEqual(set(answered), {"install-1", "install-2"})
+        self.assertEqual(answered.count("install-1"), 5)
+        self.assertEqual(len(self.wait_rows(10)), 10, "one row per request, no more")
+
+    # -- step 3: failover --------------------------------------------------
+
+    def test_a_member_that_answers_500_is_not_retried(self) -> None:
+        first = self.member("first", status=500)
+        second = self.member("second")
+        self.cluster(
+            "c-500",
+            [
+                _member("install-1", endpoint=_base(first)),
+                _member("install-2", endpoint=_base(second)),
+            ],
+        )
+        status, headers, _ = self.send("/c/c-500/v1/chat/completions", self.chat())
+        self.assertEqual(status, 500, "500 is the member's answer, not a routing failure")
+        self.assertEqual(headers[proxy.CLUSTER_MEMBER_HEADER], "install-1")
+        self.assertEqual(second.seen, [])  # type: ignore[attr-defined]
+        self.assertEqual(self.wait_rows(1)[-1]["status"], 500)
+
+    def test_a_member_that_is_not_serving_is_replaced(self) -> None:
+        for status_code in (502, 503, 504):
+            with self.subTest(status=status_code):
+                proxy._CLUSTERS.clear()
+                proxy._UNHEALTHY.clear()
+                self.rows.clear()
+                first = self.member(f"first-{status_code}", status=status_code)
+                second = self.member(f"second-{status_code}")
+                cluster_id = f"c-{status_code}"
+                self.cluster(
+                    cluster_id,
+                    [
+                        _member("install-1", endpoint=_base(first)),
+                        _member("install-2", endpoint=_base(second)),
+                    ],
+                )
+                status, headers, _ = self.send(
+                    f"/c/{cluster_id}/v1/chat/completions", self.chat()
+                )
+                self.assertEqual(status, 200)
+                self.assertEqual(headers[proxy.CLUSTER_MEMBER_HEADER], "install-2")
+                self.assertEqual(len(first.seen), 1)  # type: ignore[attr-defined]
+                self.assertEqual(
+                    self.wait_rows(1)[-1]["detail"]["install_id"], "install-2"
+                )
+
+    def test_a_4xx_goes_straight_back(self) -> None:
+        first = self.member("limited", status=429)
+        second = self.member("spare")
+        self.cluster(
+            "c-429",
+            [
+                _member("install-1", endpoint=_base(first)),
+                _member("install-2", endpoint=_base(second)),
+            ],
+        )
+        status, headers, _ = self.send("/c/c-429/v1/chat/completions", self.chat())
+        self.assertEqual(status, 429)
+        self.assertEqual(headers[proxy.CLUSTER_MEMBER_HEADER], "install-1")
+        self.assertEqual(second.seen, [])  # type: ignore[attr-defined]
+
+    def test_two_dead_members_do_not_hide_the_third(self) -> None:
+        alive = self.member("alive")
+        self.cluster(
+            "c-three",
+            [
+                _member("dead-1", endpoint=f"http://127.0.0.1:{_closed_port()}"),
+                _member("dead-2", endpoint=f"http://127.0.0.1:{_closed_port()}"),
+                _member("alive", endpoint=_base(alive)),
+            ],
+        )
+        status, headers, _ = self.send("/c/c-three/v1/chat/completions", self.chat())
+        self.assertEqual(status, 200, "the third member is still tried")
+        self.assertEqual(headers[proxy.CLUSTER_MEMBER_HEADER], "alive")
+        self.assertGreater(proxy._UNHEALTHY[("c-three", "dead-1")], time.monotonic())
+        self.assertGreater(proxy._UNHEALTHY[("c-three", "dead-2")], time.monotonic())
+
+    # -- step 4: passive health -------------------------------------------
+
+    def test_a_member_that_sat_out_gets_one_trial_and_recovers(self) -> None:
+        member = self.member("back")
+        self.cluster("c-trial", [_member("install-a", endpoint=_base(member))])
+        proxy._UNHEALTHY[("c-trial", "install-a")] = time.monotonic() + 60
+        status, _, body = self.send("/c/c-trial/v1/chat/completions", self.chat())
+        self.assertEqual(status, 503, "a member that sits out is not tried")
+        self.assertIn("sits out", json.loads(body)["error"]["message"])
+        self.assertEqual(member.seen, [])  # type: ignore[attr-defined]
+
+        proxy._UNHEALTHY[("c-trial", "install-a")] = time.monotonic() - 1
+        status, headers, _ = self.send("/c/c-trial/v1/chat/completions", self.chat())
+        self.assertEqual(status, 200, "the trial recovers the member without a probe")
+        self.assertEqual(headers[proxy.CLUSTER_MEMBER_HEADER], "install-a")
+        self.assertNotIn(("c-trial", "install-a"), proxy._UNHEALTHY)
+
+    def test_round_robin_skips_a_member_that_sits_out(self) -> None:
+        view = {
+            "id": "c-rr",
+            "strategy": "round_robin",
+            "members": [_member("a"), _member("b")],
+        }
+        proxy._UNHEALTHY[("c-rr", "a")] = time.monotonic() + 60
+        usable = proxy._usable_view(view, set())
+        picks = {proxy.choose_member(usable, {}, {})["install_id"] for _ in range(4)}
+        self.assertEqual(picks, {"b"})
+
+    def test_one_member_takes_only_one_trial(self) -> None:
+        proxy._UNHEALTHY[("c-one", "a")] = time.monotonic() - 1
+        self.assertTrue(proxy._take_trial("c-one", "a"), "the first request is the trial")
+        self.assertFalse(proxy._take_trial("c-one", "a"), "the second waits for the next window")
+        proxy._mark_up("c-one", "a")
+        self.assertFalse(proxy._take_trial("c-one", "a"), "a recovered member needs no trial")
+
+    def test_all_members_down_is_a_503_that_names_them(self) -> None:
+        self.cluster(
+            "c-down",
+            [
+                _member("install-1", endpoint=f"http://127.0.0.1:{_closed_port()}", node="dgx-1"),
+                _member("install-2", endpoint=f"http://127.0.0.1:{_closed_port()}", node="dgx-2"),
+            ],
+        )
+        status, _, body = self.send("/c/c-down/v1/chat/completions", self.chat())
+        self.assertEqual(status, 503)
+        error = json.loads(body)["error"]
+        self.assertEqual(error["code"], "cluster.no_healthy_member")
+        self.assertIn("dgx-1", error["message"])
+        self.assertIn("dgx-2", error["message"])
+        self.assertIn("did not answer", error["message"])
+
+    def test_an_unknown_cluster_is_a_503(self) -> None:
+        self.view = None
+        status, _, body = self.send("/c/c-gone/v1/chat/completions", self.chat())
+        self.assertEqual(status, 503)
+        error = json.loads(body)["error"]
+        self.assertEqual(error["code"], "cluster.unavailable")
+        self.assertIn("c-gone", error["message"])
+
+    # -- step 6: the token gate -------------------------------------------
+
+    def test_the_cluster_path_needs_the_accounting_token(self) -> None:
+        member = self.member("guarded")
+        self.cluster("c-locked", [_member("install-a", endpoint=_base(member))])
+        for headers in (
+            {"Authorization": ""},
+            {"Authorization": "Bearer wrong"},
+            {"Authorization": "Bearer sbx-0001-own-token"},
+        ):
+            with self.subTest(headers=headers):
+                status, _, _ = self.send("/c/c-locked/v1/chat/completions", self.chat(), headers)
+                self.assertEqual(status, 403)
+        self.assertEqual(member.seen, [])  # type: ignore[attr-defined]
+        status, _, _ = self.send("/c/c-locked/v1/chat/completions", self.chat())
+        self.assertEqual(status, 200)
+
+    def test_an_unset_token_closes_the_cluster_path(self) -> None:
+        saved = proxy.CONFIG
+        proxy.CONFIG = replace(saved, accounting_token="")
+        self.addCleanup(setattr, proxy, "CONFIG", saved)
+        self.assertFalse(proxy._accounting_token_ok("Bearer anything"))
+
+
+class ClusterConfigTest(unittest.TestCase):
+    def test_the_connect_timeout_is_five_seconds_by_default(self) -> None:
+        self.assertEqual(proxy.Config.from_env({}).cluster_connect_timeout, 5.0)
+        self.assertEqual(
+            proxy.Config.from_env({"NESTBOX_CLUSTER_CONNECT_TIMEOUT": "2"}).cluster_connect_timeout,
+            2.0,
+        )
+        self.assertEqual(proxy.Config.from_env({}).upstream_timeout, 120.0)
+
+
+def _stop(server: ThreadingHTTPServer) -> None:
+    server.shutdown()
+    server.server_close()
+
 class LiveUpstreamHandler(UpstreamHandler):
     """A provider that streams OpenAI-shaped deltas, as the broker sees them."""
 

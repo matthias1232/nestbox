@@ -36,6 +36,9 @@ the agent names one model. The router therefore picks the upstream and the
 credential from the grant named in the request body, instead of from the path
 family or the caller's headers. `GET /s/<sandbox>/r/v1/models` answers the
 granted list in the OpenAI shape, so an agent's model picker can ask for it.
+A grant that names a model cluster is served **in this process**: the member is
+picked here rather than by an HTTP call to this proxy's own address, so one
+request writes one accounting row and no container name has to resolve.
 
 Standard library only, for the same reason as `services/tool-images/mcp-hub`:
 this image has no package manager step, so a registry outage or a hijacked
@@ -45,6 +48,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -135,6 +139,10 @@ class Config:
     control_timeout: float
     # Off unless an operator turns it on: a live report carries text.
     live_events: bool = False
+    # How long a cluster member has to accept a TCP connection. Deliberately
+    # much shorter than `upstream_timeout`: a dead member must be skipped in
+    # seconds, while a slow answer may still take minutes (ADR 0065 amendment).
+    cluster_connect_timeout: float = 5.0
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> "Config":
@@ -163,6 +171,9 @@ class Config:
             control_timeout=float(source.get("NESTBOX_CONTROL_TIMEOUT", "5")),
             live_events=source.get("NESTBOX_LIVE_EVENTS", "0")
             in {"1", "true", "yes", "on"},
+            cluster_connect_timeout=float(
+                source.get("NESTBOX_CLUSTER_CONNECT_TIMEOUT", "5")
+            ),
         )
 
 
@@ -292,6 +303,23 @@ def upstream_for(config: Config, path: str, override: str | None) -> str:
     )
 
 
+def upstream_target(base: str, rest: str) -> str:
+    """The path a request takes at `base`: one `/v1`, never two.
+
+    An OpenAI-compatible server is configured either as `http://host:port` or as
+    `http://host:port/v1`, and both mean the same server. Every real install's
+    profile stores the `/v1` form, while this proxy appends the family's own
+    `/v1/chat/completions`, which produced `/v1/v1/chat/completions` and a 404
+    from the model server (ADR 0065 amendment). Both forms are normalised here,
+    so the grant, the cluster view and the provider profile may each say what
+    their source says.
+    """
+    prefix = urlsplit(base).path.rstrip("/")
+    if prefix.endswith("/v1"):
+        prefix = prefix[: -len("/v1")]
+    return prefix + (rest if rest.startswith("/") else "/" + rest)
+
+
 # -- the model router ------------------------------------------------------
 
 
@@ -309,6 +337,34 @@ def route_base(entry: dict[str, Any]) -> str:
             "the granted model has no usable upstream_base", "upstream.invalid"
         )
     return base
+
+
+def cluster_of_base(base: str) -> str | None:
+    """The cluster id when an upstream base ends in this proxy's cluster path.
+
+    A cluster's provider profile stores `…/c/<id>` as its endpoint (ADR 0065),
+    so the path alone is enough to recognise it. Pruning the path is exact here:
+    nothing else this proxy serves starts with `/c/`.
+    """
+    path = urlsplit(base).path.rstrip("/")
+    if not path.startswith("/c/"):
+        return None
+    candidate = path[len("/c/"):]
+    return candidate if _CLUSTER_SEGMENT.match(candidate) else None
+
+
+def cluster_of_grant(entry: dict[str, Any], base: str) -> str | None:
+    """The cluster a grant points at, or None for a plain upstream.
+
+    The control API names the cluster in the route entry, which is the form this
+    proxy prefers; the endpoint's `/c/<id>` path is the second form, so a proxy
+    that is newer than its control API still dispatches in process instead of
+    calling its own address over HTTP.
+    """
+    value = entry.get("cluster_id")
+    if isinstance(value, str) and _CLUSTER_SEGMENT.match(value.strip()):
+        return value.strip()
+    return cluster_of_base(base)
 
 
 def route_authorization(entry: dict[str, Any]) -> str | None:
@@ -818,15 +874,22 @@ def digest_of(body: bytes) -> str:
 # appended, already checked against `_CLUSTER_SEGMENT`.
 CLUSTERS_PATH = "/api/v1/internal/accounting/clusters/"
 CLUSTER_TTL = 10.0
-# How long a member that refused a connection is skipped.
+# How long a member that failed sits out before it gets its one trial.
 UNHEALTHY_FOR = 30.0
-CLUSTER_MEMBER_HEADER = "x-nestbox-cluster-member"
+# The member an answer came from: the documented header, and the older spelling
+# the console help text and the first acceptance script read.
+CLUSTER_MEMBER_HEADER = "x-nestbox-member"
+CLUSTER_MEMBER_HEADER_LEGACY = "x-nestbox-cluster-member"
+# A member answer that means "try the next one": nothing has been sent to the
+# client yet, and these three say the member is not serving, not that the model
+# refused. A 500 or a 4xx is the member's answer and goes straight back.
+RETRY_STATUSES = frozenset({502, 503, 504})
 
 _CLUSTER_SEGMENT = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 
 # `cluster_id -> (monotonic_fetch_time, view)`.
 _CLUSTERS: dict[str, tuple[float, dict[str, Any]]] = {}
-# `(cluster_id, install_id) -> monotonic time until which the member is skipped`.
+# `(cluster_id, install_id) -> monotonic time until which the member sits out`.
 _UNHEALTHY: dict[tuple[str, str], float] = {}
 # In-flight requests per install, and the round-robin counter per cluster.
 _INFLIGHT: dict[str, int] = {}
@@ -897,7 +960,11 @@ def choose_member(
 
 
 def _usable_view(view: dict[str, Any], skip: set[str]) -> dict[str, Any]:
-    """The view with recently failed members and `skip` marked unhealthy."""
+    """The view with sitting-out members and `skip` marked unhealthy.
+
+    A member whose sit-out has passed is healthy again: its next pick is the one
+    trial it gets, and no probe is needed to bring it back (ADR 0065 amendment).
+    """
     now = time.monotonic()
     cluster_id = str(view.get("id"))
     members = []
@@ -908,6 +975,76 @@ def _usable_view(view: dict[str, Any], skip: set[str]) -> dict[str, Any]:
         down = _UNHEALTHY.get((cluster_id, install), 0.0) > now or install in skip
         members.append({**member, "healthy": member.get("healthy") is True and not down})
     return {**view, "members": members}
+
+
+def _mark_down(cluster_id: str, install: str) -> None:
+    """Make a member sit out `UNHEALTHY_FOR`. The caller holds `_CLUSTER_LOCK`."""
+    _UNHEALTHY[(cluster_id, install)] = time.monotonic() + UNHEALTHY_FOR
+
+
+def _mark_up(cluster_id: str, install: str) -> None:
+    """Clear a member's sit-out: it answered. The caller holds `_CLUSTER_LOCK`."""
+    _UNHEALTHY.pop((cluster_id, install), None)
+
+
+def _take_trial(cluster_id: str, install: str) -> bool:
+    """Consume the one trial of a member whose sit-out has passed.
+
+    Re-arming the window here, before the attempt, is what makes it *one* trial:
+    ten concurrent requests must not all hammer a member that is still dead,
+    while a single answer clears the mark again (`_mark_up`). The caller holds
+    `_CLUSTER_LOCK`.
+    """
+    key = (cluster_id, install)
+    deadline = _UNHEALTHY.get(key)
+    if deadline is None or deadline > time.monotonic():
+        return False
+    _UNHEALTHY[key] = time.monotonic() + UNHEALTHY_FOR
+    return True
+
+
+def _member_labels(view: dict[str, Any], attempted: list[str]) -> list[str]:
+    """One label per member with the reason it did not answer.
+
+    A 503 that says only "no healthy member" is a dead end for whoever reads it,
+    so the sentence names each member and what the proxy knows about it. The
+    caller holds `_CLUSTER_LOCK`, because a label reads the sit-out window.
+    """
+    now = time.monotonic()
+    cluster_id = str(view.get("id"))
+    labels: list[str] = []
+    for member in view.get("members") or []:
+        if not isinstance(member, dict):
+            continue
+        install = str(member.get("install_id"))
+        node = member.get("node")
+        name = node if isinstance(node, str) and node else install
+        if install in attempted:
+            reason = "did not answer"
+        elif _UNHEALTHY.get((cluster_id, install), 0.0) > now:
+            reason = "sits out"
+        elif member.get("healthy") is not True:
+            reason = "is unhealthy"
+        else:
+            reason = "was not tried"
+        labels.append(f"{name} ({install}) {reason}")
+    return labels
+
+
+def _accounting_token_ok(header: str | None) -> bool:
+    """Whether a caller presented this proxy's own node token.
+
+    The token is `NESTBOX_ACCOUNTING_TOKEN`, the one the proxy itself presents to
+    the control API. An unset token closes the path instead of opening it: a
+    deployment that forgot the token must not publish every cluster.
+    """
+    expected = CONFIG.accounting_token
+    if not expected or not header:
+        return False
+    scheme, _, value = header.partition(" ")
+    if scheme.lower() != "bearer":
+        return False
+    return hmac.compare_digest(value.strip(), expected)
 
 
 class _MarkedResponse:
@@ -923,13 +1060,15 @@ class _MarkedResponse:
         return self._response.getheader(name, default)
 
     def getheaders(self) -> list[tuple[str, str]]:
-        """All headers of the wrapped response plus the member header."""
+        """All headers of the wrapped response plus the member headers."""
+        seen = {CLUSTER_MEMBER_HEADER, CLUSTER_MEMBER_HEADER_LEGACY}
         headers = [
-            (k, v)
-            for k, v in self._response.getheaders()
-            if k.lower() != CLUSTER_MEMBER_HEADER
+            (k, v) for k, v in self._response.getheaders() if k.lower() not in seen
         ]
         headers.append((CLUSTER_MEMBER_HEADER, self._install_id))
+        # The first acceptance script and the console help text read this name;
+        # both are kept until a console release stops reading it.
+        headers.append((CLUSTER_MEMBER_HEADER_LEGACY, self._install_id))
         return headers
 
     def read(self, *args: Any) -> bytes:
@@ -937,58 +1076,91 @@ class _MarkedResponse:
         return self._response.read(*args)
 
 
-def handle_cluster(handler: "Handler", started: float) -> None:
-    """Serve `/c/<cluster_id>/<rest>`: one healthy member answers.
+def cluster_live_ticker(
+    config: Config, sandbox: str, body: Any, cluster_id: str
+) -> LiveTicker | None:
+    """Announce a cluster request in the live view, once per request.
 
-    The request is inspected like any other, then sent to the member the
-    strategy picks. A connection error or timeout before any byte arrives marks
-    that member down for 30 s and the next one is tried once. The answer carries
-    `x-nestbox-cluster-member`, and the accounting row names the install.
+    Same rule as every other path: without a sandbox id this proxy learned from
+    an ingest answer there is nothing to attach the report to, so the request
+    stays silent. The destination names the cluster; the answering member is in
+    the answer and in the row, not in the caption the console shows.
     """
-    parts = urlsplit(handler.path)
-    segments = parts.path.split("/")
-    # ["", "c", "<id>", ...]
-    if len(segments) < 3 or not _CLUSTER_SEGMENT.match(segments[2]):
-        handler._send_json(
-            404, {"error": {"code": "cluster.not_found", "message": "no such cluster path"}}
-        )
-        return
-    cluster_id = segments[2]
-    rest = "/" + "/".join(segments[3:])
-    if parts.query:
-        rest += "?" + parts.query
-    config = CONFIG
-    sandbox_header = handler.headers.get("x-nestbox-sandbox") or ""
-    if _SANDBOX_SEGMENT.match(sandbox_header):
-        config = dataclasses.replace(config, sandbox=sandbox_header)
+    if not config.live_events:
+        return None
+    sandbox_id = known_sandbox_id(sandbox)
+    if sandbox_id is None:
+        return None
+    request_ref = uuid.uuid4().hex
+    send_live(
+        config,
+        live_payload(
+            request_ref,
+            sandbox_id,
+            started={
+                "model": model_of(None, body),
+                "host": f"cluster-{cluster_id}",
+                "account_kind": "gateway",
+                "user_text": user_text_of(body),
+            },
+        ),
+    )
+    return LiveTicker(config, sandbox_id, request_ref)
 
-    try:
-        body = handler._read_body()
-    except ValueError as exc:
-        handler._send_json(
-            413, {"error": {"code": "request.too_large", "message": str(exc)}}
-        )
-        return
-    try:
-        parsed_body: Any = json.loads(body) if body else None
-    except (ValueError, UnicodeDecodeError):
-        parsed_body = None
-    handler.path = rest
+
+def serve_cluster(
+    handler: "Handler",
+    started: float,
+    cluster_id: str,
+    rest: str,
+    body: bytes,
+    parsed_body: Any,
+    config: Config,
+    sandbox: str,
+) -> None:
+    """Serve one request through a cluster, inside this process.
+
+    Two callers reach this: `/c/<cluster_id>/…` (a caller holding the node
+    token) and the sandbox router, when the grant it picked names a cluster. The
+    second one used to be an HTTP request to this proxy's own address, which
+    failed whenever the proxy could not resolve its own container name, wrote a
+    second accounting row and lost the sandbox name on the way; now one request
+    writes exactly one row naming sandbox, install and node (ADR 0065 amendment).
+
+    Members are tried in strategy order, each once, until one answers. A member
+    that refuses the connection sits out for `UNHEALTHY_FOR` and then gets one
+    trial; a 502/503/504 sends the request on, a 500 or a 4xx does not. Nothing
+    is retried once a byte has gone to the client.
+    """
     dialect = dialect_of(rest)
     clean = urlsplit(rest).path
-
     view = cluster_view(cluster_id)
     if view is None:
         handler._send_json(
             503,
-            {"error": {"code": "cluster.unavailable", "message": "the cluster definition is unavailable"}},
+            {
+                "error": {
+                    "code": "cluster.unavailable",
+                    "message": f"cluster {cluster_id} is unknown or its definition is unavailable",
+                }
+            },
         )
         return
 
-    def row(status: int, usage: Any, model: Any, outcome_body: bytes, action: str,
-            detector: str | None, install_id: str | None) -> None:
+    attempted: list[str] = []
+
+    def row(
+        status: int,
+        usage: Any,
+        model: Any,
+        outcome_body: bytes,
+        action: str,
+        detector: str | None,
+        install_id: str | None,
+        node: str | None,
+    ) -> None:
         payload = {
-            "sandbox": config.sandbox,
+            "sandbox": sandbox,
             "agent_instance": config.agent_instance,
             "provider": dialect,
             "model": model,
@@ -1000,7 +1172,12 @@ def handle_cluster(handler: "Handler", started: float) -> None:
             "content_digest": digest_of(outcome_body),
             "privacy_action": action,
             "privacy_detector": detector,
-            "detail": {"cluster_id": cluster_id, "install_id": install_id},
+            "detail": {
+                "cluster_id": cluster_id,
+                "install_id": install_id,
+                "node": node,
+                "attempted": list(attempted),
+            },
         }
         try:
             control_post(config, ACCOUNT_PATH, payload)
@@ -1016,7 +1193,7 @@ def handle_cluster(handler: "Handler", started: float) -> None:
                        "message": "the content was refused by the privacy policy",
                        "detector": exc.detector}},
         )
-        row(403, None, None, body, "blocked", exc.detector, None)
+        row(403, None, None, body, "blocked", exc.detector, None, None)
         return
     except ControlError:
         handler._send_json(
@@ -1024,61 +1201,175 @@ def handle_cluster(handler: "Handler", started: float) -> None:
             {"error": {"code": "privacy.unavailable",
                        "message": "content inspection is unavailable and fail-closed is on"}},
         )
-        row(503, None, None, body, "not_inspected", None, None)
+        row(503, None, None, body, "not_inspected", None, None, None)
         return
 
     streaming = wants_stream(parsed_body, rest)
-    tried: set[str] = set()
-    for _attempt in range(2):
+    live = cluster_live_ticker(config, sandbox, parsed_body, cluster_id)
+    while True:
         with _CLUSTER_LOCK:
-            member = choose_member(_usable_view(view, tried), _INFLIGHT, _COUNTERS)
-            if member is not None:
-                install_id = str(member.get("install_id"))
-                _INFLIGHT[install_id] = _INFLIGHT.get(install_id, 0) + 1
-        if member is None:
-            break
-        tried.add(install_id)
+            member = choose_member(
+                _usable_view(view, set(attempted)), _INFLIGHT, _COUNTERS
+            )
+            if member is None:
+                break
+            install_id = str(member.get("install_id"))
+            _INFLIGHT[install_id] = _INFLIGHT.get(install_id, 0) + 1
+            trial = _take_trial(cluster_id, install_id)
+        attempted.append(install_id)
+        raw_node = member.get("node")
+        node = raw_node if isinstance(raw_node, str) and raw_node else None
+        if trial:
+            print(
+                f"cluster {cluster_id}: trial of {node or install_id} after its sit-out",
+                flush=True,
+            )
         connection = None
         try:
+            # 1. Connect. The short timeout belongs here and only here: a member
+            # that does not take a TCP connection in five seconds is out, while
+            # an answer that is slow to arrive may take the upstream timeout.
             try:
-                base = urlsplit(str(member["endpoint"]))
+                base = urlsplit(str(member.get("endpoint") or ""))
                 if base.scheme not in {"http", "https"} or not base.hostname:
-                    raise ValueError("bad member endpoint")
+                    raise ValueError("a member has no usable endpoint")
                 cls = HTTPSConnection if base.scheme == "https" else HTTPConnection
-                connection = cls(base.hostname, base.port, timeout=config.upstream_timeout)
-                target = (base.path.rstrip("/") or "") + rest
+                connection = cls(
+                    base.hostname, base.port, timeout=config.cluster_connect_timeout
+                )
+                connection.connect()
+            except (OSError, ValueError):
+                if connection is not None:
+                    connection.close()
+                with _CLUSTER_LOCK:
+                    _mark_down(cluster_id, install_id)
+                continue
+            if connection.sock is not None:
+                connection.sock.settimeout(config.upstream_timeout)
+            # 2. Send and read the status line. This is past the connect, so it
+            # is not a connect error: a member that breaks off here may already
+            # hold the request, and a retry could run the completion twice.
+            try:
                 connection.request(
                     handler.command,
-                    target,
+                    upstream_target(str(member["endpoint"]), rest),
                     body=outcome.body if outcome.body else None,
                     headers=handler._upstream_headers(outcome.body),
                 )
                 response = connection.getresponse()
             except (OSError, ValueError):
-                if connection is not None:
-                    connection.close()
+                connection.close()
                 with _CLUSTER_LOCK:
-                    _UNHEALTHY[(cluster_id, install_id)] = time.monotonic() + UNHEALTHY_FOR
+                    _mark_down(cluster_id, install_id)
+                handler._send_json(
+                    502,
+                    {
+                        "error": {
+                            "code": "cluster.member_failed",
+                            "message": f"the member {node or install_id} broke off the request",
+                        }
+                    },
+                )
+                row(502, None, None, outcome.body, outcome.action, outcome.detector,
+                    install_id, node)
+                if live is not None:
+                    live.finish()
+                return
+            # 3. Nothing has gone to the client yet, so a "not serving" answer
+            # may be retried on the next member. Every other status is relayed.
+            if response.status in RETRY_STATUSES:
+                response.close()
+                connection.close()
+                with _CLUSTER_LOCK:
+                    _mark_down(cluster_id, install_id)
                 continue
+            with _CLUSTER_LOCK:
+                _mark_up(cluster_id, install_id)
             try:
                 status, usage, model = handler._relay(
-                    _MarkedResponse(response, install_id), streaming
+                    _MarkedResponse(response, install_id), streaming, live
                 )
             finally:
                 connection.close()
             row(status, usage, model or model_of(None, parsed_body), outcome.body,
-                outcome.action, outcome.detector, install_id)
+                outcome.action, outcome.detector, install_id, node)
             return
         finally:
             with _CLUSTER_LOCK:
                 _INFLIGHT[install_id] = max(0, _INFLIGHT.get(install_id, 1) - 1)
 
+    if live is not None:
+        live.finish()
+    with _CLUSTER_LOCK:
+        labels = _member_labels(view, attempted)
+    if labels:
+        message = f"no member of cluster {cluster_id} answered: " + ", ".join(labels)
+    else:
+        message = f"cluster {cluster_id} has no member to answer"
     handler._send_json(
         503,
-        {"error": {"code": "cluster.no_healthy_member",
-                   "message": "no healthy member answered"}},
+        {"error": {"code": "cluster.no_healthy_member", "message": message}},
     )
-    row(503, None, None, outcome.body, outcome.action, outcome.detector, None)
+    row(503, None, None, outcome.body, outcome.action, outcome.detector,
+        attempted[-1] if attempted else None, None)
+
+
+def handle_cluster(handler: "Handler", started: float) -> None:
+    """Serve `/c/<cluster_id>/<rest>` for a caller holding the node token.
+
+    The path is a cluster's published endpoint (ADR 0065), and it is not open: a
+    grant is the whole permission (ADR 0057), so a caller has to prove it belongs
+    to this appliance with `NESTBOX_ACCOUNTING_TOKEN`. A sandbox never needs
+    this path — its router dispatch runs in process — so the token can stay a
+    node secret and never reach an agent.
+    """
+    parts = urlsplit(handler.path)
+    segments = parts.path.split("/")
+    # ["", "c", "<id>", ...]
+    if len(segments) < 3 or not _CLUSTER_SEGMENT.match(segments[2]):
+        handler._send_json(
+            404, {"error": {"code": "cluster.not_found", "message": "no such cluster path"}}
+        )
+        return
+    if not _accounting_token_ok(handler.headers.get("authorization")):
+        handler._send_json(
+            403,
+            {
+                "error": {
+                    "code": "cluster.forbidden",
+                    "message": "the cluster path needs the accounting token",
+                }
+            },
+        )
+        return
+    cluster_id = segments[2]
+    rest = "/" + "/".join(segments[3:])
+    if parts.query:
+        rest += "?" + parts.query
+    config = CONFIG
+    sandbox = config.sandbox
+    sandbox_header = handler.headers.get("x-nestbox-sandbox") or ""
+    if _SANDBOX_SEGMENT.match(sandbox_header):
+        sandbox = sandbox_header
+        config = dataclasses.replace(config, sandbox=sandbox)
+
+    try:
+        body = handler._read_body()
+    except ValueError as exc:
+        handler._send_json(
+            413, {"error": {"code": "request.too_large", "message": str(exc)}}
+        )
+        return
+    try:
+        parsed_body: Any = json.loads(body) if body else None
+    except (ValueError, UnicodeDecodeError):
+        parsed_body = None
+    handler.path = rest
+    serve_cluster(
+        handler, started, cluster_id, rest, body, parsed_body, config, sandbox
+    )
+
+
 # -- live reports ----------------------------------------------------------
 #
 # The console shows a request while it is still running: what the agent asked,
@@ -1542,7 +1833,8 @@ class Handler(BaseHTTPRequestHandler):
             self.path = rest
             clean = urlsplit(self.path).path
 
-        # `/c/<cluster_id>/…`: a model cluster; a healthy member answers.
+        # `/c/<cluster_id>/…`: a model cluster's published endpoint, for a caller
+        # holding the node token; a healthy member answers.
         if identity is None and clean.startswith("/c/"):
             handle_cluster(self, started)
             return
@@ -1588,6 +1880,16 @@ class Handler(BaseHTTPRequestHandler):
                 # are inspected are the bytes that are forwarded.
                 body = _dump(routed_body)
             parsed_body = routed_body
+            cluster_id = cluster_of_grant(entry, base)
+            if cluster_id is not None:
+                # A granted model that is a cluster is served right here: no
+                # HTTP call to this proxy's own address, one accounting row
+                # naming the sandbox, and no container name to resolve.
+                serve_cluster(
+                    self, started, cluster_id, self.path, body, parsed_body,
+                    config, config.sandbox,
+                )
+                return
         else:
             try:
                 base = upstream_for(
@@ -1740,9 +2042,8 @@ class Handler(BaseHTTPRequestHandler):
         config = CONFIG
         parts = urlsplit(base)
         path = urlsplit(self.path)
-        target = (parts.path.rstrip("/") or "") + path.path
-        if path.query:
-            target += "?" + path.query
+        rest = path.path + (f"?{path.query}" if path.query else "")
+        target = upstream_target(base, rest)
 
         connection = None
         try:

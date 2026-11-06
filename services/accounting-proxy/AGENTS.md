@@ -74,14 +74,29 @@ and every model request gets `404 model_not_granted`.
 
 **Model clusters.** `/c/<cluster_id>/<rest>` forwards to one healthy member of a
 cluster. `cluster_view` fetches `GET /api/v1/internal/accounting/clusters/<id>`
-(`{"id","strategy","model_key","members":[{"install_id","endpoint","weight","healthy"}]}`),
-cached 10 s with a stale fallback; none at all is `503 cluster.unavailable`.
+(`{"id","strategy","model_key","members":[{"install_id","node","endpoint","weight","healthy"}]}`),
+cached 10 s with a stale fallback; none at all is `503 cluster.unavailable`. The
+path needs `Authorization: Bearer $NESTBOX_ACCOUNTING_TOKEN` (403
+`cluster.forbidden` otherwise, and with no token configured it is closed), because
+a grant is the whole permission (ADR 0057). A **sandbox route to a cluster never
+takes this path**: `/s/<sandbox>/r/…` hands the inspected request to
+`serve_cluster` in the same process, so one request writes one row (sandbox,
+install, node) and no container name has to resolve.
+
 `choose_member` picks by strategy: `round_robin` (weighted, counter per cluster),
-`least_loaded` (fewest in-flight here), `failover` (first healthy). A connection
-error or timeout before any byte marks the member down for 30 s and the next is
-tried once. The answer carries `x-nestbox-cluster-member: <install_id>`; the
-accounting row's `detail` holds `{"cluster_id","install_id"}`. Content inspection
-runs as on every other path.
+`least_loaded` (fewest in-flight requests *in this process*), `failover` (first
+healthy). A request tries members in strategy order, each once: a refused
+connection and a 502/503/504 answer move on to the next member while nothing has
+been sent to the client, a 500 or a 4xx goes straight back, and nothing is retried
+after the first relayed byte. The connect timeout is
+`NESTBOX_CLUSTER_CONNECT_TIMEOUT` (5 s); the answer may then take
+`NESTBOX_UPSTREAM_TIMEOUT`. A member that failed sits out 30 s, then gets one
+trial and recovers without a probe. All down is `503 cluster.no_healthy_member`
+with a sentence naming every member. `upstream_target` keeps exactly one `/v1`.
+The answer carries `x-nestbox-member: <install_id>` (and the older
+`x-nestbox-cluster-member`); the accounting row's `detail` holds
+`{"cluster_id","install_id","node","attempted"}`. Content inspection runs as on
+every other path.
 
 The forwarded request carries the client's headers, minus hop-by-hop headers,
 `Host`, `Content-Length` (recomputed) and `X-Nestbox-Upstream` (ours, not the
@@ -102,6 +117,7 @@ bytes, unless inspection rewrote it.
 | `NESTBOX_PRIVACY_FAIL_CLOSED` | `0` | `1` = refuse when inspection is unavailable |
 | `NESTBOX_ACCOUNTING_PROXY_PORT` | `8099` | listen port |
 | `NESTBOX_UPSTREAM_TIMEOUT` | `120` | seconds for the upstream call |
+| `NESTBOX_CLUSTER_CONNECT_TIMEOUT` | `5` | seconds a cluster member has to accept the connection |
 | `NESTBOX_CONTROL_TIMEOUT` | `5` | seconds for one control API call |
 | `NESTBOX_LIVE_EVENTS` | `0` | `1` = report requests live (see “Live events”); needs a known sandbox id |
 
