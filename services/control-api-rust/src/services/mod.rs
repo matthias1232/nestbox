@@ -73,6 +73,7 @@ pub mod telemetry_service;
 pub mod template_service;
 pub mod tenancy_service;
 pub mod terminal_service;
+pub mod topology_service;
 pub mod tour_service;
 pub mod traffic_service;
 pub mod user_service;

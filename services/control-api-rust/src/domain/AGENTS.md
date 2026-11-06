@@ -61,6 +61,7 @@ microseconds is that it has none.
 | `geography.rs` | Reading a country, an AS number, and an owner out of an RDAP record; pure |
 | `pack_access.rs` | A pack's words for its ports and SSH line, joined with what the runner reports is open; pure. `ForwardState` carries the SSH door's host key fingerprint when the runner reported it, and `SSH_LIMITS` says SFTP works while local forwards do not |
 | `stack_topology.rs` | The stack diagram in nine layers, arranged from facts; the status vocabulary |
+| `topology.rs` | The network layer of the topology (G10): gateways, tunnel edges with state/handshake/rx/tx/direction, LAN edges, node roles and client peers, built purely from `GatewayFacts`/`TunnelFacts`/`ClientPeer`; a hub sorts first, a machine that runs a gateway is one card, and the order is stable so two answers over the same rows are identical |
 | `mcp.rs` | MCP server definition, sandbox attachment, tool call, JSON-RPC recognition |
 | `media.rs` | Media kind, target, the sandbox-over-environment rule, the allow-list refusal |
 | `agent_config.rs` | The startup files an agent gets (`settings.json`, `opencode.json`), the gateway environment, and the model-router base URLs; a granted model list beats a single profile model |

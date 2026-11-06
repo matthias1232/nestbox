@@ -56,5 +56,6 @@ pub mod ssh_access;
 pub mod stack_topology;
 pub mod telemetry;
 pub mod tenancy;
+pub mod topology;
 
 pub use pagination::{Cursor, ListParams, Page, SortDirection};

@@ -31,6 +31,14 @@ export function topology(live) {
   return request(`topology${live ? query({ live }) : ''}`);
 }
 
+// The network layer (G10): the gateways of this data center, their tunnels with state,
+// handshake and bytes, the nodes in their LANs, and the personal client profiles. Its own
+// read rather than an option on `topology(live)`: it has its own node ids and kinds, so
+// merging it into the cluster graph would mix two id spaces in one picture.
+export function networkTopology() {
+  return request(`topology${query({ layer: 'network' })}`);
+}
+
 // The settings document of the supervisor that watches one sandbox.
 export function supervisorSettings(sandboxId) {
   return request(`sandboxes/${sandboxId}/settings`);
