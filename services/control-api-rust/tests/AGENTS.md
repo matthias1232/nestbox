@@ -36,7 +36,7 @@ Two different jobs:
 | `recipes.rs` | The builder against a database: drafts, revisions, build outcome, instantiate, capacity |
 | `policy_decider.rs` | The egress check end to end: allow/deny/audit, windows, the compiled hash, the deployment comparison, the node token, and the scoped lookup under the application role (skips without `TEST_DATABASE_URL`) |
 | `metrics.rs` | Sample ingest, the hour/day/week reads, rollup idempotency, partition retention, the process table and the inventory snapshot against a database |
-| `telemetry_ingest.rs` | The proxy batch against a database: node token fail-closed, network/dns rows, redacted bodies, MCP calls, the batch cap, tenant scope, and that a batch cannot name a sandbox on another node (OP A13) (`feat/proxy-telemetry`) |
+| `telemetry_ingest.rs` | The internal ingest the proxy and broker call against a database: node token fail-closed, network/dns rows, redacted bodies, MCP calls, the batch cap, tenant scope, a batch that names a sandbox on another node, a bound node's batch that names no sandbox in another data center, and a node's refusal and live chat report for a sandbox it does not host (OP A13) (`feat/proxy-telemetry`) |
 | `traffic.rs` | The traffic log: rows, aggregates, the map, and the scoped reads |
 | `node_ops.rs` | Node summary and drain against a database (B07; written, run by the coordinator) |
 | `permissions.rs` | Roles per scope: a viewer added to the data center is listed as direct, the last admin cannot be removed (B12) |

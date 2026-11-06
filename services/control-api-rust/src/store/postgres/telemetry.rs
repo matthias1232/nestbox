@@ -123,23 +123,30 @@ pub async fn insert_batch(
 ///
 /// `token_ref` is a locator (`file://…`), never a value: the token itself lives
 /// in a 0600 file on both sides (ADR 0005).
+///
+/// `environment_id` is `None` for the appliance's own node, which holds no
+/// tenant and reports for every data center it serves. A node that joined with
+/// an environment is bound to it, and the ingest path refuses a batch that
+/// names another one.
 pub struct NodeIdentity {
     pub id: Uuid,
     pub name: String,
     pub token_ref: Option<String>,
+    pub environment_id: Option<Uuid>,
 }
 
 /// Look a node up by name or id, for the ingest path.
 ///
-/// `nodes` are global rows without an environment, so this query is not
-/// tenant-scoped. It runs on the admin pool for the same reason ingest does: a
-/// node reports for the environments whose sandboxes it runs.
+/// `nodes` are global rows without a tenant scope, so this query is not
+/// scoped: it runs on the admin pool, as ingest does. The environment is read
+/// here because the ingest path has to know whether the sender is bound to a
+/// data center before it accepts a batch.
 pub async fn node_identity(
     pool: &sqlx::PgPool,
     reference: &str,
 ) -> Result<Option<NodeIdentity>, StoreError> {
     let row = sqlx::query(
-        "SELECT id, name, node_token_ref
+        "SELECT id, name, node_token_ref, environment_id
            FROM nodes
           WHERE name = $1 OR id::text = $1
           LIMIT 1",
@@ -155,6 +162,7 @@ pub async fn node_identity(
         id: row.try_get("id")?,
         name: row.try_get("name")?,
         token_ref: row.try_get("node_token_ref")?,
+        environment_id: row.try_get("environment_id")?,
     }))
 }
 

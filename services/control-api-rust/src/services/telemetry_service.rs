@@ -256,8 +256,25 @@ pub async fn ingest_batch(
     node_token: &str,
     batch: ProxyBatch,
 ) -> Result<BatchOutcome, ApiError> {
-    let node_id = authenticate_node(ctx, node_reference, node_token).await?;
+    let node = authenticate_node(ctx, node_reference, node_token).await?;
     check_batch_size(&batch)?;
+
+    // A node that belongs to a data center may only report for that data center,
+    // even when the batch names no sandbox at all. Without this, a node bound to
+    // tenant A could write flows, DNS answers and bodies into tenant B's timeline
+    // by setting `environment_id` in the body. The appliance's own node has no
+    // environment and keeps reporting for every data center it serves.
+    if let Some(bound) = node.environment_id
+        && bound != batch.environment_id
+    {
+        tracing::warn!(
+            environment = %batch.environment_id,
+            node = %node.id,
+            node_environment = %bound,
+            "telemetry batch refused: the node belongs to another environment"
+        );
+        return Err(ApiError::forbidden("telemetry.write"));
+    }
 
     if !store::environment_exists(&ctx.pool, batch.environment_id)
         .await
@@ -265,7 +282,7 @@ pub async fn ingest_batch(
     {
         return Err(ApiError::forbidden("telemetry.write"));
     }
-    ensure_known_sandboxes(ctx, &batch, node_id).await?;
+    ensure_known_sandboxes(ctx, &batch, node.id).await?;
 
     let now = Utc::now();
     let mut prepared = Vec::with_capacity(batch.traffic.len() + batch.dns.len());
@@ -536,12 +553,14 @@ pub fn check_batch_size(batch: &ProxyBatch) -> Result<(), ApiError> {
 /// Fail-closed at every branch: no header, no row, no locator, no token file, or
 /// a token file that does not match are all the same refusal. The comparison is
 /// over SHA-256 hashes with a constant-time equality, so a token cannot be
-/// guessed one byte at a time from response timing.
+/// guessed one byte at a time from response timing. The identity is returned
+/// whole, because the caller also has to know which data center the node is
+/// bound to (OP A13) and which machine it is, for the sandbox check.
 async fn authenticate_node(
     ctx: &ServiceContext,
     node_reference: &str,
     presented_token: &str,
-) -> Result<Uuid, ApiError> {
+) -> Result<store::NodeIdentity, ApiError> {
     let reference = node_reference.trim();
     let presented = presented_token.trim();
     let refused = || ApiError::unauthenticated("This endpoint requires a valid node token.");
@@ -571,7 +590,7 @@ async fn authenticate_node(
         return Err(refused());
     }
 
-    Ok(node.id)
+    Ok(node)
 }
 
 /// Every sandbox the batch names must belong to the batch's tenant and run on the node that
