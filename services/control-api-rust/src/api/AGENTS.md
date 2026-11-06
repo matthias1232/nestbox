@@ -145,9 +145,10 @@ so a console redraws instead of overwriting a change an agent made in between.
 `node_join.rs` (join tokens and the public join routes, node package, moves), `images.rs` (registry,
 assignments, matrix), `hosting.rs` (provider accounts, rented machines, cloud-init). The join routes and
 the invitation preview are public on purpose: the token in the path is the credential. A join token
-request may name its network gateway, attachment, direction, SSH path, role and LAN address; omitting
-all of them asks for the same token as before ADR 0072, and the join call reports the LAN address a
-script detected.
+request may name its network gateway, attachment, direction, SSH path, role, LAN address and egress
+lock; omitting all of them asks for the same token as before ADR 0072, and the join call reports the
+LAN address a script detected. The lock travels in the token, so the `join` route reads it from the
+token instead of hard-coding `strict` (N1); a gateway's token always reads `exit_local`.
 
 ## Workbox control routes
 

@@ -8,10 +8,12 @@ name: nestbox-gateway
 
 services:
   overlay-hub:
-    # The same image the appliance runs as its own hub, in the `gateway` role: it owns one
+    # The hub image the control plane named for this gateway, in the join answer: one explicit
+    # reference (a tag or a digest), never a floating `latest` of this file's own (N1). It is the
+    # same software the appliance runs as its own hub, in the `gateway` role: it owns one
     # WireGuard interface for the nodes of this gateway and forwards between it, the tunnel up to
     # the control plane and this machine's LAN. Host network is what lets it own that interface.
-    image: ${REGISTRY}/nestbox-overlay-hub:latest
+    image: ${HUB_IMAGE:?the join answer names the overlay-hub image}
     restart: unless-stopped
     network_mode: host
     cap_add:

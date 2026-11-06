@@ -71,11 +71,6 @@ NB_CONTROL_URL=$(field control_url)
 NB_NODE_TOKEN=$(field node_token)
 NB_NODE_ID=$(field node_id)
 NB_ENVIRONMENT_ID=$(field environment_id)
-# A control plane that has never heard of the lock answers without the field; a node that is not
-# told otherwise keeps the split tunnel it always had, so an old control plane still works.
-NB_EGRESS_LOCK=$(python3 -c 'import json,sys
-lock = json.load(sys.stdin).get("egress_lock") or "exit_local"
-print(lock if lock in ("strict", "exit_local") else "exit_local")' <<<"$ANSWER")
 # The four fields of ADR 0072. Each falls back to what a node did before they existed, so an
 # older control plane, or a token issued before the upgrade, installs exactly as it used to.
 NB_ROLE=$(opt role);                    NB_ROLE=${NB_ROLE:-sandbox}
@@ -83,6 +78,26 @@ NB_ATTACH=$(opt attach);                NB_ATTACH=${NB_ATTACH:-wireguard}
 NB_DIAL_DIRECTION=$(opt dial_direction); NB_DIAL_DIRECTION=${NB_DIAL_DIRECTION:-node_dials}
 NB_SSH_PATH=$(opt ssh_path);            NB_SSH_PATH=${NB_SSH_PATH:-via_gateway}
 NB_GATEWAY_NAME=$(opt gateway_name);    NB_GATEWAY_NAME=${NB_GATEWAY_NAME:-hub}
+# Where this node's traffic leaves. The choice travels in the token, so the wizard and the
+# installed node cannot disagree. A control plane that has never heard of the field answers
+# nothing; a node that is not told otherwise keeps the split tunnel it always had, so an old
+# control plane still works. A gateway is not a preference: its own uplink is where the nodes
+# behind it leave, so a full tunnel on it would send every one of them through the control
+# plane (ADR 0072; N1). The role is therefore read before the lock.
+if [ "$NB_ROLE" = gateway ]; then
+  NB_EGRESS_LOCK=exit_local
+else
+  NB_EGRESS_LOCK=$(python3 -c 'import json,sys
+lock = json.load(sys.stdin).get("egress_lock") or "exit_local"
+print(lock if lock in ("strict", "exit_local") else "exit_local")' <<<"$ANSWER")
+fi
+# The public half of this node's admin key. Exported like everything else, because the apply
+# half runs detached: the key step reads it from the environment and, without this line, it
+# found nothing and exited 0 doing nothing (regression since 7f12af7; N1).
+NB_ADMIN_PUBKEY=$(opt admin_public_key)
+# The overlay-hub image a gateway runs. The control plane names one reference, so the gateway
+# package carries no floating tag of its own; the gateway apply half refuses to run without it.
+NB_HUB_IMAGE=$(opt hub_image)
 NB_GATEWAY_LAN_IP=$(opt gateway_lan_ip)
 # The LANs the gateway fronts, comma separated for the gateway package's own rules. A node
 # ignores it; an older control plane answers nothing and the gateway keeps its tunnel-only case.

@@ -37,6 +37,10 @@ the only place those two facts are shown together.
   event); a node the hub has no peer for reads "no tunnel", never "up". The local
   host reads "local" in both the tunnel and the egress column, because it is this
   gateway and takes no tunnel to itself.
+- **The wizard asks where the traffic leaves, once, for every source.** The choice is the egress
+  lock of ADR 0058 and it travels in the join token (`egress_lock` on `POST /nodes/quick`), so the
+  machine is installed with the radio that was on screen (N1). A gateway's radios are disabled and
+  the review says "exit_local, always": a gateway is where the nodes behind it leave.
 - **The egress select never shows an unconfirmed choice.** A refused write leaves
   the control at the value the page knew and the error above the table; `strict`
   asks first, because it moves all of the node's traffic through this gateway.
@@ -96,7 +100,7 @@ the only place those two facts are shown together.
 | `NodesPage.jsx` | The table: name and key, kind, status, tunnel state, egress lock, container GPU, sandbox count, budget; fixed column widths (V25), a PROBE action per row for `NodeManage` roles and ADD NODE for admin; opens the drawer; keeps the tunnel list fresh (a 10 s poll plus the shared state stream's `node` event with `type: node_tunnel_changed` — no stream of its own) |
 | `NodeDrawer.jsx` | One node: facts, budget, probe and display rename (both `NodeManage`), its sandboxes |
 | `NodeWizard.jsx` | Add node wizard (admin): source (script, connect by IP, rent), site and name, role (sandbox, model, gateway), gateway (the site's first, else the hub), connection (WireGuard with the dial direction, or the gateway LAN), the source's machine detail, SSH path, optional model, review with the exact line and the rendered WireGuard profile; Finish makes one `POST /nodes/quick`. Afterwards it follows the job and proves the four join facts (token used, tunnel up or LAN reachable, runner healthy, hardware measured) from `GET /nodes/{id}/summary`, and offers `Accept node` while the node is `pending_validation` |
-| `nodeWizard.js` | Pure wizard logic: `steps`, `validate`, `bodyFor`, `reviewLines`, `wireguardProfile`, `joinCommand`, `gatewayChoices`, `defaultGatewayId`, `joinStatuses`, `progressStates`, and the site-scope storage; no JSX |
+| `nodeWizard.js` | Pure wizard logic: `steps`, `validate`, `bodyFor`, `reviewLines`, `wireguardProfile`, `joinCommand`, `gatewayChoices`, `defaultGatewayId`, `joinStatuses`, `progressStates`, `lockFor` (the egress lock; a gateway is always `exit_local`), and the site-scope storage; no JSX |
 | `nodeWizard.test.js` | Its rules, run with `node --test` |
 | `JobProgress.jsx` | A job's step ticks, last log line and optional join-command copy box; polls every 3 s plus live `job` events |
 | `DeleteNodeDialog.jsx` | Delete a node (`NodeManage`): loads the summary and offers to drain first (move or stop only) when it is not empty |

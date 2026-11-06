@@ -278,6 +278,10 @@ cat > /usr/local/bin/nestbox-node-lock <<'LOCK'
 # Written by the node's apply script; the sync timer runs it when the control plane asks for a
 # different value. It is a script and not a long-running service because it changes one file, one
 # route or one iptables rule — and a half-applied lock is worse than a visible failure.
+#
+# No lock cuts the way back into the machine: a connection that was opened from outside is
+# marked on the WAN and its replies are routed through the table that still knows the WAN. A
+# `strict` install therefore does not lose the SSH session that is installing it (N1).
 set -eu
 
 want="${1-}"
@@ -291,8 +295,67 @@ esac
 mkdir -p /etc/nestbox
 attach="$(cat /etc/nestbox/attach 2>/dev/null || echo wireguard)"
 
+# --- The WAN interface and the way back for connections opened from outside -------------------
+# The WAN interface the lock covers. Once a full tunnel is up the default route is the tunnel
+# itself, so the first non-tunnel answer is remembered and reused from then on.
+wan="$(ip route show default | awk '$1 == "default" && $5 != "nb0" {print $5; exit}')"
+if [ -n "$wan" ]; then
+  printf '%s\n' "$wan" > /etc/nestbox/wan
+else
+  wan="$(cat /etc/nestbox/wan 2>/dev/null || true)"
+fi
+
+# A full tunnel moves the default route into nb0, and the reply to a session that was opened
+# from outside (the SSH login that installs this node, an operator's shell) would follow it into
+# the tunnel and never reach the client. That is how a `strict` join used to strand the machine
+# it was installing (N1). So the connection is marked when it arrives on the WAN, the mark is
+# put back on every packet of it, and one routing rule sends marked packets through the table
+# that still knows the WAN. wg-quick's own rules sit further down the list, so they never see
+# these packets, and the tunnel's transport keeps its own mark.
+MARK=0x4e42
+MARK_RULE=100
+INBOUND_CHAIN=NB-INBOUND
+REPLY_CHAIN=NB-REPLY
+
+mark_inbound() {
+  [ -n "$wan" ] || return 0
+  command -v iptables >/dev/null 2>&1 || return 0
+  # Rebuilt every time: a changed WAN interface must not leave a rule that marks the wrong one.
+  iptables -t mangle -N "$INBOUND_CHAIN" 2>/dev/null || true
+  iptables -t mangle -F "$INBOUND_CHAIN"
+  iptables -t mangle -A "$INBOUND_CHAIN" -i "$wan" -m conntrack --ctstate NEW \
+    -j CONNMARK --set-mark "$MARK"
+  iptables -t mangle -A "$INBOUND_CHAIN" -i "$wan" -m connmark --mark "$MARK" \
+    -j CONNMARK --restore-mark
+  iptables -t mangle -N "$REPLY_CHAIN" 2>/dev/null || true
+  iptables -t mangle -F "$REPLY_CHAIN"
+  iptables -t mangle -A "$REPLY_CHAIN" -m connmark --mark "$MARK" -j CONNMARK --restore-mark
+  iptables -t mangle -C PREROUTING -j "$INBOUND_CHAIN" 2>/dev/null \
+    || iptables -t mangle -I PREROUTING 1 -j "$INBOUND_CHAIN"
+  # A reply is generated on this machine, not forwarded, so its mark is put back in OUTPUT: the
+  # kernel re-routes a packet whose mark changed, and the rule below then reads the WAN's table.
+  iptables -t mangle -C OUTPUT -j "$REPLY_CHAIN" 2>/dev/null \
+    || iptables -t mangle -I OUTPUT 1 -j "$REPLY_CHAIN"
+  ip rule show 2>/dev/null | grep -q "fwmark $MARK lookup main" \
+    || ip rule add fwmark "$MARK" lookup main priority "$MARK_RULE"
+}
+
+unmark_inbound() {
+  command -v iptables >/dev/null 2>&1 || return 0
+  iptables -t mangle -D PREROUTING -j "$INBOUND_CHAIN" 2>/dev/null || true
+  iptables -t mangle -D OUTPUT -j "$REPLY_CHAIN" 2>/dev/null || true
+  iptables -t mangle -F "$INBOUND_CHAIN" 2>/dev/null || true
+  iptables -t mangle -X "$INBOUND_CHAIN" 2>/dev/null || true
+  iptables -t mangle -F "$REPLY_CHAIN" 2>/dev/null || true
+  iptables -t mangle -X "$REPLY_CHAIN" 2>/dev/null || true
+  while ip rule del fwmark "$MARK" lookup main priority "$MARK_RULE" 2>/dev/null; do :; done
+}
+
 # --- LAN attach: the gateway is the way out, so its address is the lock -----------------------
 if [ "$attach" = lan ]; then
+  # No tunnel here, so no reply can be pulled into one. A node that changed its attachment
+  # keeps none of the marks a tunnel needed.
+  unmark_inbound
   gateway="$(cat /etc/nestbox/gateway-lan-ip 2>/dev/null || true)"
   [ -n "$gateway" ] || {
     echo "nestbox-node-lock: no gateway LAN address is known; cannot set the route." >&2
@@ -340,19 +403,13 @@ hub_ip="$(cat /etc/nestbox/hub-ip 2>/dev/null || echo 10.77.0.1)"
 # control plane, not the control plane alone.
 split_allowed="$(cat /etc/nestbox/split-allowed 2>/dev/null || echo "${hub_ip}/32")"
 
-# The WAN interface the kill switch covers. Once a full tunnel is up the default route is the
-# tunnel itself, so the first non-tunnel answer is remembered and reused from then on.
-wan="$(ip route show default | awk '$1 == "default" && $5 != "nb0" {print $5; exit}')"
-if [ -n "$wan" ]; then
-  printf '%s\n' "$wan" > /etc/nestbox/wan
-else
-  wan="$(cat /etc/nestbox/wan 2>/dev/null || true)"
-fi
-
 case "$want" in
   strict)
     # Full tunnel: everything leaves through the gateway. wg-quick installs the fwmark rules, so
     # its own packets to the gateway still go out of the WAN instead of back into the tunnel.
+    # The way back for connections opened from outside goes in first, so the very session that
+    # runs this keeps its answers while the default route moves (N1).
+    mark_inbound
     sed -i 's|^AllowedIPs = .*|AllowedIPs = 0.0.0.0/0|' "$conf"
     grep -q '^DNS' "$conf" || sed -i '/^\[Interface\]/a DNS = 1.1.1.1' "$conf"
     wg-quick down nb0 2>/dev/null || true; wg-quick up nb0
@@ -366,16 +423,22 @@ case "$want" in
           exit 1
         }
       fi
+      # A connection that came in from the WAN is answered, not killed: the mark it carries is
+      # the one thing this switch lets back out. Inserted above the REJECT on the first run.
+      iptables -C DOCKER-USER -m connmark --mark "$MARK" -j RETURN 2>/dev/null \
+        || iptables -I DOCKER-USER 1 -m connmark --mark "$MARK" -j RETURN
     else
       echo "nestbox-node-lock: no WAN interface found; the container kill switch is not in place" >&2
     fi
     ;;
   exit_local)
+    unmark_inbound
     sed -i "s|^AllowedIPs = .*|AllowedIPs = ${split_allowed}|" "$conf"
     sed -i '/^DNS = /d' "$conf"
     wg-quick down nb0 2>/dev/null || true; wg-quick up nb0
     if [ -n "$wan" ]; then
       iptables -D DOCKER-USER -o "$wan" -j REJECT 2>/dev/null || true
+      iptables -D DOCKER-USER -m connmark --mark "$MARK" -j RETURN 2>/dev/null || true
     fi
     ;;
 esac
@@ -479,14 +542,18 @@ import time
 import urllib.request
 
 attachment_path, directory, control, node_id = sys.argv[1:5]
-conf = "/etc/wireguard/nb0.conf"
-keyfile = "/etc/wireguard/nb0.key"
+# `/etc` on a node. `NB_MOVE_STATE_ROOT` moves that root into a throw-away directory: the test
+# in `node_join_service.rs` runs this very program without root and without touching a machine
+# (N1). On a node the variable is unset and every path below is what it always was.
+root = os.environ.get("NB_MOVE_STATE_ROOT", "")
+conf = root + "/etc/wireguard/nb0.conf"
+keyfile = root + "/etc/wireguard/nb0.key"
 env_path = os.path.join(directory, ".env")
-hub_file = "/etc/nestbox/hub-ip"
-split_file = "/etc/nestbox/split-allowed"
-marker = "/etc/nestbox/move-id"
-failed_marker = "/etc/nestbox/move-failed"
-backup_dir = "/etc/nestbox/move-backup"
+hub_file = root + "/etc/nestbox/hub-ip"
+split_file = root + "/etc/nestbox/split-allowed"
+marker = root + "/etc/nestbox/move-id"
+failed_marker = root + "/etc/nestbox/move-failed"
+backup_dir = root + "/etc/nestbox/move-backup"
 files = {
     "nb0.conf": conf,
     "nb0.key": keyfile,
@@ -516,6 +583,9 @@ def run(*command, **kwargs):
 
 
 def try_run(*command):
+    # One argument per word, like `run`: a caller that passed a list here made subprocess raise
+    # `TypeError`, which is not an `OSError`, so it escaped the guard and killed the rest of the
+    # move — no `applied` and no `failed` report ever reached the control plane (G11, N1).
     try:
         return subprocess.run(command, capture_output=True)
     except OSError:
@@ -593,7 +663,7 @@ def restore():
     subprocess.run(["wg-quick", "down", "nb0"], capture_output=True)
     if os.path.exists(conf):
         subprocess.run(["wg-quick", "up", "nb0"], capture_output=True)
-    try_run(["nestbox-node-lock", read("/etc/nestbox/egress-lock") or "strict"])
+    try_run("nestbox-node-lock", read(root + "/etc/nestbox/egress-lock") or "strict")
     shutil.rmtree(backup_dir, ignore_errors=True)
     for path in (marker, failed_marker):
         if os.path.exists(path):
@@ -666,7 +736,7 @@ def apply(move, move_id):
         return
     with open(marker, "w") as handle:
         handle.write(move_id + "\n")
-    try_run(["nestbox-node-lock", read("/etc/nestbox/egress-lock") or "strict"])
+    try_run("nestbox-node-lock", read(root + "/etc/nestbox/egress-lock") or "strict")
     report(move_id, "applied", public_key=public)
     log("tunnel is up on '%s'; waiting for the control plane to commit" % gateway.get("name"))
 

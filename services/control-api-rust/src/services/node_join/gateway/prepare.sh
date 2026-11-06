@@ -24,9 +24,10 @@ export DEBIAN_FRONTEND=noninteractive
 # and ping is not part of a minimal Debian: wireguard-tools alone does not bring them in on every
 # image. python3 edits `/etc/docker/daemon.json` for the registry, exactly as the node preparation
 # does, because a hand-written merge of that file is a way to lose somebody else's setting.
+# `passwd` brings useradd and `sudo` the sudoers check: the admin account below needs both.
 if command -v apt-get >/dev/null 2>&1; then
   apt-get update -qq
-  apt-get install -y -qq wireguard-tools iproute2 iptables iputils-ping python3 curl ca-certificates >/dev/null
+  apt-get install -y -qq wireguard-tools iproute2 iptables iputils-ping python3 curl ca-certificates passwd sudo >/dev/null
 else
   for tool in wg ip iptables ping python3 curl; do
     command -v "$tool" >/dev/null 2>&1 || { echo "Install '$tool' first; this installer knows apt only." >&2; exit 1; }
@@ -57,5 +58,36 @@ step "Making this gateway's WireGuard key"
 umask 077
 mkdir -p "$DIR/secrets" "$DIR/overlay" /etc/wireguard
 [ -s /etc/wireguard/nb0.key ] || wg genkey > /etc/wireguard/nb0.key
+
+step "Preparing the nestbox-admin account"
+# The same account a node gets, for the same reason: it is how an administrator — and this control
+# plane, when it jumps through the gateway to reach a node behind it — logs in. It is a key and no
+# password. Without it the join's key step fails on a gateway that everything else installed (N1).
+if ! id -u nestbox-admin >/dev/null 2>&1; then
+  command -v useradd >/dev/null 2>&1 || {
+    echo "prepare.sh needs useradd (package 'passwd') to make the nestbox-admin account." >&2
+    exit 1
+  }
+  useradd --create-home --shell /bin/bash --comment "Nestbox admin" nestbox-admin
+fi
+# A locked password, not a random one: `!` never matches, so only the key gets in.
+passwd -l nestbox-admin >/dev/null 2>&1 || usermod -p '!' nestbox-admin
+ADMIN_HOME=/home/nestbox-admin
+install -d -m 700 -o nestbox-admin -g nestbox-admin "$ADMIN_HOME/.ssh"
+if [ ! -e "$ADMIN_HOME/.ssh/authorized_keys" ]; then
+  : > "$ADMIN_HOME/.ssh/authorized_keys"
+fi
+chown -R nestbox-admin:nestbox-admin "$ADMIN_HOME/.ssh"
+chmod 600 "$ADMIN_HOME/.ssh/authorized_keys"
+# The one rule an operator needs when the control plane is unreachable: sudo without a password,
+# checked with visudo before it is trusted, and removed again if it does not parse.
+SUDOERS=/etc/sudoers.d/nestbox-admin
+printf '%s\n' 'nestbox-admin ALL=(ALL) NOPASSWD:ALL' > "$SUDOERS"
+chmod 440 "$SUDOERS"
+if command -v visudo >/dev/null 2>&1 && ! visudo -cf "$SUDOERS" >/dev/null 2>&1; then
+  rm -f "$SUDOERS"
+  echo "The sudoers rule for nestbox-admin did not parse; it was removed." >&2
+  exit 1
+fi
 
 echo "NESTBOX_PUBKEY=$(wg pubkey < /etc/wireguard/nb0.key)"

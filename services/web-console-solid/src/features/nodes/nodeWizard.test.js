@@ -176,6 +176,30 @@ test('a dialled node sends the port it listens on, for every source', () => {
   assert.equal(bodyFor(connect, true).source.ssh_password, '********');
 });
 
+test('the egress lock travels with every source, and a gateway exits locally', () => {
+  // The lock is a join fact now, not only a connect one: it goes into the token (N1).
+  const script = bodyFor(filled({ lock: 'exit_local' }));
+  assert.equal(script.egress_lock, 'exit_local');
+  const connect = filled({ source: 'connect', lock: 'strict' });
+  Object.assign(connect.connect, { address: '1.2.3.4', password: 'secret' });
+  assert.equal(bodyFor(connect).egress_lock, 'strict');
+  assert.equal(bodyFor(connect).source.egress_lock, 'strict');
+  // A gateway is always exit_local, whatever the radios say.
+  const gateway = bodyFor(filled({ role: 'gateway', lock: 'strict' }));
+  assert.equal(gateway.egress_lock, 'exit_local');
+  assert.equal(validate('connection', filled({ lock: 'nowhere' })), "Choose where this node's traffic leaves.");
+  assert.equal(validate('connection', filled({ lock: 'exit_local' })), null);
+});
+
+test('the review names the lock for a node and for a gateway', () => {
+  const names = { site: 'Berlin', gateways: GATEWAYS };
+  assert.ok(reviewLines(filled(), names).some((line) => line.includes('Egress lock: strict')));
+  assert.ok(reviewLines(filled({ lock: 'exit_local' }), names).some((line) => line.includes('exit locally')));
+  assert.ok(
+    reviewLines(filled({ role: 'gateway' }), names).some((line) => line.includes('Egress lock: exit_local, always')),
+  );
+});
+
 test('rent keeps numbers and an optional location, and carries no listen port', () => {
   const s = filled({ source: 'rent', modelKey: 'm', direction: 'gateway_dials' });
   Object.assign(s.rent, { accountId: 'a', hostType: 'cx32' });

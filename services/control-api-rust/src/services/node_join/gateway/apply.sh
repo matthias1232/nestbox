@@ -193,13 +193,19 @@ fi
 # with a wrong overlay address or hub address is far harder to debug than a script that refused to
 # start.
 for name in NB_NODE_NAME NB_OVERLAY_IP NB_HUB_PUBLIC_KEY NB_HUB_IP NB_REGISTRY \
-            NB_CONTROL_URL NB_NODE_TOKEN NB_NODE_ID NB_ENVIRONMENT_ID NB_COMPOSE_B64; do
+            NB_CONTROL_URL NB_NODE_TOKEN NB_NODE_ID NB_ENVIRONMENT_ID NB_COMPOSE_B64 \
+            NB_HUB_IMAGE; do
   eval "value=\${$name-}"
   [ -n "$value" ] || {
     echo "apply.sh: $name is not set. It comes from the join answer of the control plane." >&2
     exit 1
   }
 done
+
+# The image this gateway's overlay hub runs. The control plane names one explicit reference
+# (tag or digest), so this package carries no floating tag of its own: the same gateway comes up
+# on the same image tomorrow (N1).
+HUB_IMAGE=$NB_HUB_IMAGE
 
 # Which side dials decides the shape of this gateway's own tunnel to the control plane, exactly as
 # it does for every other node.
@@ -216,13 +222,16 @@ else
   }
 fi
 
-# The egress lock of the gateway itself. It decides where the gateway's own traffic leaves, and a
-# node with the strict lock behind it therefore leaves at the same place (ADR 0057, ADR 0072).
-EGRESS_LOCK=${NB_EGRESS_LOCK:-exit_local}
-case "$EGRESS_LOCK" in
-  strict|exit_local) ;;
-  *) echo "apply.sh: NB_EGRESS_LOCK must be 'strict' or 'exit_local', not '$EGRESS_LOCK'." >&2; exit 1 ;;
-esac
+# The egress lock of the gateway itself. A gateway always joins `exit_local` (N1). It is the
+# meeting point its nodes leave through, so a full tunnel on the gateway would send every one of
+# them through the control plane, and it would move the default route out from under the nodes'
+# own return path. A token that asks for anything else is refused here instead of being
+# installed and discovered on the first packet.
+EGRESS_LOCK=exit_local
+if [ "${NB_EGRESS_LOCK:-exit_local}" != exit_local ]; then
+  echo "apply.sh: a gateway always joins 'exit_local', not '${NB_EGRESS_LOCK}'. A full tunnel on a gateway would send every node behind it through the control plane." >&2
+  exit 1
+fi
 
 # The overlay this gateway hubs. The join answer carries the gateway's own address in it; the /24
 # follows from that address unless the control plane names one.
@@ -353,10 +362,13 @@ if [ "$CHANGED" = changed ]; then systemctl restart docker; sleep 3; fi
 
 step "Writing this gateway's files"
 printf '%s' "$NB_NODE_TOKEN" > "$DIR/secrets/node-token"
-chmod 644 "$DIR/secrets/node-token"
+# Root only: nothing in the gateway package reads this file but the host's own sync timer, which
+# runs as root. A gateway that could be read by another local account is a credential copied.
+chmod 600 "$DIR/secrets/node-token"
 chmod 755 "$DIR" "$DIR/secrets" "$DIR/overlay"
 {
   printf 'REGISTRY=%s\n' "$NB_REGISTRY"
+  printf 'HUB_IMAGE=%s\n' "$HUB_IMAGE"
   printf 'GATEWAY_DIR=%s\n' "$DIR"
   printf 'GATEWAY_OVERLAY_IP=%s\n' "$NB_OVERLAY_IP"
   printf 'GATEWAY_CIDR=%s\n' "$GATEWAY_CIDR"
@@ -388,7 +400,10 @@ cat > /usr/local/bin/nestbox-gateway-lock <<'LOCK'
 #   strict      the gateway is itself a full tunnel: everything it sends exits through the control
 #               plane, and the nodes behind it therefore leave there too.
 #   exit_local  the split tunnel: only the overlay goes through the control plane, everything else
-#               leaves at this machine. This is the default for a gateway.
+#               leaves at this machine. This is what a gateway always joins with: its own uplink is
+#               where the nodes behind it leave, so a full tunnel here would carry every one of
+#               them through the control plane (N1). The script still knows `strict` because an
+#               operator may set it by hand; the join never asks for it.
 #
 # There is no DOCKER-USER rule here, unlike on a node: a gateway runs no sandboxes, so there is no
 # container whose traffic could bypass the tunnel.

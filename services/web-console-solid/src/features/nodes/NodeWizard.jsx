@@ -23,6 +23,7 @@ import {
   ATTACHMENTS,
   DEFAULT_WG_PORT,
   DIRECTIONS,
+  LOCKS,
   NAME_LIMIT,
   ROLES,
   RUNNER_PORT,
@@ -349,6 +350,26 @@ export default function NodeWizard(props) {
                 </div>
               </Show>
             </Show>
+
+            <div class="form-grid" role="radiogroup" aria-label="Where this node's traffic leaves">
+              <For each={LOCKS}>
+                {(lock) => (
+                  <label class="draft-card" classList={{ selected: state().lock === lock.id }}>
+                    <input type="radio" name="wiz-lock" checked={state().lock === lock.id}
+                           disabled={state().role === 'gateway'}
+                           onChange={() => patch({ lock: lock.id })} />{' '}
+                    <strong>{lock.title}</strong>
+                    <p class="muted small">{lock.text}</p>
+                  </label>
+                )}
+              </For>
+            </div>
+            <Show when={state().role === 'gateway'}>
+              <p class="muted small">
+                A gateway always exits locally: it is the place the nodes behind it leave by, so a
+                tunnel of its own would carry all of them through the control plane.
+              </p>
+            </Show>
           </Show>
 
           <Show when={step() === 'details' && state().source === 'connect'}>
@@ -383,12 +404,6 @@ export default function NodeWizard(props) {
               </label>
             </Show>
             <p class="muted small">Used once to install the node, never stored.</p>
-            <div class="form-grid" role="radiogroup" aria-label="Traffic from this node">
-              <label class="draft-card"><input type="radio" name="wiz-lock" checked={state().connect.lock === 'strict'}
-                onChange={() => patchIn('connect', { lock: 'strict' })} /> Strict: everything goes through this gateway (recommended)</label>
-              <label class="draft-card"><input type="radio" name="wiz-lock" checked={state().connect.lock === 'exit_local'}
-                onChange={() => patchIn('connect', { lock: 'exit_local' })} /> Exit locally: decisions here, traffic leaves at the node</label>
-            </div>
           </Show>
 
           <Show when={step() === 'details' && state().source === 'rent'}>

@@ -184,6 +184,9 @@ pub async fn create(
         role: crate::domain::node::NodeRole::Gateway,
         listen_port: None,
         lan_address: None,
+        // A gateway is the place its nodes leave by; a full tunnel on it would carry every one
+        // of them through the control plane (N1).
+        lock: "exit_local".to_string(),
     };
     let token = match node_join_service::create_token_with(
         ctx,
@@ -803,13 +806,23 @@ async fn run_move(
             };
             let handshake = !target_missing && handshake_seen(&config, &record);
             let expired = Utc::now() > record.deadline;
-            match move_step(record.state, handshake, expired) {
+            // A target that is gone is undone at once. Otherwise the node's own report decides:
+            // `applied` commits, and a staged move that runs out of time is undone. The handshake
+            // above is written to the log and never the condition, because the control plane
+            // cannot see one at all when it cannot read the target gateway's dump (N1).
+            let step = if target_missing { MoveStep::Rollback } else { move_step(record.state, expired) };
+            match step {
                 MoveStep::Commit => {
+                    tracing::info!(
+                        job = %job_id,
+                        handshake,
+                        "the node reports the move applied; committing"
+                    );
                     commit_move(&ctx, &config, environment_id, job_id, node_id).await;
                     return;
                 }
                 MoveStep::Rollback => {
-                    let reason = rollback_reason(target_missing, record.state, handshake, expired);
+                    let reason = rollback_reason(target_missing, record.state, expired);
                     rollback_move(&ctx, &config, environment_id, job_id, node_id, reason).await;
                     return;
                 }
@@ -834,31 +847,31 @@ async fn run_move(
 }
 
 /// Which step a move is at, as a pure function so the order is testable without a database.
-fn move_step(state: NodeMoveState, handshake: bool, expired: bool) -> MoveStep {
+///
+/// The node's own report decides: `applied` is its account of a tunnel that came up and of a new
+/// gateway that answered its ping, and it is the only thing that commits. A handshake is the
+/// control plane's guess — it is not visible at all when the control plane cannot read the
+/// target's dump — so it is recorded, not relied on (G11; N1).
+fn move_step(state: NodeMoveState, expired: bool) -> MoveStep {
     match state {
         NodeMoveState::Committed | NodeMoveState::RolledBack => MoveStep::Wait,
         NodeMoveState::Failed => MoveStep::Rollback,
-        // The handshake is the proof the design asks for. `applied` is the node's own account
-        // of it, useful in the log but not the thing that decides.
-        NodeMoveState::Staged | NodeMoveState::Applied if handshake => MoveStep::Commit,
-        NodeMoveState::Staged | NodeMoveState::Applied if expired => MoveStep::Rollback,
-        NodeMoveState::Staged | NodeMoveState::Applied => MoveStep::Wait,
+        NodeMoveState::Applied => MoveStep::Commit,
+        NodeMoveState::Staged if expired => MoveStep::Rollback,
+        NodeMoveState::Staged => MoveStep::Wait,
     }
 }
 
 /// The sentence a rollback is logged with, naming the fact that stopped the move.
-fn rollback_reason(target_missing: bool, state: NodeMoveState, handshake: bool, expired: bool) -> &'static str {
+fn rollback_reason(target_missing: bool, state: NodeMoveState, expired: bool) -> &'static str {
     if target_missing {
         return "the target gateway no longer exists";
     }
     if state == NodeMoveState::Failed {
         return "the node could not apply the move";
     }
-    if !handshake && expired {
-        if state == NodeMoveState::Staged {
-            return "the node did not pick the move up before the staging deadline";
-        }
-        return "the new gateway did not report a handshake within two minutes";
+    if state == NodeMoveState::Staged && expired {
+        return "the node did not pick the move up before the staging deadline";
     }
     "the move was undone"
 }
@@ -1342,7 +1355,9 @@ async fn commit_move(
         "from_gateway": record.from_gateway_name,
         "to_gateway": record.to_gateway_name,
         "to_overlay_ip": record.to_overlay_ip,
-        "handshake": true,
+        // What the control plane acted on: the node's own `applied` report, not a handshake it
+        // may not have been able to see (N1).
+        "applied": true,
     });
     let _ = job_store::finish(&mut scope, job_id, Some(&result)).await;
     let _ = job_store::log(
@@ -1350,7 +1365,7 @@ async fn commit_move(
         job_id,
         "info",
         &format!(
-            "the new gateway answered; the node now belongs to '{}' at {}",
+            "the node reported the move applied; it now belongs to '{}' at {}",
             record.to_gateway_name, record.to_overlay_ip
         ),
     )
@@ -2819,36 +2834,33 @@ mod tests {
     }
 
     #[test]
-    fn no_handshake_within_two_minutes_rolls_back() {
-        assert_eq!(move_step(NodeMoveState::Staged, false, false), MoveStep::Wait);
-        assert_eq!(move_step(NodeMoveState::Applied, false, false), MoveStep::Wait);
+    fn only_the_nodes_own_applied_report_commits_a_move() {
+        // A staged move waits; `applied` commits; the deadline undoes a move the node never
+        // picked up. No handshake is in the signature: the control plane's own view is not the
+        // proof any more (N1).
+        assert_eq!(move_step(NodeMoveState::Staged, false), MoveStep::Wait);
         assert_eq!(
-            move_step(NodeMoveState::Applied, false, true),
-            MoveStep::Rollback,
-            "the deadline with no handshake is the failure the design names"
-        );
-        assert_eq!(
-            move_step(NodeMoveState::Staged, false, true),
-            MoveStep::Rollback,
-            "a node that never picked the move up rolls back too"
-        );
-        assert_eq!(
-            move_step(NodeMoveState::Applied, true, true),
+            move_step(NodeMoveState::Applied, false),
             MoveStep::Commit,
-            "a handshake before the deadline wins even if the tick is late"
+            "the node applied the move: that is the report the control plane acts on"
         );
         assert_eq!(
-            move_step(NodeMoveState::Staged, true, false),
+            move_step(NodeMoveState::Applied, true),
             MoveStep::Commit,
-            "the handshake, not the node's own report, is the proof"
+            "a report that arrives before the deadline is not undone by it"
         );
-        assert_eq!(move_step(NodeMoveState::Failed, false, false), MoveStep::Rollback);
-        assert_eq!(move_step(NodeMoveState::Committed, true, true), MoveStep::Wait);
-        assert_eq!(move_step(NodeMoveState::RolledBack, true, true), MoveStep::Wait);
+        assert_eq!(
+            move_step(NodeMoveState::Staged, true),
+            MoveStep::Rollback,
+            "a node that never picked the move up rolls back"
+        );
+        assert_eq!(move_step(NodeMoveState::Failed, false), MoveStep::Rollback);
+        assert_eq!(move_step(NodeMoveState::Committed, true), MoveStep::Wait);
+        assert_eq!(move_step(NodeMoveState::RolledBack, true), MoveStep::Wait);
     }
 
     #[test]
-    fn the_handshake_that_commits_is_the_new_keys_and_not_the_old_one() {
+    fn the_recorded_handshake_is_the_new_keys_and_not_the_old_one() {
         let dump = "iface\tprivate\t51820\toff\n\
                     NEWKEY\t(none)\t10.77.7.2:51820\t10.77.7.2/32\t1700000200\t10\t20\toff\n\
                     OLDKEY\t(none)\t(none)\t10.77.1.2/32\t1700000100\t1\t2\toff\n";
@@ -2928,19 +2940,15 @@ mod tests {
     #[test]
     fn a_rollback_says_which_fact_stopped_the_move() {
         assert_eq!(
-            rollback_reason(true, NodeMoveState::Staged, false, false),
+            rollback_reason(true, NodeMoveState::Staged, false),
             "the target gateway no longer exists"
         );
         assert_eq!(
-            rollback_reason(false, NodeMoveState::Failed, false, false),
+            rollback_reason(false, NodeMoveState::Failed, false),
             "the node could not apply the move"
         );
         assert_eq!(
-            rollback_reason(false, NodeMoveState::Applied, false, true),
-            "the new gateway did not report a handshake within two minutes"
-        );
-        assert_eq!(
-            rollback_reason(false, NodeMoveState::Staged, false, true),
+            rollback_reason(false, NodeMoveState::Staged, true),
             "the node did not pick the move up before the staging deadline"
         );
     }

@@ -43,6 +43,21 @@ export const SSH_PATHS = [
   { id: 'direct', title: 'Directly', text: 'Administrators reach the node at its own address. That address must not be behind NAT.' },
 ];
 
+// Where a node's traffic leaves (the egress lock). `strict` sends everything through the node's
+// gateway; `exit_local` sends only the overlay through it and lets the machine's own uplink carry
+// the rest. A gateway is always `exit_local`: it is the place its nodes exit by (N1).
+export const LOCKS = [
+  { id: 'strict', title: 'Through the gateway', text: 'Everything this node sends leaves at its gateway, so a sandbox here has the gateway\'s address.' },
+  { id: 'exit_local', title: 'Exit locally', text: 'The node reaches the internet from its own uplink. Only the overlay and the control plane go through the gateway.' },
+];
+
+// The lock a node is actually installed with. A gateway never takes a full tunnel of its own,
+// whatever the radios say.
+export function lockFor(state) {
+  if (state?.role === 'gateway') return 'exit_local';
+  return state?.lock === 'exit_local' ? 'exit_local' : 'strict';
+}
+
 // The UDP port a node listens on when its gateway dials it (the package default).
 export const DEFAULT_WG_PORT = 51820;
 // The port a LAN-attached node's runner answers on; the gateway is the only host allowed.
@@ -84,7 +99,8 @@ export function blankState() {
     sshPath: 'via_gateway',
     listenPort: String(DEFAULT_WG_PORT),
     lanAddress: '',
-    connect: { address: '', sshUser: 'root', sshPort: '22', credential: 'password', password: '', privateKey: '', lock: 'strict' },
+    lock: 'strict',
+    connect: { address: '', sshUser: 'root', sshPort: '22', credential: 'password', password: '', privateKey: '' },
     rent: { accountId: '', hostType: '', location: '', ttlMinutes: '120', idleMinutes: '30' },
     modelKey: '',
   };
@@ -164,6 +180,7 @@ export function validate(step, state) {
     if (state.direction === 'gateway_dials' && !positiveInt(state.listenPort, 1, 65535)) {
       return 'The WireGuard port the node listens on must be 1 to 65535.';
     }
+    if (!oneOf(state.lock, LOCKS)) return "Choose where this node's traffic leaves.";
     return null;
   }
   if (step === 'ssh') {
@@ -267,7 +284,9 @@ export function bodyFor(state, mask = false) {
       address: c.address.trim(),
       ssh_user: c.sshUser.trim(),
       ssh_port: Number(c.sshPort),
-      egress_lock: c.lock,
+      // The connect route reads its lock from the source; it is the same choice the review shows
+      // and the token carries (N1).
+      egress_lock: lockFor(state),
     };
     // The node's listen port travels in the connect source, which is the one the API
     // reads it from today ($DEFAULT_WG_PORT applies otherwise).
@@ -302,6 +321,9 @@ export function bodyFor(state, mask = false) {
     role: state.role,
     lan_address: state.attach === 'lan' ? String(state.lanAddress || '').trim() || null : null,
     listen_port: dialsNode ? Number(state.listenPort) : null,
+    // Where the node's traffic leaves. It travels in the join token, so the machine is installed
+    // with the choice made here (N1); a gateway is always `exit_local`.
+    egress_lock: lockFor(state),
   };
 }
 
@@ -340,12 +362,21 @@ export function reviewLines(state, names = {}) {
     ? 'SSH: administrators reach the node at its own address.'
     : 'SSH: administrators reach the node through the gateway.');
 
+  // The egress lock is a join fact for every source, not only connect: it travels in the token.
+  const lock = lockFor(state);
+  if (state.role === 'gateway') {
+    lines.push('Egress lock: exit_local, always; a gateway is where the nodes behind it leave.');
+  } else {
+    lines.push(lock === 'strict'
+      ? 'Egress lock: strict, all traffic goes through this gateway.'
+      : 'Egress lock: exit locally, only the overlay goes through the gateway.');
+  }
+
   if (state.source === 'script') {
     lines.push('Wait for you to run the join command as root on the machine.');
   } else if (state.source === 'connect') {
     const c = state.connect;
     lines.push(`Log in to ${c.sshUser.trim()}@${c.address.trim()}:${c.sshPort} over SSH once (${c.credential === 'password' ? 'password' : 'private key'}, never stored).`);
-    lines.push(c.lock === 'strict' ? 'Egress lock: strict, all traffic goes through this gateway.' : 'Egress lock: exit locally.');
   } else {
     const r = state.rent;
     lines.push(`Rent a ${r.hostType}${r.location ? ` in ${r.location}` : ''} from ${names.account || 'the provider account'}.`);

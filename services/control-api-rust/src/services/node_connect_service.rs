@@ -108,6 +108,7 @@ pub async fn connect(
         request.role.as_deref(),
         Some(request.wg_listen_port),
         request.lan_address.as_deref(),
+        Some(request.egress_lock.as_str()),
     )?;
     if settings.attach == NodeAttachment::Lan && settings.lan_address.is_none() {
         // On a LAN the machine's SSH address is the address the gateway reaches it at.
@@ -376,6 +377,10 @@ fn nb_env(answer: &node_join_service::JoinAnswer) -> BTreeMap<String, String> {
     env.insert("NB_GATEWAY_LAN_IP".to_string(), answer.gateway_lan_ip.clone().unwrap_or_default());
     // The LANs a gateway fronts; empty for every other role, which ignores the variable.
     env.insert("NB_GATEWAY_LAN_CIDRS".to_string(), answer.gateway_lan_cidrs.join(","));
+    // The public half of the admin key and the hub image, for the same reason the join script
+    // exports them: the apply half is run detached and sees only its environment (N1).
+    env.insert("NB_ADMIN_PUBKEY".to_string(), answer.admin_public_key.clone());
+    env.insert("NB_HUB_IMAGE".to_string(), answer.hub_image.clone());
     env.insert(
         "NB_WG_CONF_B64".to_string(),
         answer.wireguard_config.as_deref().map(|text| engine.encode(text)).unwrap_or_default(),

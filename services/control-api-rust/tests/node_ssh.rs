@@ -82,6 +82,7 @@ fn config(dir: &std::path::Path) -> Config {
             endpoint: "203.0.113.7:51821".into(),
             hub_ip: "10.77.0.1".into(),
             registry: "10.77.0.1:5000".into(),
+            hub_image: None,
             control_url: "http://10.77.0.1:8080".into(),
         },
     }
