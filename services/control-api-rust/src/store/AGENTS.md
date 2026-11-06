@@ -98,4 +98,6 @@ the row exists, because a write path that relies on its caller is a write path
 that will be called without the check.
 
 `agent_auth.rs` and `presence.rs` are the workbox's tables; `node_gateway.rs` the tunnel and lock of
-a node. The rest of the workbox's reads live in the module of the table they touch.
+a node; `network_gateways.rs` the network gateway rows (ADR 0072) with what hangs on them: the
+next `/24` number, the gateway a node runs, the nodes of a gateway and their tunnel columns, and
+the unscoped reads a node token and the status refresh need.

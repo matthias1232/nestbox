@@ -1,20 +1,27 @@
-//! Network gateways: list and detail answer; every write names its pending package (ADR 0072).
+//! Network gateways: the row, its write path and the two node-token routes (ADR 0072).
 //!
 //! The old OpenShell gateway is `api/cluster.rs`; this module never touches it.
+//!
+//! `GET /gateway/peers` and `POST /gateway/status` are the gateway machine's own routes. They
+//! do not take an `Auth` extractor: the caller is a node, which has no session, and it proves
+//! itself with its node token instead. The service checks the token and scopes the answer to
+//! the gateway that token runs.
 
 use axum::Json;
 use axum::extract::{Path, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::IntoResponse;
 use serde::Deserialize;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::api::principal::Auth;
-use crate::domain::network_gateway::{ClientPeer, NetworkGateway, NewNetworkGateway};
+use crate::domain::network_gateway::ClientPeer;
 use crate::error::ApiError;
-use crate::services::network_gateway_service;
+use crate::services::network_gateway_service::{self, NewGateway};
 use crate::state::AppState;
 
-/// Every network gateway of this data center, hub first.
+/// Every network gateway of this data center, hub first, with its nodes and peers.
 pub async fn list(
     State(state): State<AppState>,
     auth: Auth,
@@ -28,18 +35,49 @@ pub async fn get(
     State(state): State<AppState>,
     auth: Auth,
     Path(id): Path<Uuid>,
-) -> Result<Json<NetworkGateway>, ApiError> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     let gateway = network_gateway_service::get(&state.services, &auth.principal, id).await?;
     Ok(Json(gateway))
 }
 
-/// Create a gateway; G02 adds the `/24` allocation and the join token.
+/// What a caller asks for when creating a gateway.
+///
+/// Deliberately no `overlay_cidr` and no `overlay_ip`: the service allocates one `/24` per
+/// gateway and makes the gateway `.1` in it, so a client cannot pick a network that is taken.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateNetworkGatewayRequest {
+    /// Lowercase letters, digits and hyphens.
+    pub name: String,
+    /// Where the gateway stands. Required: a gateway is a machine at a site.
+    #[serde(default)]
+    pub site_id: Option<Uuid>,
+    /// The UDP port its nodes dial, 51821 by default.
+    #[serde(default)]
+    pub wg_listen_port: Option<i32>,
+    /// The host its nodes dial; absent means the gateway is only reachable inward.
+    #[serde(default)]
+    pub public_endpoint: Option<String>,
+    /// The LANs behind it, in CIDR notation.
+    #[serde(default)]
+    pub lan_cidrs: Vec<String>,
+}
+
+/// Create a gateway and issue the one-time join token for the machine that runs it.
 pub async fn create(
     State(state): State<AppState>,
     auth: Auth,
-    Json(body): Json<NewNetworkGateway>,
-) -> Result<Json<NetworkGateway>, ApiError> {
-    let gateway = network_gateway_service::create(&state.services, &auth.principal, body).await?;
+    Json(body): Json<CreateNetworkGatewayRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let request = NewGateway {
+        name: body.name,
+        site_id: body.site_id,
+        wg_listen_port: body.wg_listen_port.unwrap_or(51821),
+        public_endpoint: body.public_endpoint,
+        lan_cidrs: body.lan_cidrs,
+    };
+    let gateway =
+        network_gateway_service::create(&state.services, &state.config, &auth.principal, request)
+            .await?;
     Ok(Json(gateway))
 }
 
@@ -59,7 +97,7 @@ pub async fn update(
     auth: Auth,
     Path(id): Path<Uuid>,
     Json(body): Json<UpdateNetworkGatewayRequest>,
-) -> Result<Json<NetworkGateway>, ApiError> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     let gateway = network_gateway_service::update(
         &state.services,
         &auth.principal,
@@ -130,4 +168,74 @@ pub async fn revoke_peer(
     )
     .await?;
     Ok(Json(serde_json::json!({ "revoked": peer_id })))
+}
+
+/// The peer list of the gateway this node runs, in the hub's `peers.conf` format.
+///
+/// The sync timer on the gateway fetches this every 15 seconds; it writes the answer beside
+/// the one it has and moves it into place, so a half download is never applied.
+pub async fn gateway_peers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, ApiError> {
+    let (node_id, token) = node_credentials(&headers)?;
+    let text = network_gateway_service::peers_for_node(&state.services, node_id, &token).await?;
+    let mut out = HeaderMap::new();
+    out.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    out.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok((StatusCode::OK, out, text))
+}
+
+/// Take one `wg show <if> dump` from the gateway this node runs.
+///
+/// The body is the dump itself as `text/plain`; the public half of the gateway's own overlay
+/// key travels in `x-nestbox-wg-public-key`, which is how the control plane learns the key it
+/// has to hand to the nodes that dial this gateway. The private half never leaves the machine.
+pub async fn gateway_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: String,
+) -> Result<StatusCode, ApiError> {
+    let (node_id, token) = node_credentials(&headers)?;
+    let public_key = header_value(&headers, "x-nestbox-wg-public-key");
+    network_gateway_service::record_status(
+        &state.services,
+        &state.config,
+        node_id,
+        &token,
+        public_key.as_deref(),
+        &body,
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The node id and token a node presents. Missing either is one refusal, and it says nothing
+/// about whether the node exists.
+fn node_credentials(headers: &HeaderMap) -> Result<(Uuid, String), ApiError> {
+    let node = header_value(headers, "x-nestbox-node")
+        .and_then(|value| Uuid::parse_str(value.trim()).ok())
+        .ok_or_else(|| ApiError::unauthenticated("The node token was refused."))?;
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if token.is_empty() {
+        return Err(ApiError::unauthenticated("The node token was refused."));
+    }
+    Ok((node, token))
+}
+
+/// A header as a trimmed string, when it is present and readable.
+fn header_value(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.trim().to_string())
 }
