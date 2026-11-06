@@ -17,7 +17,7 @@
         "eval": "!!document.querySelector('.home-health') || document.body.innerText.includes('Everything is healthy')"
       },
       {
-        "expectNoText": "Loading\u2026"
+        "expectNoText": "Loading…"
       }
     ]
   },
@@ -106,16 +106,24 @@
     "name": "05-terminal",
     "path": "/sandboxes/{{desktop01}}?tab=console",
     "wait": 5000,
-    "note": "The terminal is what a person operates for hours. A full-screen program must follow a resize (stty size against the size xterm published), copy and paste must work on plain HTTP, two tabs must be two shells, and a reload must reopen the same tabs with their screen. The 10-minute idle check is deploy/scripts/terminal-idle-check.py, because a smoke run stays short.",
+    "note": "The terminal is what a person operates for hours. A full-screen program must follow a resize (stty size against the size xterm published), copy and paste must work on plain HTTP, a new tab must be a second shell in the server-stored list, and a reload must bring both tabs and the pane's history back. The marker is read from `tmux capture-pane`, not from the visible rows: `top` clears the screen instead of using an alternate buffer, and the pane's history is what the tab actually kept. The 10-minute idle check is deploy/scripts/terminal-idle-check.py, because a smoke run stays short.",
     "steps": [
+      {
+        "waitEval": {
+          "expr": "!!document.querySelector('.console-toolbar .nb-seg')",
+          "timeout": 45000,
+          "interval": 500
+        }
+      },
       {
         "click": ".console-toolbar .nb-seg:nth-of-type(1)"
       },
       {
-        "wait": 8000
-      },
-      {
-        "expectSelector": ".xterm-rows"
+        "waitEval": {
+          "expr": "!!document.querySelector('.xterm-rows') && !!document.querySelector('.terminal-status.ok')",
+          "timeout": 30000,
+          "interval": 500
+        }
       },
       {
         "click": ".xterm-screen"
@@ -130,10 +138,34 @@
         "key": "Enter"
       },
       {
-        "wait": 2500
+        "wait": 2000
       },
       {
-        "eval": "(() => { const text = document.querySelector('.xterm-rows')?.innerText || ''; const m = text.match(/A07-BASE (\\d+) (\\d+)/); window.__a07 = { base: m ? `${m[1]}x${m[2]}` : '' }; return m ? true : text.slice(-200); })()"
+        "eval": "(async () => { const a = window.__a07 = window.__a07 || {}; const text = document.querySelector('.xterm-rows')?.innerText || ''; const m = text.match(/A07-BASE (\\d+) (\\d+)/); if (!m) return `no base: ${text.slice(-200)}`; a.base = `${m[1]}x${m[2]}`; const r = await fetch('/api/v1/sandboxes/{{desktop01}}/terminal-tabs', { headers: { accept: 'application/json', 'x-nestbox-environment': '{{default}}' } }); if (!r.ok) return `the tab list answered ${r.status}`; const tabs = (await r.json()).items || []; if (!tabs.length) return 'the server stored no tab'; a.myBefore = tabs.length; return true; })()"
+      },
+      {
+        "type": "echo A07-MARK-1; for i in {1..80}; do echo A07-FILL; done"
+      },
+      {
+        "key": "Enter"
+      },
+      {
+        "wait": 3000
+      },
+      {
+        "eval": "(() => { const text = document.querySelector('.xterm-rows')?.innerText || ''; return (text.match(/A07-FILL/g)?.length || 0) > 0 ? true : `the filler did not run: ${text.slice(-200)}`; })()"
+      },
+      {
+        "type": "echo A07-SESSION $(tmux display -p '#{session_name}')"
+      },
+      {
+        "key": "Enter"
+      },
+      {
+        "wait": 1500
+      },
+      {
+        "eval": "(() => { const text = document.querySelector('.xterm-rows')?.innerText || ''; const m = text.match(/A07-SESSION (nestbox-[A-Za-z0-9_-]+)/); if (!m) return `no session: ${text.slice(-200)}`; (window.__a07 || {}).session = m[1]; return true; })()"
       },
       {
         "type": "top"
@@ -145,7 +177,7 @@
         "wait": 3000
       },
       {
-        "eval": "(() => { const text = document.querySelector('.xterm-rows')?.innerText || ''; if (!text.includes('load average')) return `no top header: ${text.slice(0, 120)}`; if (text.includes('A07-BASE')) return 'top did not take the full screen'; return true; })()"
+        "eval": "(() => { const text = document.querySelector('.xterm-rows')?.innerText || ''; if (!text.includes('load average')) return `no top header: ${text.slice(0, 160)}`; if (text.includes('A07-BASE')) return 'top did not take the screen'; return true; })()"
       },
       {
         "eval": "(() => { const wrap = document.querySelector('.term-wrap'); if (!wrap) return false; wrap.style.width = '640px'; wrap.style.height = '300px'; return true; })()"
@@ -160,10 +192,7 @@
         "wait": 1500
       },
       {
-        "eval": "(document.querySelector('.xterm-rows')?.innerText || '').includes('A07-BASE')"
-      },
-      {
-        "type": "echo A07-SIZE $(stty size)"
+        "type": "echo A07-HAS $(tmux capture-pane -p -S -200 | grep -c 'A07-MA''RK-1')"
       },
       {
         "key": "Enter"
@@ -172,7 +201,19 @@
         "wait": 2500
       },
       {
-        "eval": "(() => { const text = document.querySelector('.xterm-rows')?.innerText || ''; const m = text.match(/A07-SIZE (\\d+) (\\d+)/); if (!m) return `no size: ${text.slice(-160)}`; const host = document.querySelector('.terminal-host'); const wantRows = Number(host?.dataset.rows); const wantCols = Number(host?.dataset.cols); if (!wantRows || !wantCols) return 'the terminal published no size'; if (m[2] !== String(wantCols)) return `stty cols ${m[2]} vs terminal ${wantCols}`; if (Math.abs(Number(m[1]) - wantRows) > 1) return `stty rows ${m[1]} vs terminal ${wantRows}`; if (`${m[1]}x${m[2]}` === window.__a07?.base) return 'stty size did not follow the resize'; return true; })()"
+        "eval": "(() => { const text = document.querySelector('.xterm-rows')?.innerText || ''; const m = text.match(/A07-HAS (\\d+)/); if (!m) return `no capture answer: ${text.slice(-240)}`; return Number(m[1]) >= 1 ? true : `the pane history has no marker: ${text.slice(-240)}`; })()"
+      },
+      {
+        "type": "echo A07-SIZE $(stty size)"
+      },
+      {
+        "key": "Enter"
+      },
+      {
+        "wait": 2000
+      },
+      {
+        "eval": "(() => { const text = document.querySelector('.xterm-rows')?.innerText || ''; const m = text.match(/A07-SIZE (\\d+) (\\d+)/); if (!m) return `no size: ${text.slice(-200)}`; const host = document.querySelector('.terminal-host'); const wantRows = Number(host?.dataset.rows); const wantCols = Number(host?.dataset.cols); if (!wantRows || !wantCols) return 'the terminal published no size'; if (m[2] !== String(wantCols)) return `stty cols ${m[2]} vs terminal ${wantCols}`; if (Math.abs(Number(m[1]) - wantRows) > 1) return `stty rows ${m[1]} vs terminal ${wantRows}`; if (`${m[1]}x${m[2]}` === window.__a07?.base) return 'stty size did not follow the resize'; return true; })()"
       },
       {
         "eval": "(() => { const el = document.querySelector('.xterm-screen'); if (!el) return false; const r = el.getBoundingClientRect(); el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 20 })); return true; })()"
@@ -205,7 +246,7 @@
         "expectSelector": ".terminal-paste-input"
       },
       {
-        "eval": "(() => { const value = document.querySelector('.terminal-paste-input')?.value || ''; return value.includes('A07-SIZE') ? true : `the paste box holds ${JSON.stringify(value.slice(0, 80))}`; })()"
+        "eval": "(() => { const value = document.querySelector('.terminal-paste-input')?.value || ''; return value.includes('A07-SIZE') ? true : `the paste box holds ${JSON.stringify(value.slice(0, 120))}`; })()"
       },
       {
         "click": ".terminal-paste-send"
@@ -229,16 +270,32 @@
         "wait": 6000
       },
       {
-        "eval": "document.querySelectorAll('.terminal-tab').length === 2"
+        "waitEval": {
+          "expr": "(async () => { const r = await fetch('/api/v1/sandboxes/{{desktop01}}/terminal-tabs', { headers: { accept: 'application/json', 'x-nestbox-environment': '{{default}}' } }); if (!r.ok) return `the tab list answered ${r.status}`; const tabs = (await r.json()).items || []; const expected = (window.__a07 || {}).myBefore + 1; if (tabs.length !== expected) return `my tabs ${tabs.length} of ${expected}: ${tabs.map((t) => t.tab_id).join(', ')}`; (window.__a07 || {}).myAfter = tabs.length; (window.__a07 || {}).newTab = tabs[tabs.length - 1].tab_id; return true; })()",
+          "timeout": 15000,
+          "interval": 500
+        }
       },
       {
-        "click": ".xterm-screen"
+        "type": "echo A07-TAB2 $(tmux display -p '#{session_name}')"
       },
       {
-        "wait": 500
+        "key": "Enter"
       },
       {
-        "type": "echo A07-TAB2"
+        "wait": 2000
+      },
+      {
+        "eval": "(() => { const text = document.querySelector('.xterm-rows')?.innerText || ''; const m = text.match(/A07-TAB2 (nestbox-[A-Za-z0-9_-]+)/); if (!m) return `no second session: ${text.slice(-240)}`; if (m[1] === (window.__a07 || {}).session) return 'the second tab is the first shell'; (window.__a07 || {}).session2 = m[1]; return true; })()"
+      },
+      {
+        "click": ".terminal-tab .terminal-tab-label"
+      },
+      {
+        "wait": 4000
+      },
+      {
+        "type": "echo A07-BACK $(tmux display -p '#{session_name}')"
       },
       {
         "key": "Enter"
@@ -247,50 +304,134 @@
         "wait": 2500
       },
       {
-        "eval": "(document.querySelector('.xterm-rows')?.innerText || '').includes('A07-TAB2')"
+        "eval": "(() => { const text = document.querySelector('.xterm-rows')?.innerText || ''; const m = text.match(/A07-BACK (nestbox-[A-Za-z0-9_-]+)/); if (!m) return `no answer from the first tab: ${text.slice(-240)}`; return m[1] === (window.__a07 || {}).session ? true : `the first tab is ${m[1]}, expected ${(window.__a07 || {}).session}`; })()"
       },
       {
-        "click": ".terminal-tab .terminal-tab-label"
+        "type": "echo A07-HAS2 $(tmux capture-pane -p -S -200 | grep -c 'A07-MA''RK-1')"
       },
       {
-        "wait": 5000
+        "key": "Enter"
       },
       {
-        "eval": "(() => { const text = document.querySelector('.xterm-rows')?.innerText || ''; return text.includes('A07-BASE') && text.includes('A07-SIZE') ? true : `the first tab lost its screen: ${text.slice(-160)}`; })()"
+        "wait": 2500
       },
       {
-        "eval": "(() => { setTimeout(() => location.reload(), 150); return true; })()"
+        "eval": "(() => { const text = document.querySelector('.xterm-rows')?.innerText || ''; const m = text.match(/A07-HAS2 (\\d+)/); if (!m) return `no capture answer: ${text.slice(-240)}`; return Number(m[1]) >= 1 ? true : `the first tab lost its pane history: ${text.slice(-240)}`; })()"
+      },
+      {
+        "eval": "(() => { sessionStorage.setItem('a07.expect', JSON.stringify({ myTabs: (window.__a07 || {}).myAfter, newTab: (window.__a07 || {}).newTab, session: (window.__a07 || {}).session, session2: (window.__a07 || {}).session2 })); setTimeout(() => location.reload(), 150); return true; })()"
       },
       {
         "wait": 10000
       },
       {
         "waitEval": {
-          "expr": "document.querySelectorAll('.terminal-tab').length === 2 && !!document.querySelector('.xterm-rows')",
+          "expr": "(async () => { const exp = JSON.parse(sessionStorage.getItem('a07.expect') || '{}'); if (!exp.myTabs) return 'no expectation was stored before the reload'; const r = await fetch('/api/v1/sandboxes/{{desktop01}}/terminal-tabs', { headers: { accept: 'application/json', 'x-nestbox-environment': '{{default}}' } }); if (!r.ok) return `the tab list answered ${r.status}`; const tabs = (await r.json()).items || []; const ids = tabs.map((t) => t.tab_id); if (tabs.length !== exp.myTabs) return `my tabs ${tabs.length} of ${exp.myTabs} came back: ${ids.join(', ')}`; if (!ids.includes(exp.newTab)) return `the created tab did not come back: ${ids.join(', ')}`; return document.querySelector('.xterm-rows') ? true : 'the terminal has no rows yet'; })()",
+          "timeout": 30000,
+          "interval": 500
+        }
+      },
+      {
+        "waitEval": {
+          "expr": "!!document.querySelector('.terminal-status.ok')",
+          "timeout": 20000,
+          "interval": 250
+        }
+      },
+      {
+        "wait": 3000
+      },
+      {
+        "type": "echo A07-RELOAD $(tmux capture-pane -p -S -200 | grep -c 'A07-MA''RK-1') $(tmux display -p '#{session_name}')"
+      },
+      {
+        "key": "Enter"
+      },
+      {
+        "wait": 3000
+      },
+      {
+        "eval": "(() => { const exp = JSON.parse(sessionStorage.getItem('a07.expect') || '{}'); const text = document.querySelector('.xterm-rows')?.innerText || ''; const m = text.match(/A07-RELOAD (\\d+) (nestbox-[A-Za-z0-9_-]+)/); if (!m) return `no reload answer: ${text.slice(-240)}`; if (Number(m[1]) < 1) return `the pane history did not survive the reload: ${text.slice(-240)}`; if (m[2] !== exp.session) return `reopened ${m[2]}, expected ${exp.session}`; return true; })()"
+      },
+      {
+        "eval": "(() => { const exp = JSON.parse(sessionStorage.getItem('a07.expect') || '{}'); const tabs = [...document.querySelectorAll('.terminal-tab')]; const target = tabs[exp.myTabs - 1]; if (!target) return `no tab at index ${exp.myTabs - 1} of ${tabs.length}`; const label = target.querySelector('.terminal-tab-label'); if (!label) return 'the tab has no label'; label.focus(); label.click(); return true; })()"
+      },
+      {
+        "waitEval": {
+          "expr": "!!document.querySelector('.terminal-status.ok')",
+          "timeout": 20000,
+          "interval": 250
+        }
+      },
+      {
+        "wait": 1000
+      },
+      {
+        "type": "echo A07-TAB2-BACK $(tmux display -p '#{session_name}')"
+      },
+      {
+        "key": "Enter"
+      },
+      {
+        "waitEval": {
+          "expr": "(() => { const exp = JSON.parse(sessionStorage.getItem('a07.expect') || '{}'); const text = document.querySelector('.xterm-rows')?.innerText || ''; const m = text.match(/A07-TAB2-BACK (nestbox-[A-Za-z0-9_-]+)/); if (!m) return `no answer from the created tab; status ${document.querySelector('.terminal-status')?.innerText || '?'}; screen ${JSON.stringify(text.slice(-160))}`; return m[1] === exp.session2 ? true : `the created tab is ${m[1]}, expected ${exp.session2}`; })()",
           "timeout": 20000,
           "interval": 500
         }
       },
       {
-        "wait": 6000
+        "eval": "(() => { const exp = JSON.parse(sessionStorage.getItem('a07.expect') || '{}'); const tabs = [...document.querySelectorAll('.terminal-tab')]; const target = tabs[exp.myTabs - 1]; const options = target?.querySelector('button[aria-label^=\"Options for \"]'); if (!options) return 'no options button on the created tab'; options.focus(); options.click(); return true; })()"
       },
       {
-        "eval": "(() => { const text = document.querySelector('.xterm-rows')?.innerText || ''; if (!text.includes('A07-BASE')) return `the screen before the reload is gone: ${text.slice(-160)}`; if (!text.includes('A07-SIZE')) return 'the resized output is gone'; if (document.querySelectorAll('.terminal-tab').length !== 2) return 'the tab strip lost a tab'; if (document.querySelectorAll('.terminal-durable-note').length > 1) return 'the missing-tmux note was repeated'; return true; })()"
+        "wait": 300
+      },
+      {
+        "eval": "(() => { const menu = document.querySelector('.terminal-tab-menu'); const button = menu && [...menu.querySelectorAll('button')].find((entry) => entry.textContent.trim() === 'Close for everyone'); if (!button) return false; button.focus(); button.click(); return true; })()"
+      },
+      {
+        "wait": 500
+      },
+      {
+        "expectSelector": ".nb-dialog"
+      },
+      {
+        "click": ".nb-dialog-actions button.danger"
+      },
+      {
+        "wait": 2500
+      },
+      {
+        "waitEval": {
+          "expr": "(async () => { const exp = JSON.parse(sessionStorage.getItem('a07.expect') || '{}'); const r = await fetch('/api/v1/sandboxes/{{desktop01}}/terminal-tabs', { headers: { accept: 'application/json', 'x-nestbox-environment': '{{default}}' } }); if (!r.ok) return `the tab list answered ${r.status}`; const tabs = (await r.json()).items || []; const ids = tabs.map((t) => t.tab_id); return tabs.length === exp.myTabs - 1 ? true : `my tabs after close: ${tabs.length} of ${exp.myTabs - 1}: ${ids.join(', ')}`; })()",
+          "timeout": 15000,
+          "interval": 500
+        }
+      },
+      {
+        "eval": "sessionStorage.removeItem('a07.expect'); true"
       },
       {
         "eval": "(() => { history.pushState({}, '', '/sandboxes/{{desktopOS}}?tab=console'); window.dispatchEvent(new PopStateEvent('popstate')); return true; })()"
       },
       {
-        "wait": 8000
+        "waitEval": {
+          "expr": "!!document.querySelector('.console-toolbar .nb-seg')",
+          "timeout": 45000,
+          "interval": 500
+        }
       },
       {
         "click": ".console-toolbar .nb-seg:nth-of-type(1)"
       },
       {
-        "wait": 8000
+        "waitEval": {
+          "expr": "!!document.querySelector('.xterm-rows') && !!document.querySelector('.terminal-status.ok')",
+          "timeout": 30000,
+          "interval": 500
+        }
       },
       {
-        "expectSelector": ".xterm-rows"
+        "eval": "location.pathname.includes('{{desktopOS}}') ? true : `still on ${location.pathname}`"
       },
       {
         "eval": "!(document.querySelector('.xterm-rows')?.innerText || '').includes('A07-BASE')"
@@ -856,7 +997,7 @@
         "eval": "(async () => { const salt = Math.random().toString(36).slice(2, 8); const host = 'smoke-a2-' + salt + '.example.org'; window.__smokeA2Host = host; const uuid = () => 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => { const r = Math.random() * 16 | 0; const v = c === 'x' ? r : (r & 0x3 | 0x8); return v.toString(16); }); for (let i = 0; i < 3; i += 1) { const body = { kind: 'network', id: uuid(), environment_id: '{{default}}', sandbox_id: '{{desktop01}}', ts: new Date().toISOString(), direction: 'outbound', protocol: 'tls', source: '10.0.0.2', destination: host, port: 443, decision: 'deny', channel: 'proxy', enforcement: 'enforced' }; const answer = await fetch('/api/v1/telemetry/ingest', { method: 'POST', headers: { 'content-type': 'application/json', 'x-csrf-token': window.__nestboxCsrf || '', 'x-nestbox-environment': '{{default}}' }, body: JSON.stringify(body) }); if (answer.status !== 202 && answer.status !== 200) return false; } return true; })()"
       },
       {
-        "eval": "(async () => { const host = window.__smokeA2Host; const read = () => { const cards = [...document.querySelectorAll('.alert-stack .alert-card')].filter((card) => card.textContent.includes(host)); const match = cards.length === 1 ? cards[0].textContent.match(/([0-9]+)\u00d7/) : null; return { cards: cards.length, count: match ? Number(match[1]) : 0 }; }; for (let i = 0; i < 30; i += 1) { const now = read(); if (now.cards === 1 && now.count >= 3) return true; await new Promise((r) => setTimeout(r, 500)); } const end = read(); return end.cards === 1 && end.count >= 3; })()"
+        "eval": "(async () => { const host = window.__smokeA2Host; const read = () => { const cards = [...document.querySelectorAll('.alert-stack .alert-card')].filter((card) => card.textContent.includes(host)); const match = cards.length === 1 ? cards[0].textContent.match(/([0-9]+)×/) : null; return { cards: cards.length, count: match ? Number(match[1]) : 0 }; }; for (let i = 0; i < 30; i += 1) { const now = read(); if (now.cards === 1 && now.count >= 3) return true; await new Promise((r) => setTimeout(r, 500)); } const end = read(); return end.cards === 1 && end.count >= 3; })()"
       },
       {
         "eval": "(() => { const bell = document.querySelector('.cc-bell-count'); if (!bell) return false; window.__smokeA2Bell = Number(bell.textContent); return window.__smokeA2Bell >= 1; })()"
@@ -1103,7 +1244,7 @@
     "name": "25-popout",
     "path": "/sandboxes/{{desktop01}}?tab=console",
     "wait": 8000,
-    "note": "Q4 row 13: both pop-outs are opened from the console toolbar, each new window is checked and closed again, so nothing is left behind. The console remembers the last mode per sandbox, so the scenario selects Shell first and does not depend on what an earlier scenario left. The shell pop-out must carry the xterm screen (.xterm-rows); the desktop pop-out must carry the noVNC <canvas>. A desktop stream that stays at 'Connecting\u2026' is reported, not hidden: the canvas exists before the stream answers.",
+    "note": "Q4 row 13: both pop-outs are opened from the console toolbar, each new window is checked and closed again, so nothing is left behind. The console remembers the last mode per sandbox, so the scenario selects Shell first and does not depend on what an earlier scenario left. The shell pop-out must carry the xterm screen (.xterm-rows); the desktop pop-out must carry the noVNC <canvas>. A desktop stream that stays at 'Connecting…' is reported, not hidden: the canvas exists before the stream answers.",
     "steps": [
       {
         "click": ".console-toolbar .nb-seg:nth-child(1)"
