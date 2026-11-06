@@ -41,7 +41,7 @@ unit test. Nothing here is imported by a service; each script is started by hand
 | `lint-rust.sh` | Rust formatting and lints for the files a change touched, not the crate (ADR 0070): inside the image the control API's Dockerfile builds with (the tag is read from that Dockerfile), `rustfmt --edition 2024 --check` on every `.rs` file changed since `FMT_BASE` (default `7e3ad7c`, empty means the whole crate), then `cargo clippy --all-targets --message-format=short` whatever the first gate said — fatal only for findings in those files, the rest counted. For hosts with no Rust toolchain; `DOCKER="sudo -n docker"` on the appliance. |
 | `make-node-seed.sh` | Write a NoCloud seed ISO that makes a fresh cloud image join as a node. |
 | `make-proxmox-template.sh` | Prepare the Proxmox template rented nodes are cloned from. |
-| `publish-node-images.sh` | Put the images a joining node needs into the registry on this host. |
+| `publish-node-images.sh` | Put the images a joining node needs into the registry on this host: the runner, the egress proxy and the overlay hub (the last one is what a network gateway runs, ADR 0072). |
 | `proof-egress-websocket.py` | Prove that the inspected egress hop carries a WebSocket handshake: piped into a sandbox (`docker exec -i … python3 -`), it prints `connect:`, `tls:`, `handshake: HTTP/1.1 101` and `echo: OK`, and exits 1 at the step that failed. The decision is checked in the proxy's log. |
 | `set-inference-key.sh` | Place the inference credential where the seeded provider profile expects it. |
 | `sync-egress-ca.sh` | Copy this node's egress CA into every agent image context. |

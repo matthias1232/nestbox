@@ -1,0 +1,43 @@
+# The network gateway package (ADR 0072): one overlay hub for this gateway's own nodes, and
+# nothing else. There is no runner and there are no sandboxes here — a gateway routes the traffic
+# of the nodes behind it and keeps no workload of its own. The peer list and the sync timer live on
+# the host, not in this compose project; the timer writes into the volume below.
+#
+# Written by the gateway's join script; the values come from .env.
+name: nestbox-gateway
+
+services:
+  overlay-hub:
+    # The same image the appliance runs as its own hub, in the `gateway` role: it owns one
+    # WireGuard interface for the nodes of this gateway and forwards between it, the tunnel up to
+    # the control plane and this machine's LAN. Host network is what lets it own that interface.
+    image: ${REGISTRY}/nestbox-overlay-hub:latest
+    restart: unless-stopped
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+    environment:
+      NESTBOX_OVERLAY_ROLE: gateway
+      NESTBOX_WG_IF: ${GATEWAY_WG_IF}
+      # This gateway's address inside its own overlay, and the port its nodes dial.
+      NESTBOX_OVERLAY_HUB_IP: ${GATEWAY_OVERLAY_IP}
+      NESTBOX_OVERLAY_PORT: ${GATEWAY_WG_PORT}
+      NESTBOX_WG_CIDR: ${GATEWAY_CIDR}
+      # The interface this gateway's own traffic leaves by, and the overlay address its nodes use
+      # for the control plane's shared services.
+      NESTBOX_WG_UPLINK: ${GATEWAY_UPLINK_IF}
+      NESTBOX_WG_SERVICES_IP: ${HUB_IP}
+      NESTBOX_WG_ALLOW_PORTS: "8000,5000,8500,18087,18088,18089,18099"
+      NESTBOX_WG_DIR: /overlay
+      NESTBOX_WG_PEERS: /overlay/peers.conf
+      NESTBOX_WG_STATUS: /overlay/status.tsv
+      # The peer list is written by this host's sync timer as root, not by the control plane's own
+      # user as on the appliance.
+      NESTBOX_API_UID: "0"
+      NESTBOX_WG_HEALTH_PORT: ${GATEWAY_HEALTH_PORT}
+      # Empty means "read this machine's default route", so a changed egress lock needs no edit.
+      NESTBOX_WG_EXIT_IF: "${GATEWAY_EXIT_IF:-}"
+      NESTBOX_WG_LAN_CIDRS: "${GATEWAY_LAN_CIDRS}"
+      NESTBOX_WG_LAN_IF: "${GATEWAY_LAN_IF}"
+    volumes:
+      - ${GATEWAY_DIR}/overlay:/overlay
