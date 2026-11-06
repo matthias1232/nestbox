@@ -269,7 +269,16 @@ async function signIn(email, password) {
 /** Open the home page and make `default` the active data center (through the context select). */
 async function pinDefaultEnvironment() {
   await open('/');
-  await sleep(2500);
+  // A cold profile has to fetch the bundle and the organisation tree before the context bar
+  // exists; wait for it instead of racing a fixed sleep.
+  for (let wait = 0; wait < 40; wait += 1) {
+    const ready = await evaluate(`(() => {
+      const select = document.querySelector('.cc-context-bar select');
+      return !!select && [...select.options].some((entry) => entry.value === ${JSON.stringify(ENV_DEFAULT)});
+    })()`);
+    if (ready) break;
+    await sleep(500);
+  }
   for (let attempt = 0; attempt < 6; attempt += 1) {
     const state = await evaluate(`(() => {
       const select = document.querySelector('.cc-context-bar select');

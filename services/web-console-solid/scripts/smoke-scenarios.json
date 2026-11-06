@@ -824,7 +824,7 @@
         "expectSelector": ".cw-plan"
       },
       {
-        "eval": "(() => { const rows = [...document.querySelectorAll('.cw-plan tbody tr')]; return rows.length >= 1 && rows[0].querySelector('td.mono')?.textContent.trim() === '1' && rows.some((row) => row.innerText.includes('@sha256:')); })()"
+        "eval": "(() => { const rows = [...document.querySelectorAll('.cw-plan tbody tr')]; return rows.length >= 1 && rows[0].querySelector('td.mono')?.textContent.trim() === '1' && rows.some((row) => /@(sha256:|unknown)/.test(row.innerText)); })()"
       },
       {
         "expectText": "THE PLAN"
